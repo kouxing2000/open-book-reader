@@ -88,10 +88,64 @@
     }
     footer a { color: var(--accent); text-decoration: none; margin: 0 10px; }
     footer a:hover { text-decoration: underline; }
+
+    /* The vertical-text card (welcome.js): only for a Traditional Chinese browser that can lay
+       vertical pages out. Its sample pages are an illustration in that script, not UI text. */
+    .vert-card {
+      display: flex; gap: 20px; align-items: center; margin: 28px 0 0;
+      background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+      box-shadow: var(--shadow); padding: 18px 20px; font-family: system-ui, sans-serif;
+    }
+    .vert-card[hidden], .vert-card [hidden] { display: none; }
+    .vert-main { flex: 1; min-width: 0; }
+    .vert-card h2 { font-size: 18px; margin: 0 0 6px; }
+    .vert-body { font-size: 14px; color: var(--muted); margin: 0 0 14px; }
+    .vert-acts { display: flex; gap: 10px; flex-wrap: wrap; }
+    .vert-acts button {
+      font: 600 14px system-ui, sans-serif; padding: 8px 15px; border-radius: 10px; cursor: pointer;
+      background: var(--card); color: var(--accent); border: 1px solid var(--line);
+    }
+    .vert-acts .vert-yes { font-weight: 700; background: var(--accent); color: #fff; border-color: var(--accent); }
+    .vert-note { font-size: 14px; margin: 0; }
+    .vert-undo {
+      font: inherit; color: var(--accent); background: none; border: 0; padding: 0 2px;
+      text-decoration: underline; cursor: pointer;
+    }
+    .vert-sample {
+      flex: none; display: flex; gap: 6px; background: #f6efe0; color: #3a3122;
+      border-radius: 6px; padding: 10px 12px; box-shadow: 0 2px 8px rgba(0,0,0,.12);
+    }
+    .vert-sample > div {
+      writing-mode: vertical-rl; height: 128px; width: 84px; overflow: hidden;
+      font: 11px/1.75 "Songti TC", "PingFang TC", "Noto Serif TC", serif;
+    }
+    .vert-sample > i { width: 1px; background: rgba(0,0,0,.12); }
+    .vert-sample b { font-size: 13px; }
+    @media (max-width: 560px) { .vert-sample { display: none; } }
   </style>
 </head>
 <body>
   <div class="wrap">
+    <section class="vert-card" id="vert-card" hidden>
+      <div class="vert-main">
+        <div class="vert-ask">
+          <h2 data-i18n="welcomeVertTitle">Read in vertical text?</h2>
+          <p class="vert-body" data-i18n="welcomeVertBody">Lines run top to bottom and from right to left, as in a Traditional Chinese book, and pages turn right to left. It applies to Chinese and Japanese articles only; English pages stay horizontal. You can switch any time in Settings or in the reader's Aa menu.</p>
+          <div class="vert-acts">
+            <button type="button" class="vert-yes" data-i18n="welcomeVertYes">Use vertical text</button>
+            <button type="button" class="vert-no" data-i18n="welcomeVertNo">Keep horizontal</button>
+          </div>
+        </div>
+        <p class="vert-note vert-done" hidden><span aria-hidden="true">✓ </span><span data-i18n="welcomeVertDone">Done. Chinese articles will open in vertical text.</span> <button type="button" class="vert-undo" data-i18n="welcomeVertUndo">Undo</button></p>
+        <p class="vert-note vert-kept" data-i18n="welcomeVertKept" hidden>OK, staying horizontal. To change it later, turn on Vertical text in Settings.</p>
+      </div>
+      <div class="vert-sample" aria-hidden="true" lang="zh-Hant">
+        <div>　視線從右上角開始，一行一行往左移動。報紙副刊、武俠小說、詩集，大多都是這樣排版的。</div>
+        <i></i>
+        <div><b>直排閱讀</b>　翻開一本直排的書，這是許多讀者最熟悉的閱讀姿勢。</div>
+      </div>
+    </section>
+
     <header>
       <div class="mark">📖</div>
       <h1 data-i18n="welcomeTitle">You're all set</h1>

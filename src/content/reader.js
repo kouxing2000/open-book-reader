@@ -72,6 +72,12 @@
   let currentSpread = 0, totalSpreads = 1, totalColumns = 1;
   let pageCountText = ''; // the indicator's "3–4 / 12 pages", which bumpEdge prefixes
   let colW = 0, colGap = 0, pagesPerSpread = 2;
+  // Vertical text: the article is set top to bottom with pages running right to left. Decided
+  // per layout (verticalOn): the setting, a mostly Chinese or Japanese article (cjkArticle, set
+  // per render) and a browser with column-wrap. Every geometry helper below reads it.
+  // articleLang: the article's language as Readability read it off the page, put on the content
+  // only while it is set vertically.
+  let vertical = false, cjkArticle = false, articleLang = '';
   let fullBookW = 0; // the book's width at Full in this window (layout())
   let savedScrollY = 0;
   // Whether the user turned a page this session — the one case close() moves the page to the
@@ -233,6 +239,8 @@
           <div class="obr-set">${THEMES.map((t) => `<button class="obr-set-btn" data-act="theme" data-val="${t}" aria-pressed="false">${OBR.t(THEME_LABELS[t])}</button>`).join('')}</div>
           <div class="obr-pop-lab obr-cols">${OBR.t('optColumns')}</div>
           <div class="obr-set obr-cols">${COLUMN_OPTS.map((n) => `<button class="obr-set-btn" data-act="columns" data-val="${n}" aria-pressed="false">${n}</button>`).join('')}</div>
+          <label class="obr-vert-row" hidden><input type="checkbox"><span>${OBR.t('optVertical')}</span></label>
+          <div class="obr-vert-note" hidden>${OBR.t('optVerticalUnsupported')}</div>
           <div class="obr-pop-lab obr-width-lab">${OBR.t('optMaxWidth')}</div>
           <div class="obr-pop-row obr-width-row">
             <input type="range" class="obr-width" min="${WIDTH_MIN}" step="${WIDTH_STEP}" aria-label="${OBR.t('optMaxWidth')}">
@@ -343,9 +351,10 @@
       // it, so use shadowRoot.getSelection() (Chrome) and fall back to the document selection.
       const sel = root.getSelection ? root.getSelection() : (globalThis.getSelection && getSelection());
       if (sel && !sel.isCollapsed && String(sel).trim()) return; // mid text-selection → don't flip
-      const w = window.innerWidth;
-      if (e.clientX < w * EDGE_FRAC) flip(-1);
-      else if (e.clientX > w * (1 - EDGE_FRAC)) flip(1);
+      // Vertical text turns right to left: the next page is the one on the left.
+      const w = window.innerWidth, ahead = vertical ? -1 : 1;
+      if (e.clientX < w * EDGE_FRAC) flip(-ahead);
+      else if (e.clientX > w * (1 - EDGE_FRAC)) flip(ahead);
       // The middle band is the only touch route to the auto-hidden chrome. Inert with a mouse,
       // which already reveals on mousemove and would otherwise flicker on every stray click.
       else if (touchMode) toggleChrome();
@@ -354,6 +363,8 @@
       b.addEventListener('click', () => handleAction(b.dataset.act, b.dataset.val, b)));
     const siteBox = overlay.querySelector('.obr-font-site input');
     siteBox.addEventListener('change', () => setFontScope(siteBox.checked));
+    const vertBox = overlay.querySelector('.obr-vert-row input');
+    vertBox.addEventListener('change', () => setVertical(vertBox.checked));
     const widthEl = overlay.querySelector('.obr-width');
     widthEl.addEventListener('input', () => showWidth(widthAt(Number(widthEl.value)))); // the readout follows a drag
     widthEl.addEventListener('change', () => setMaxBookWidth(widthAt(Number(widthEl.value))));
@@ -608,8 +619,24 @@
       b.setAttribute('aria-pressed', String(b.dataset.val === theme)));
     overlay.querySelectorAll('.obr-set-btn[data-act="columns"]').forEach((b) =>
       b.setAttribute('aria-pressed', String(Number(b.dataset.val) === settings.columns)));
+    syncVertRow();
     syncWidth();
     if (openPop === 'type') syncFontList(); // its This site's font row reads the page; not before Aa opens
+  }
+
+  // The vertical-text row shows only on an article it would change, a mostly Chinese or Japanese
+  // one, as the columns row hides in one-page mode. Without column-wrap it stays, disabled and
+  // unticked, with the note saying what it needs.
+  function syncVertRow() {
+    const row = overlay && overlay.querySelector('.obr-vert-row');
+    if (!row) return;
+    const supported = OBR.verticalSupported();
+    row.hidden = !cjkArticle;
+    row.classList.toggle('obr-vert-off', !supported);
+    const box = row.querySelector('input');
+    box.disabled = !supported;
+    box.checked = supported && !!settings.verticalText;
+    overlay.querySelector('.obr-vert-note').hidden = !cjkArticle || supported;
   }
 
   // Max book width, the same stored setting as the Options slider, on a track that ends at this
@@ -716,7 +743,8 @@
 
   function applyFooterHint() {
     if (!hintEl) return;
-    hintEl.textContent = OBR.t(touchMode || coarsePrimary ? 'readerFooterHintTouch' : 'readerFooterHint');
+    const touch = touchMode || coarsePrimary;
+    hintEl.textContent = OBR.t(touch ? 'readerFooterHintTouch' : vertical ? 'readerFooterHintVertical' : 'readerFooterHint');
   }
 
   function handleAction(act, val, el) {
@@ -2220,6 +2248,9 @@
          ${byline ? `<div class="obr-byline">${escapeHTML(byline)}</div>` : ''}
          ${body}
        </div>`;
+    articleLang = (article && article.lang) || '';
+    cjkArticle = !!article && cjkShare(article.textContent) >= CJK_MIN_SHARE;
+    syncVertRow();
     // The empty state's buttons speak handlePickHint's vocabulary ('start' / 'report'), so they
     // route through the one handler rather than growing a second copy of those two actions.
     pagesEl.querySelectorAll('.obr-empty [data-pick]').forEach((b) =>
@@ -2439,10 +2470,10 @@
   function reachedColumns(root) {
     const range = document.createRange();
     range.selectNodeContents(root);
-    const left = pagesEl.getBoundingClientRect().left;
-    let right = 0;
+    const pr = pagesEl.getBoundingClientRect();
+    let right = 0; // how far from the strip's starting edge the text reaches: its left, or in vertical text its right
     for (const r of range.getClientRects()) {
-      if (r.width > 0 && r.height > 0) right = Math.max(right, r.right - left);
+      if (r.width > 0 && r.height > 0) right = Math.max(right, vertical ? pr.right - r.left : r.right - pr.left);
     }
     return Math.max(1, Math.floor(Math.max(0, right - 1) / (colW + colGap)) + 1);
   }
@@ -2673,6 +2704,12 @@
     return wrap && holdsOnePicture(wrap) ? wrap : el;
   }
 
+  /** A <figure> box carrying a caption: in vertical text, its picture is set upright with the
+   *  caption beneath it. */
+  function isCaptioned(box) {
+    return box.tagName === 'FIGURE' && !!box.querySelector('figcaption');
+  }
+
   /** The box holds this one picture and nothing else that draws as one. A picture cut into
    *  strips has left the tree, so pictures() no longer counts it — but its strips still fill
    *  pages, and a one-page plate box around them would spill them over the text. */
@@ -2808,32 +2845,43 @@
     if (settings.splitLongPictures === false) return; // after the put-back, so turning it off restores every picture
     // Every width is read before anything is cut: a cut invalidates layout, and a read after
     // it would force a fresh layout per picture.
+    // In vertical text each strip stands in a page box of its own (.obr-strip-page), as tall as
+    // the line leaves room for (roomAlong), with the band centred in it; the band is sized like
+    // a horizontal one, so a click beside it is on the page box, not on the picture.
     const cuts = [];
     contentRoot.querySelectorAll('img').forEach((img) => {
       if (!img.complete || !img.naturalWidth || img.closest('table')) return;
       const { w, h, known } = intrinsic(img);
       if (!known || !isContent(img) || h < w * STRIP_MIN_ASPECT) return;
-      const width = Math.min(roomFor(img, colW), w), height = width * h / w;
-      if (height > colH * STRIP_MIN_PAGES) cuts.push({ img, width, height });
+      const width = Math.min(vertical ? colW - 2 : roomFor(img, colW), w), height = width * h / w;
+      const room = vertical ? roomAlong(img, colH) : colH;
+      if (height > colH * STRIP_MIN_PAGES) cuts.push({ img, width, height, room });
     });
-    for (const { img, width, height } of cuts) {
+    for (const { img, width, height, room } of cuts) {
+      const pageH = vertical ? room - 2 : colH;
       const node = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : img;
       const box = document.createElement('div');
       box.className = 'obr-strips';
       box.setAttribute('role', 'img');
       if (img.alt) box.setAttribute('aria-label', img.alt);
       const url = 'url(' + JSON.stringify(img.currentSrc || img.src) + ')';
-      const step = colH - STRIP_OVERLAP;
+      const step = pageH - STRIP_OVERLAP;
       for (let top = 0; top < height - STRIP_OVERLAP; top += step) {
         const strip = document.createElement('div');
         strip.className = 'obr-strip';
         strip.style.width = width + 'px';
-        strip.style.height = Math.min(colH, height - top) + 'px';
+        strip.style.height = Math.min(pageH, height - top) + 'px';
         strip.style.backgroundImage = url;
         strip.style.backgroundSize = width + 'px ' + height + 'px';
         strip.style.backgroundPosition = '0 ' + -top + 'px';
         strip.dataset.at = String(top / height); // how far into the picture it starts: close scrolls the page there
-        box.appendChild(strip);
+        if (vertical) {
+          const page = document.createElement('div');
+          page.className = 'obr-strip-page';
+          if (room < colH) page.style.setProperty('--obr-room', room + 'px');
+          page.appendChild(strip);
+          box.appendChild(page);
+        } else box.appendChild(strip);
       }
       stripSource.set(box, { img, node });
       node.replaceWith(box);
@@ -2851,6 +2899,31 @@
     return Math.min(colW, c.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0));
   }
 
+  /** roomFor's twin for vertical text: the height a horizontal page box standing where `el` is
+   *  gets. A vertical line runs down the page, so a list's or a quote's inline padding is at the
+   *  top, and a box one page tall inside it would run off the bottom and be cut. */
+  function roomAlong(el, colH) {
+    let c = el.parentElement;
+    while (c && c !== pagesEl && /^(inline|contents)/.test(getComputedStyle(c).display)) c = c.parentElement;
+    if (!c || c === pagesEl) return colH;
+    const cs = getComputedStyle(c);
+    return Math.min(colH, c.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0));
+  }
+
+  /** Vertical text: give each horizontal page box (a plate, a table, a code block) the height
+   *  its place leaves (--obr-room, read by reader.style.js). Every room is read before any is
+   *  written, so the pass costs one layout. Strips get theirs when they are cut. */
+  function sizeIslands(colH) {
+    const contentRoot = pagesEl.querySelector('.obr-content');
+    if (!contentRoot) return;
+    const rooms = Array.from(contentRoot.querySelectorAll('img.obr-plate, .obr-plate-box, .obr-vtable, pre'))
+      .map((el) => [el, roomAlong(el, colH)]);
+    for (const [el, room] of rooms) {
+      if (room < colH) el.style.setProperty('--obr-room', room + 'px');
+      else el.style.removeProperty('--obr-room');
+    }
+  }
+
   function classifyPlates(colW, colH) {
     const contentRoot = pagesEl.querySelector('.obr-content');
     if (!contentRoot) return;
@@ -2860,8 +2933,10 @@
     // Start from no plates at all. Toggling only what is still in the tree is not enough: a
     // picture cut into strips since the last layout has LEFT the tree, and the one-page box
     // its wrapper still carries would hold pages of strips and spill them over the text.
-    contentRoot.querySelectorAll('.obr-plate, .obr-plate-box, .obr-plate-wrap, .obr-plate-pass')
-      .forEach((n) => n.classList.remove('obr-plate', 'obr-plate-box', 'obr-plate-wrap', 'obr-plate-pass'));
+    contentRoot.querySelectorAll('.obr-plate, .obr-plate-box, .obr-plate-wrap, .obr-plate-pass, .obr-vinline')
+      .forEach((n) => n.classList.remove('obr-plate', 'obr-plate-box', 'obr-plate-wrap', 'obr-plate-pass', 'obr-vinline'));
+    // Vertical text: a picture about one character tall stays inside the line.
+    const iconMax = settings.fontSize * 2;
     const media = contentRoot.querySelectorAll('img, svg');
     const touched = new Set();
     for (let i = 0; i < media.length; i++) {
@@ -2875,13 +2950,23 @@
       // a 16x16 glyph a whole page of the book.
       const shownH = known ? Math.min(colW, nw) * nh / nw : 0;
       const box = plateBox(el);
+      const icon = known && Math.max(nw, nh) <= iconMax;
+      if (vertical && icon && el.tagName === 'IMG') el.classList.add('obr-vinline');
       // Only a picture the global cap is actually holding back becomes a plate: at its natural
       // size, bounded by the column's width, it would already fill most of a page. And only
       // when its box holds it ALONE — a <figure> carrying two images is one box for both, so
       // plating it puts two half-height pictures on the same page.
-      const plate = known && inPictureRun(el)
-        && shownH >= colH * cap
-        && (box === el || holdsOnePicture(box));
+      // Vertical text plates far more: any picture with a caption (however small: its caption
+      // reads beneath it, not down the line), and any wider than a third of the page, since a
+      // line of vertical text has no room beside it. Only an <img>: an inline
+      // SVG stretched to a page would draw larger than itself. A picture in a table stays in the
+      // table, which is a page of its own already.
+      const alone = box === el || holdsOnePicture(box)
+        || (vertical && isCaptioned(box) && box.querySelectorAll('img, svg').length === 1);
+      const plate = known && alone && (vertical
+        ? el.tagName === 'IMG' && !icon && !el.closest('table')
+          && (isCaptioned(box) || (isContent(el) && Math.min(colW, nw) > colW / 3))
+        : inPictureRun(el) && shownH >= colH * cap);
       el.classList.toggle('obr-plate', plate);
       // Everything between the picture and its box hands the box's height down (see the
       // obr-plate-pass rule): the picture is frequently wrapped in an <a>, a <picture> or a
@@ -2956,7 +3041,8 @@
       prevFit[i].removeAttribute('data-obr-fit');
     }
     // Seam checked AFTER the cleanup: bailing first would strand the previous pass's overrides.
-    if (OBR._fitPass === false) { if (prevFit.length) void pagesEl.offsetWidth; return; }
+    // Vertical text has its own twin, fitVerticalFigures: the room left there is across the page.
+    if (OBR._fitPass === false || vertical) { if (prevFit.length) void pagesEl.offsetWidth; return; }
     const media = contentRoot.querySelectorAll('img, svg');
     if (!media.length) return;
     if (prevFit.length) void pagesEl.offsetWidth; // re-measure from the un-overridden state
@@ -3043,6 +3129,170 @@
     }
   }
 
+  /* ------------------------------------------- vertical text: pictures share the page
+   * fitTallFigures' twin for vertical text, where the room left on a page runs ACROSS it: lines
+   * stack right to left, so a plate (a picture too big for the line, or captioned; always a
+   * horizontal box, see classifyPlates) spends its own width of the page's width. The stylesheet
+   * makes each plate as wide as its picture and lets it flow on with the text, unbreakable, so a
+   * plate wider than the room left moves to the next page and leaves that room empty. This pass
+   * narrows each such plate, in document order, into the room it left behind, never below
+   * FIT_MIN_FRAC of the page's width; below that the room stays empty and the picture keeps its
+   * full size on the next page.
+   *  - A captioned box has no width the stylesheet can give it (its caption wraps to whatever
+   *    width it gets), so it is first laid out a page wide, as on a page of its own, then set to
+   *    its picture's width (--obr-fw): one read pass, one write pass. A box is never narrower
+   *    than the floor, so a small picture's caption is not wrapped a word or two per line.
+   *  - The same one forward sweep with verify-or-revert as fitTallFigures, for the same reasons:
+   *    a narrowing only pulls later content earlier, and one that did not move its plate onto
+   *    the earlier page is undone, so the pass wins a page or changes nothing.
+   *  - The room is measured from the end of the flow before the plate: the last line of text,
+   *    or, with nothing between them, the plate before it.
+   * Re-run from scratch on every layout(): every --obr-fw it set is removed first, in either
+   * writing mode, so turning vertical text off leaves nothing behind. */
+  const VFIT_ATTR = 'data-obr-vfit';
+
+  function setPlateWidth(el, px) {
+    el.style.setProperty('--obr-fw', px + 'px');
+    el.setAttribute(VFIT_ATTR, '');
+  }
+
+  function fitVerticalFigures(colW, colGap) {
+    const contentRoot = pagesEl.querySelector('.obr-content');
+    if (!contentRoot) return;
+    contentRoot.querySelectorAll('[' + VFIT_ATTR + ']').forEach((el) => {
+      el.style.removeProperty('--obr-fw');
+      el.removeAttribute(VFIT_ATTR);
+    });
+    if (!vertical) return;
+    const plates = contentRoot.querySelectorAll('img.obr-plate');
+    if (!plates.length) return;
+    const floor = colW * FIT_MIN_FRAC;
+    const boxes = Array.from(contentRoot.querySelectorAll('.obr-plate-box'));
+    if (boxes.length) {
+      void pagesEl.offsetWidth; // every box a page wide again, so each picture takes its full size
+      const widths = boxes.map((box) => {
+        const img = box.querySelector('img.obr-plate');
+        return Math.ceil(Math.max(img ? img.getBoundingClientRect().width : 0, Math.min(floor, colW - 2)));
+      });
+      boxes.forEach((box, i) => setPlateWidth(box, widths[i]));
+    }
+    if (OBR._fitPass === false) return;
+    void pagesEl.offsetWidth;
+
+    const items = [];
+    plates.forEach((img) => {
+      const item = img.closest('.obr-plate-box') || img;
+      if (items[items.length - 1] !== item) items.push(item);
+    });
+    const stride = colW + colGap;
+    // Pages are counted from the strip's right edge, where the first one stands.
+    const pageOf = (pr, right) => Math.floor((pr.right - right + colGap / 2) / stride);
+    let attempts = 0;
+    let prevItem = null;
+    for (let i = 0; i < items.length && attempts < FIT_MAX_ADJUST; i++) {
+      const item = items[i];
+      const startAfter = prevItem;
+      prevItem = item;
+      const pr = pagesEl.getBoundingClientRect();
+      const br = item.getBoundingClientRect();
+      const k = pageOf(pr, br.right);
+      if (k < 1) continue;                                         // first page: nothing before it to fill
+      if (pr.right - k * stride - br.right > FIT_TOP_EPS) continue; // starts mid-page, so it never moved
+      let last = null;
+      try {
+        const range = document.createRange();
+        if (startAfter) range.setStartAfter(startAfter);
+        else range.setStart(contentRoot, 0);
+        range.setEndBefore(item);
+        const rects = range.getClientRects();
+        for (let r = rects.length - 1; r >= 0; r--) {
+          if (rects[r].width > 0.5 && rects[r].height > 0.5) { last = rects[r]; break; }
+        }
+      } catch (e) { continue; } // detached/backwards range: leave this plate alone
+      if (!last && startAfter) last = startAfter.getBoundingClientRect();
+      if (!last || pageOf(pr, last.right) !== k - 1) continue;     // the flow did not end on the page before
+      const room = last.left - (pr.right - (k - 1) * stride - colW);
+      // Both gutters are paid: Chrome keeps the one that adjoins the page's end, so a plate
+      // narrowed by the text-side gutter alone still does not fit and is put back.
+      const cs = getComputedStyle(item);
+      const target = Math.floor(room - (parseFloat(cs.marginLeft) || 0) - (parseFloat(cs.marginRight) || 0) - 4);
+      if (target < floor || target >= br.width) continue;          // too narrow to read, or it already fits
+      attempts++;
+      const was = item.style.getPropertyValue('--obr-fw');
+      setPlateWidth(item, target);
+      void pagesEl.offsetWidth;
+      if (pageOf(pagesEl.getBoundingClientRect(), item.getBoundingClientRect().right) === k - 1) continue;
+      if (was) setPlateWidth(item, parseFloat(was));
+      else { item.style.removeProperty('--obr-fw'); item.removeAttribute(VFIT_ATTR); }
+      void pagesEl.offsetWidth;
+    }
+  }
+
+  /* ------------------------------------------------------------ vertical text
+   * A Chinese or Japanese article can be set top to bottom with its lines and pages running right
+   * to left (the verticalText setting). The pages are column-wrap rows (reader.style.js), so the
+   * spread model carries over with the sign of the strip's translateX flipped, and each geometry
+   * helper measures from the strip's right edge. A picture too big for the line is set upright in
+   * the flow (fitVerticalFigures); a table, a strip of a long picture and the back cover each take
+   * a page of their own, set horizontally. */
+  const CJK_MIN_SHARE = 0.5; // Han and kana among the letters: a Chinese or Japanese article
+  const CJK_SAMPLE = 20000;  // characters read; the share settles long before
+
+  /** The share of Han, hiragana and katakana among the letters of `text`, from 0 to 1. Hangul is
+   *  not counted: the setting is for Chinese and Japanese. */
+  function cjkShare(text) {
+    const s = String(text || '').slice(0, CJK_SAMPLE);
+    const letters = s.match(/\p{L}/gu);
+    if (!letters) return 0;
+    const cjk = s.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu);
+    return (cjk ? cjk.length : 0) / letters.length;
+  }
+
+  function verticalOn() {
+    return !!settings.verticalText && hasArticle && cjkArticle && OBR.verticalSupported();
+  }
+
+  /** One pass per render, the first time the article is set vertically. Its changes are inert in
+   *  horizontal text, so they stay when the setting is turned off: a table gets a wrapper that
+   *  makes it a page of its own (a table box cannot centre itself or scroll), each run of one to
+   *  three digits a span that sets it upright in one character cell, and a paragraph that already
+   *  opens with an ideographic space a mark that drops the reader's own indent. */
+  function prepareVertical(contentRoot) {
+    if (contentRoot.dataset.obrVertical) return;
+    contentRoot.dataset.obrVertical = '1';
+    contentRoot.querySelectorAll('table').forEach((t) => {
+      if (t.parentElement.closest('table')) return;
+      const box = document.createElement('div');
+      box.className = 'obr-vtable';
+      t.replaceWith(box);
+      box.appendChild(t);
+    });
+    contentRoot.querySelectorAll('p').forEach((p) => {
+      if (/^[ \t\r\n]*\u3000/.test(p.textContent)) p.classList.add('obr-vindent');
+    });
+    const walker = document.createTreeWalker(contentRoot, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => /[0-9]/.test(n.data) && !n.parentElement.closest('pre, code, kbd, samp, svg, math, table')
+        ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT,
+    });
+    const nodes = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+    // A digit run is short only with no letter, digit or number punctuation on either side: 2026,
+    // 100%, 3.5 and 10:30 lie sideways like a Latin word.
+    const re = /(?<![0-9A-Za-z.,:\/%+\-_])[0-9]{1,3}(?![0-9A-Za-z.,:\/%+\-_])/g;
+    for (const node of nodes) {
+      const runs = Array.from(node.data.matchAll(re));
+      // From the last run back, so each split leaves the earlier offsets where they were.
+      for (let i = runs.length - 1; i >= 0; i--) {
+        const run = node.splitText(runs[i].index);
+        run.splitText(runs[i][0].length);
+        const span = document.createElement('span');
+        span.className = 'obr-tcy';
+        run.parentNode.insertBefore(span, run);
+        span.appendChild(run);
+      }
+    }
+  }
+
   /* ---------------------------------------------------------------- layout */
   function layout(keepSpread, anchorFraction) {
     endActiveFlip(); // abort any in-flight 3D turn and snap to its (already-correct) end
@@ -3050,6 +3300,18 @@
     const cols = Math.max(2, Math.min(4, settings.columns || 2)); // 2, 3, or 4 per spread
     pagesPerSpread = vw < settings.singlePageBelow ? 1 : cols;
     overlay.classList.toggle('obr-single', pagesPerSpread === 1);
+    const wasVertical = vertical;
+    vertical = verticalOn();
+    overlay.classList.toggle('obr-vertical', vertical);
+    if (vertical !== wasVertical) applyFooterHint();
+    // Vertical text takes the article's language, for font fallback and the forms of CJK
+    // punctuation. Horizontal text stays without it: a lang there turns on `hyphens: auto` and
+    // re-paginates every reader who never asked for vertical text.
+    const contentEl = pagesEl.querySelector('.obr-content');
+    if (contentEl) {
+      if (vertical && articleLang) contentEl.lang = articleLang;
+      else contentEl.removeAttribute('lang');
+    }
 
     // Desktop margins are generous on purpose; on a phone the SAME pixels are a quarter of
     // the screen (24 + 44*2 = 112px of 412px), so the single-page layout gets its own pair.
@@ -3080,8 +3342,13 @@
     // Expose the column height so over-tall media can be capped to fit a single
     // column instead of overflowing and getting clipped at the column boundary.
     pagesEl.style.setProperty('--obr-colh', colH + 'px');
-    pagesEl.style.columnWidth = colW + 'px';
-    pagesEl.style.columnGap = colGap + 'px';
+    pagesEl.style.setProperty('--obr-colw', colW + 'px'); // vertical text caps in px: a % width means nothing there
+    // Vertical text: one column per row (the stylesheet), each row one page wide, the gutter
+    // between rows. Horizontal: the columns are the pages.
+    pagesEl.style.columnWidth = vertical ? '' : colW + 'px';
+    pagesEl.style.columnGap = vertical ? '' : colGap + 'px';
+    pagesEl.style.rowGap = vertical ? colGap + 'px' : '';
+    pagesEl.style.setProperty('column-height', vertical ? colW + 'px' : '');
     pagesEl.style.fontSize = settings.fontSize + 'px';
     pagesEl.style.transition = 'none';
 
@@ -3098,6 +3365,7 @@
       ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
     if (colophonEl && colophonEl.parentNode) colophonEl.remove();
     if (endMarkEl && endMarkEl.parentNode) endMarkEl.remove();
+    if (vertical) prepareVertical(pagesEl.querySelector('.obr-content'));
     void pagesEl.offsetWidth; // force reflow before measuring
     // Cut each long picture into page-height strips, give each picture in a run its own page,
     // then shrink any figure that bumped to a new column back into the slack it left behind —
@@ -3105,10 +3373,13 @@
     // CORRECTED flow. All three run after the colophon removal so a back-cover page never skews
     // them; cutting first because a cut picture is no longer an <img> for the other two to
     // size, and plates before the shrink pass because it skips them. --obr-colh, which the
-    // plate height is expressed in, is set just above.
+    // plate height is expressed in, is set just above. Vertical text's own twin of the shrink
+    // pass narrows a plate into the room left across its page instead.
     cutLongPictures(colW, colH);
     classifyPlates(colW, colH);
+    if (vertical) sizeIslands(colH);
     fitTallFigures(colW, colGap, colH);
+    fitVerticalFigures(colW, colGap);
     const total = pagesEl.scrollWidth;
     totalColumns = Math.max(1, Math.round((total + colGap) / (colW + colGap)));
     contentColumns = totalColumns;
@@ -3143,10 +3414,11 @@
     }
     totalSpreads = Math.max(1, Math.ceil(totalColumns / pagesPerSpread));
 
-    // An explicit anchor (font/column change) wins; otherwise, while an open
-    // anchor is pending (just opened), keep re-anchoring to it through the
-    // late-image settle window so the resume survives re-pagination.
-    const anchor = typeof anchorFraction === 'number' ? anchorFraction : restoreAnchor;
+    // An explicit anchor wins (a fraction for a font/column change, the paragraph being read for
+    // a vertical toggle); otherwise, while an open anchor is pending (just opened), keep
+    // re-anchoring to it through the late-image settle window so the resume survives
+    // re-pagination.
+    const anchor = anchorFraction != null ? anchorFraction : restoreAnchor;
     if (typeof anchor === 'number') {
       // Restore the reading position proportionally onto the new column count
       // (font-size / column changes reflow the article; a resume restores a
@@ -3172,7 +3444,8 @@
 
   function applySpread() {
     const stride = pagesPerSpread * (colW + colGap);
-    pagesEl.style.transform = `translateX(${-currentSpread * stride}px)`;
+    // Vertical text runs right to left: the later pages lie to the left, so the strip moves right.
+    pagesEl.style.transform = `translateX(${(vertical ? 1 : -1) * currentSpread * stride}px)`;
     const left = currentSpread * pagesPerSpread + 1;
     const right = Math.min(left + pagesPerSpread - 1, totalColumns);
     const rangeStr = left === right ? `${left}` : `${left}–${right}`;
@@ -3401,6 +3674,13 @@
     const stride = colW + colGap;
     if (!stride) return 0;
     const pr = pagesEl.getBoundingClientRect(), r = el.getBoundingClientRect();
+    // Vertical text counts pages from the strip's right edge, where its first page stands. A
+    // block's last fragment there ends wherever its last line does, partway across the page, so
+    // its own left edge is inside that page (a horizontal last fragment fills its column).
+    if (vertical) {
+      return Math.max(0, lastFrag ? Math.floor((pr.right - r.left - 1) / stride)
+        : Math.floor((pr.right - r.right + colGap / 2) / stride));
+    }
     return Math.max(0, Math.floor(((lastFrag ? r.right - colW : r.left) - pr.left + colGap / 2) / stride));
   }
 
@@ -3421,7 +3701,8 @@
     const els = Array.from(content.querySelectorAll('p, blockquote, li, img, .obr-strip'))
       .filter((el) => !(colophonEl && colophonEl.contains(el)));
     // A strip's picture is the <img> it was cut from; a strips box the page brought has none.
-    const pictureOf = (el) => el.tagName === 'IMG' ? el : (stripSource.get(el.parentElement) || {}).img;
+    // In vertical text a page box stands between the strip and its strips box.
+    const pictureOf = (el) => el.tagName === 'IMG' ? el : (stripSource.get(el.closest('.obr-strips')) || {}).img;
     const urlsOf = new Map(), carriers = new Map();
     for (const el of els) {
       const img = keyOf.has(el) ? null : pictureOf(el);
@@ -3463,7 +3744,11 @@
       if (a.urls && first < startCol - 1) { anchors.far++; continue; }
       if (last < startCol) { anchors.push(a); continue; }
       const rs = el.getClientRects();
-      const atTop = first < startCol || (first === startCol && rs.length > 0 && rs[0].top - top < 2);
+      // A page starts at its top, or, in vertical text, at its right edge.
+      const startGap = rs.length === 0 ? Infinity : vertical
+        ? pagesEl.getBoundingClientRect().right - startCol * (colW + colGap) - rs[0].right
+        : rs[0].top - top;
+      const atTop = first < startCol || (first === startCol && startGap < 2);
       if (atTop || !anchors.length) anchors.push(a);
       break;
     }
@@ -3586,7 +3871,7 @@
     indicatorEl.classList.add('obr-at-edge');
     showChrome();
     if (reduceMotion || activeFlip || !paperEl.animate) return;
-    const d = dir > 0 ? -10 : 10;
+    const d = (dir > 0) !== vertical ? -10 : 10; // the way the strip would have moved
     paperEl.animate([{ transform: 'none' }, { transform: 'translateX(' + d + 'px)' }, { transform: 'none' }],
       { duration: 260, easing: 'ease-out' });
   }
@@ -3633,7 +3918,8 @@
     // on — i.e. an even number of columns per spread. Odd (3) / single-page layouts, the
     // 'slide'/'off' settings, and reduced-motion all take the plain translateX path, whose
     // final state (currentSpread + applySpread) is authoritative; 'book' is purely additive.
-    const animated = !reduceMotion && pagesPerSpread % 2 === 0;
+    // Vertical text slides only: the turns' clone panels are built for left-to-right pages.
+    const animated = !reduceMotion && pagesPerSpread % 2 === 0 && !vertical;
     if (animated && settings.pageTurn === 'book') { bookFlip(dir, currentSpread, next); return; }
     if (animated && settings.pageTurn === 'curl') { curlFlip(dir, currentSpread, next); return; }
     currentSpread = next; applySpread();
@@ -4217,8 +4503,7 @@
   // column count changes, so the spread index isn't portable — the progress fraction is).
   // Without this, re-paginating would snap back to p.1.
   // `save` stands in for the plain merge when the write must be read-modify-write.
-  function relayoutWith(patch, save) {
-    const anchor = readingFraction();
+  function relayoutWith(patch, save, anchor = readingFraction()) {
     restoreAnchor = null; // live anchor supersedes any pending resume
     Object.assign(settings, patch);
     if (save) save(); else OBR.saveSettings(patch);
@@ -4278,6 +4563,15 @@
   function setColumns(n) {
     if (COLUMN_OPTS.indexOf(n) < 0 || n === settings.columns) return;
     relayoutWith({ columns: n });
+  }
+
+  // Aa's vertical-text row. Like a column change it re-paginates, keeping the reading place: by
+  // the paragraph being read rather than the page fraction, since vertical text sizes and places
+  // pictures differently and the same fraction then lands on other text.
+  function setVertical(on) {
+    if (on === !!settings.verticalText) return;
+    const a = readingAnchors().filter((x) => x.key != null).pop();
+    relayoutWith({ verticalText: on }, null, a ? { first: a.el } : undefined);
   }
 
   function setMaxBookWidth(w) {
@@ -4678,7 +4972,7 @@
   OBR._diagReader = function () {
     return {
       active: active, opening: opening, gen: openGen, built: built,
-      spread: currentSpread, cols: totalColumns, perSpread: pagesPerSpread,
+      spread: currentSpread, cols: totalColumns, perSpread: pagesPerSpread, vertical: vertical,
       hostShown: !!(host && host.style.display !== 'none'),
       // Input modality and chrome visibility: the observables the touch tests assert on, and
       // the pair that explains "the toolbar won't come back" on a phone.
@@ -4747,9 +5041,12 @@
     // Only the reader's own track: a slider on the page keeps focus when the reader opens.
     if (target && target.classList && target.classList.contains('obr-width') && RANGE_KEYS.indexOf(e.key) >= 0) { e.stopPropagation(); return; }
     switch (e.key) {
-      case 'ArrowRight': case 'ArrowDown': case 'PageDown': case ' ':
+      // Vertical text turns right to left, so the arrows swap; the rest keep next and previous.
+      case 'ArrowRight': e.preventDefault(); e.stopPropagation(); flip(vertical ? -1 : 1); break;
+      case 'ArrowLeft': e.preventDefault(); e.stopPropagation(); flip(vertical ? 1 : -1); break;
+      case 'ArrowDown': case 'PageDown': case ' ':
         e.preventDefault(); e.stopPropagation(); flip(1); break;
-      case 'ArrowLeft': case 'ArrowUp': case 'PageUp':
+      case 'ArrowUp': case 'PageUp':
         e.preventDefault(); e.stopPropagation(); flip(-1); break;
       case 'Home': e.preventDefault(); jumpTo(0); break;
       case 'End': e.preventDefault(); jumpTo(totalSpreads - 1); break;

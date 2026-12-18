@@ -517,6 +517,109 @@
     .obr-colo-ask .obr-share-field { font: inherit; color: inherit; background: transparent;
       border: 1px solid currentColor; border-radius: 4px; padding: 3px 6px; }
     .obr-colo-x:hover { opacity: 1; }
+
+    /* Vertical text (reader.js, verticalText): a Chinese or Japanese article set top to bottom,
+       its lines and pages running right to left. The strip is laid out with column-wrap: one
+       column per row and each row one page wide (layout() sets column-height to the page width
+       and row-gap to the gutter), so the rows advance in the block direction, which vertical-rl
+       makes right to left. Plain multicol in a vertical writing mode stacks the pages top to
+       bottom instead. A percentage width means nothing in a vertical flow (it is a share of an
+       open-ended block size), so every cap here is in px, through --obr-colw and --obr-colh. */
+    .obr-vertical .obr-pages { writing-mode: vertical-rl; text-orientation: mixed; column-count: 1; column-wrap: wrap; }
+    /* The block margins run left in a vertical flow, and the physical top and bottom are a
+       line's own two ends, so the spacing is restated in logical terms. A paragraph is indented
+       rather than spaced, as in a printed vertical book; one that already opens with an
+       ideographic space (reader.js marks it) keeps just that. */
+    .obr-vertical .obr-pages p { margin: 0; text-indent: 2em; }
+    .obr-vertical .obr-pages p.obr-vindent { text-indent: 0; }
+    .obr-vertical .obr-pages h1 { margin: 0; margin-block-end: .6em; }
+    .obr-vertical .obr-pages .obr-doc-h1 { margin-inline-start: 30px; }
+    .obr-vertical .obr-pages h2 { margin: 0; margin-block: 1.2em .5em; }
+    .obr-vertical .obr-pages h3 { margin: 0; margin-block: 1em .4em; }
+    .obr-vertical .obr-byline { margin: 0; margin-block-end: 1.4em; }
+    .obr-vertical .obr-pages figure { margin: 0; margin-block: 1em; }
+    .obr-vertical .obr-pages blockquote { margin: 0; margin-block: 1em; padding: 0; padding-inline-start: 1em;
+      border: 0; border-inline-start: 3px solid rgba(127,127,127,.4); }
+    .obr-vertical .obr-pages details { margin: 0; margin-block: .8em; padding: 0; padding-inline-start: .9em;
+      border: 0; border-inline-start: 2px solid rgba(127,127,127,.35); }
+    .obr-vertical .obr-pages summary { margin: 0; margin-block-end: .5em; }
+    .obr-vertical .obr-endmark { margin: 0; margin-block-start: 2.4em; }
+    /* One to three digits stand upright in one character cell (reader.js wraps each run). */
+    .obr-vertical .obr-tcy { text-combine-upright: all; }
+    /* Drawn things keep their own orientation: an inline SVG would otherwise turn its text,
+       and a player its controls. */
+    .obr-vertical .obr-pages svg, .obr-vertical .obr-pages video, .obr-vertical .obr-pages audio { writing-mode: horizontal-tb; }
+    .obr-vertical .obr-pages img, .obr-vertical .obr-pages svg, .obr-vertical .obr-pages video {
+      max-width: calc(var(--obr-colw, 40vw) - 2px);
+    }
+    /* A picture left in the flow is centred down the line it stands in. */
+    .obr-vertical .obr-pages img { margin: 0; margin-inline: auto; }
+    /* A picture about one character tall stays inside the line of text. */
+    .obr-vertical .obr-pages img.obr-vinline { display: inline; vertical-align: middle; margin: 0;
+      max-width: 1.2em; max-height: 1.2em; border-radius: 0; }
+    /* A page of its own, set horizontally: a table, a strip of a long picture, and the back
+       cover. Each is one page wide and as tall as its place allows: the page, or less inside a
+       list or a quote, whose inline padding is at the top in a vertical flow (--obr-room,
+       reader.js sizeIslands). The 2px keeps a rounding from pushing it onto the next page; it
+       starts and ends a page. */
+    .obr-vertical .obr-pages .obr-vtable, .obr-vertical .obr-pages .obr-strip-page {
+      writing-mode: horizontal-tb; break-before: column; break-after: column; break-inside: avoid;
+      width: calc(var(--obr-colw, 40vw) - 2px); height: calc(var(--obr-room, var(--obr-colh, 82vh)) - 2px);
+      max-width: none; max-height: none; margin: 0; text-indent: 0;
+    }
+    /* A strip keeps its band's own size, centred on its page, so a click beside it turns the page. */
+    .obr-vertical .obr-pages .obr-strip-page { display: flex; align-items: center; justify-content: center; }
+    .obr-vertical .obr-pages .obr-strip { flex: none; }
+    /* A plate (reader.js classifyPlates, which in vertical text plates a picture too big for the
+       line or with a caption) flows on with the text, never split across pages: as wide as its
+       picture, which fits the page and the height its place allows, never larger than its pixels.
+       It is centred down the page, and a gutter of 1em sets it off from the lines on either side.
+       When it does not fit the room left on its page, reader.js fitVerticalFigures narrows it
+       into that room (--obr-fw) down to a floor; below the floor it starts the next page. A bare
+       picture is its own box. */
+    .obr-vertical .obr-pages img.obr-plate {
+      break-before: auto; break-after: auto; break-inside: avoid; border-radius: 0;
+      width: auto; height: auto; object-fit: contain;
+      max-width: var(--obr-fw, calc(var(--obr-colw, 40vw) - 2px));
+      max-height: calc(var(--obr-room, var(--obr-colh, 82vh)) - 2px);
+      margin: 0; margin-inline: auto; margin-block: 1em;
+    }
+    /* With a caption the box spans the page from top to bottom, as wide as its picture
+       (--obr-fw, set by reader.js), and the picture sits just above its caption, the pair
+       centred down the page: it shrinks to the room the caption leaves but does not grow,
+       unlike a horizontal plate. */
+    .obr-vertical .obr-pages .obr-plate-box {
+      writing-mode: horizontal-tb; break-before: auto; break-after: auto; break-inside: avoid;
+      width: var(--obr-fw, calc(var(--obr-colw, 40vw) - 2px)); height: calc(var(--obr-room, var(--obr-colh, 82vh)) - 2px);
+      max-width: calc(var(--obr-colw, 40vw) - 2px); max-height: none; margin: 0 1em; text-indent: 0;
+    }
+    .obr-vertical .obr-pages .obr-plate-box, .obr-vertical .obr-pages .obr-vtable {
+      display: flex; flex-direction: column; align-items: safe center; justify-content: safe center; overflow: hidden;
+    }
+    .obr-vertical .obr-pages .obr-plate-box .obr-plate-pass { flex: 0 1 auto; align-items: center; max-width: 100%; }
+    .obr-vertical .obr-pages .obr-plate-box img.obr-plate {
+      flex: 0 1 auto; min-height: 0; margin: 0;
+      width: auto; height: auto; max-width: 100%; max-height: 100%;
+    }
+    .obr-vertical .obr-pages .obr-plate-box figcaption, .obr-vertical .obr-pages .obr-plate-box p {
+      flex: none; max-width: 100%; margin: .6em 0 0; line-height: 1.4; text-indent: 0; text-align: center;
+    }
+    .obr-vertical .obr-pages .obr-plate-box figcaption { font-size: .82em; opacity: .8; }
+    /* A table larger than its page scrolls inside it. */
+    .obr-vertical .obr-pages .obr-vtable { overflow: auto; }
+    .obr-vertical .obr-pages .obr-vtable table { flex: none; margin: 0; }
+    /* Code keeps its lines: a horizontal block in the flow, capped to a page, scrolling past it. */
+    .obr-vertical .obr-pages pre { writing-mode: horizontal-tb; width: max-content; margin: 0 .6em;
+      max-width: calc(var(--obr-colw, 40vw) - 2px); max-height: calc(var(--obr-room, var(--obr-colh, 82vh)) - 2px); overflow: auto; }
+    .obr-vertical .obr-colophon { writing-mode: horizontal-tb; width: calc(var(--obr-colw, 40vw) - 2px); }
+    /* The next page is to the left, so progress grows from the right. */
+    .obr-vertical .obr-progress-fill { margin-left: auto; }
+    /* Aa's vertical-text row. */
+    .obr-vert-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 4px; font-size: 12.5px; cursor: pointer; }
+    .obr-vert-row input { margin: 0; flex: none; }
+    .obr-vert-row[hidden], .obr-vert-note[hidden] { display: none; }
+    .obr-vert-row.obr-vert-off { cursor: default; opacity: .6; }
+    .obr-vert-note { font-size: 11.5px; opacity: .8; padding: 0 8px 4px 28px; }
     `;
   };
 })();

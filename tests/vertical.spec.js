@@ -1,0 +1,704 @@
+/* Vertical right-to-left text: the reader lays a mostly Chinese or Japanese article out in
+ * vertical columns (writing-mode vertical-rl on column-wrap pages), turns its pages right to
+ * left, sets pictures upright in the flow (narrowed into the room left on a page, down to a
+ * floor), and gives tables and long pictures horizontal pages of their own. Plus the one-time
+ * card on the welcome page for a Traditional Chinese browser.
+ *
+ * The fixtures are synthetic. tests/fixtures/vertical-zh.html: Traditional Chinese prose with a
+ * small inline icon, a captioned picture, a wide picture, a table and a long picture.
+ * tests/fixtures/vertical-pictures.html: six PNG pictures of mixed sizes, captioned and not,
+ * between paragraphs of varied length.
+ */
+
+import { test, expect } from './fixtures.js';
+import { readFileSync } from 'node:fs';
+import { gotoFixture, gotoArticle, injectReader, openReader, readState, seedSettings, holdReaderChrome, clickInReader } from './helpers.js';
+
+const EN = JSON.parse(readFileSync(new URL('../_locales/en/messages.json', import.meta.url), 'utf8'));
+
+async function openChinese(page, settings) {
+  await gotoFixture(page, 'vertical-zh.html');
+  if (settings) await seedSettings(page, settings);
+  await page.waitForFunction(() => Array.from(document.images).every((i) => i.complete));
+  await injectReader(page);
+  await openReader(page);
+}
+
+const diag = (page) => page.evaluate(() => globalThis.OBR._diagReader());
+
+// The reader's page geometry, read from the open shadow root. Pages are numbered in reading
+// order; in vertical text page 0 is the rightmost one and later pages lie to its left.
+function geometry(page) {
+  return page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const pages = root.querySelector('.obr-pages');
+    const vertical = globalThis.OBR._diagReader().vertical;
+    const colW = parseFloat(getComputedStyle(pages).getPropertyValue('--obr-colw'));
+    const gap = parseFloat(vertical ? pages.style.rowGap : pages.style.columnGap);
+    const stride = colW + gap;
+    const pr = pages.getBoundingClientRect();
+    const pageOf = (r) => (vertical
+      ? Math.floor((pr.right - r.right + gap / 2) / stride)
+      : Math.floor((r.left - pr.left + gap / 2) / stride));
+    const bounds = (k) => (vertical
+      ? { left: pr.right - k * stride - colW, right: pr.right - k * stride }
+      : { left: pr.left + k * stride, right: pr.left + k * stride + colW });
+    const box = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { page: pageOf(r), left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+        wm: getComputedStyle(el).writingMode };
+    };
+    // Every line box of running text: each text node's client rects.
+    const lines = [];
+    const content = root.querySelector('.obr-content');
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.nodeValue.trim()) continue;
+      const host = n.parentElement;
+      if (host.closest('table, figcaption, .obr-plate-box, .obr-vtable')) continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects()) {
+        if (r.width < 1 || r.height < 1) continue;
+        const k = pageOf(r);
+        const b = bounds(k);
+        lines.push({ page: k, left: r.left, right: r.right, inside: r.left >= b.left - 1 && r.right <= b.right + 1,
+          text: n.nodeValue.trim().slice(0, 12) });
+      }
+    }
+    const fig = root.querySelector('#fig-caption');
+    const wide = root.querySelector('#wide-pic');
+    return {
+      vertical, stride, colW, pagesTop: pr.top, pagesBottom: pr.bottom,
+      writingMode: getComputedStyle(pages).writingMode,
+      figBox: box(fig && (fig.closest('.obr-plate-box') || fig)),
+      figImg: box(fig && fig.querySelector('img')),
+      figCaption: box(fig && fig.querySelector('figcaption')),
+      wide: box(wide),
+      wideBox: box(wide && (wide.closest('.obr-plate-box') || wide)),
+      table: box(root.querySelector('#tbl')),
+      tableBox: box(root.querySelector('.obr-vtable')),
+      strips: [...root.querySelectorAll('.obr-strip')].map(box),
+      lines,
+    };
+  });
+}
+
+/* ------------------------------------------------------------- off by default */
+
+test('vertical text is off by default: a Chinese article opens horizontal and turns right', async ({ page }) => {
+  await openChinese(page);
+  const g = await geometry(page);
+  expect(g.vertical).toBe(false);
+  expect(g.writingMode).toBe('horizontal-tb');
+
+  await page.keyboard.press('ArrowRight');
+  const s = await readState(page);
+  expect(s.translateX).toBeLessThan(0); // the horizontal strip moves left: the next page is right
+  expect((await diag(page)).spread).toBe(1);
+
+  // The Aa menu offers the switch on a Chinese article, unticked.
+  await holdReaderChrome(page);
+  await clickInReader(page, '[data-pop="type"]');
+  const row = page.locator('#obr-host >> .obr-vert-row');
+  await expect(row).toBeVisible();
+  await expect(row.locator('input')).not.toBeChecked();
+});
+
+/* ------------------------------------------------------------------ vertical on */
+
+test('turned on, a Chinese article reads in vertical columns and its pages turn right to left', async ({ page }) => {
+  await openChinese(page, { verticalText: true });
+  const g = await geometry(page);
+  expect(g.vertical).toBe(true);
+  expect(g.writingMode).toBe('vertical-rl');
+
+  // ArrowLeft is the NEXT page: the spread advances and the strip moves right, bringing the
+  // pages on its left into view.
+  await page.keyboard.press('ArrowLeft');
+  expect((await diag(page)).spread).toBe(1);
+  const s1 = await readState(page);
+  expect(s1.translateX).toBeGreaterThan(0);
+  await page.keyboard.press('ArrowRight'); // and ArrowRight goes back
+  expect((await diag(page)).spread).toBe(0);
+  await page.keyboard.press('Space'); // Space is still "next"
+  expect((await diag(page)).spread).toBe(1);
+
+  // The footer names the swapped keys.
+  const hint = await page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-hint').textContent);
+  expect(hint).toBe(EN.readerFooterHintVertical.message);
+
+  // The progress bar fills from the right edge (its width eases in, so wait for it to settle).
+  const bar = () => page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const track = root.querySelector('.obr-progress').getBoundingClientRect();
+    const fill = root.querySelector('.obr-progress-fill');
+    const r = fill.getBoundingClientRect();
+    return { settled: Math.abs(r.width - track.width * parseFloat(fill.style.width) / 100) < 1,
+      width: r.width, trackWidth: track.width, fromRight: Math.abs(r.right - track.right) };
+  });
+  await expect.poll(async () => (await bar()).settled).toBe(true);
+  const b = await bar();
+  expect(b.width).toBeGreaterThan(0);
+  expect(b.width).toBeLessThan(b.trackWidth);
+  expect(b.fromRight).toBeLessThan(1);
+});
+
+test('vertical edge clicks swap: the left edge is the next page, the right edge the previous one', async ({ page }) => {
+  await openChinese(page, { verticalText: true });
+  const vp = page.viewportSize();
+  // A point in the left edge band that is not a picture (a picture click opens the viewer).
+  const y = await page.evaluate((w) => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    for (let y = 120; y < window.innerHeight - 120; y += 10) {
+      const el = root.elementFromPoint(w * 0.1, y);
+      if (el && el.closest('.obr-pages') && !el.closest('img, .obr-strip, svg')) return y;
+    }
+    return -1;
+  }, vp.width);
+  expect(y).toBeGreaterThan(0);
+  await page.mouse.click(Math.round(vp.width * 0.1), y);
+  expect((await diag(page)).spread).toBe(1);
+  await page.mouse.click(Math.round(vp.width * 0.9), Math.round(vp.height * 0.5));
+  expect((await diag(page)).spread).toBe(0);
+});
+
+test('vertical text stays inside its pages: no line box crosses the spine or a page edge', async ({ page }) => {
+  await openChinese(page, { verticalText: true });
+  const g = await geometry(page);
+  expect(g.lines.length).toBeGreaterThan(50);
+  const outside = g.lines.filter((l) => !l.inside);
+  expect(outside).toEqual([]);
+});
+
+test('vertical: captioned and wide pictures stand upright in the flow, centred down the page, the caption beneath', async ({ page }) => {
+  await openChinese(page, { verticalText: true });
+  const g = await geometry(page);
+  const midY = (g.pagesTop + g.pagesBottom) / 2;
+
+  // The captioned picture: laid out horizontally, caption beneath it, the pair centred down the
+  // page, and the box no wider than its picture.
+  expect(g.figBox.wm).toBe('horizontal-tb');
+  expect(g.figCaption.wm).toBe('horizontal-tb');
+  expect(g.figCaption.top).toBeGreaterThanOrEqual(g.figImg.bottom - 1);
+  expect(Math.abs((g.figImg.top + g.figCaption.bottom) / 2 - midY)).toBeLessThan(2);
+  expect(g.figBox.right - g.figBox.left).toBeLessThanOrEqual(g.figImg.right - g.figImg.left + 1);
+  // Never enlarged past its own 600px width.
+  const fig = await page.evaluate(() => {
+    const img = document.getElementById('obr-host').shadowRoot.querySelector('#fig-caption img');
+    return { w: img.getBoundingClientRect().width, nw: img.naturalWidth };
+  });
+  expect(fig.w).toBeLessThanOrEqual(Math.min(fig.nw, g.colW) + 1);
+
+  // The wide picture (wider than a third of the page, no caption): upright and centred too.
+  expect(g.wide.wm).toBe('horizontal-tb');
+  expect(Math.abs((g.wide.top + g.wide.bottom) / 2 - midY)).toBeLessThan(2);
+  expect(g.wide.right - g.wide.left).toBeLessThanOrEqual(g.colW);
+});
+
+test('vertical: a table gets a horizontal page, and a long picture runs across consecutive pages', async ({ page }) => {
+  await openChinese(page, { verticalText: true });
+  const g = await geometry(page);
+  const textPages = new Set(g.lines.map((l) => l.page));
+
+  expect(g.tableBox).not.toBeNull();
+  expect(g.tableBox.wm).toBe('horizontal-tb');
+  expect(g.table.wm).toBe('horizontal-tb');
+  expect(textPages.has(g.tableBox.page)).toBe(false);
+  expect(g.table.right - g.table.left).toBeLessThanOrEqual(g.colW);
+
+  const strips = g.strips.map((s) => s.page);
+  expect(strips.length).toBeGreaterThanOrEqual(2);
+  strips.forEach((p, i) => { if (i) expect(p).toBe(strips[i - 1] + 1); }); // one strip per page, in order
+  strips.forEach((p) => expect(textPages.has(p)).toBe(false));
+});
+
+test('vertical: short digit runs stand upright, longer numbers lie sideways, and the icon stays inline', async ({ page }) => {
+  await openChinese(page, { verticalText: true });
+  const r = await page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const tcy = [...root.querySelectorAll('.obr-tcy')];
+    const pin = root.querySelector('img[src*="pin-18"]');
+    return {
+      runs: tcy.map((e) => e.textContent),
+      combine: tcy[0] && getComputedStyle(tcy[0]).textCombineUpright,
+      lang: root.querySelector('.obr-content').lang,
+      pinInline: getComputedStyle(pin).display,
+      pinH: pin.getBoundingClientRect().height,
+      // The icon stands in the same vertical line as the character before it, just below it.
+      pinInLine: (() => {
+        const before = pin.previousSibling;
+        const range = document.createRange();
+        range.setStart(before, before.nodeValue.length - 1);
+        range.setEnd(before, before.nodeValue.length);
+        const c = range.getBoundingClientRect(), a = pin.getBoundingClientRect();
+        return { dx: Math.abs((a.left + a.right) / 2 - (c.left + c.right) / 2), dy: a.top - c.bottom, em: c.height };
+      })(),
+    };
+  });
+  expect(r.runs).toEqual(expect.arrayContaining(['12', '18', '9', '3']));
+  expect(r.runs).not.toContain('2026');
+  expect(r.runs.some((t) => t.length > 3)).toBe(false);
+  expect(r.combine).toBe('all');
+  expect(r.lang).toBe('zh-Hant-TW');
+  expect(r.pinInline).toBe('inline');
+  expect(r.pinH).toBeLessThan(40);
+  expect(r.pinInLine.dx).toBeLessThan(r.pinInLine.em / 2);
+  expect(r.pinInLine.dy).toBeGreaterThanOrEqual(-1);
+  expect(r.pinInLine.dy).toBeLessThan(r.pinInLine.em);
+});
+
+/* ---------------------------------------------------------------- English stays */
+
+test('an English article stays horizontal with vertical text on, and its Aa menu has no switch', async ({ page }) => {
+  await gotoArticle(page);
+  await seedSettings(page, { verticalText: true });
+  await injectReader(page);
+  await openReader(page);
+  const g = await geometry(page);
+  expect(g.vertical).toBe(false);
+  expect(g.writingMode).toBe('horizontal-tb');
+  await page.keyboard.press('ArrowRight');
+  expect((await diag(page)).spread).toBe(1);
+  const hidden = await page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-vert-row').hidden);
+  expect(hidden).toBe(true);
+  const hint = await page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-hint').textContent);
+  expect(hint).toBe(EN.readerFooterHint.message);
+});
+
+/* ------------------------------------------------------------ toggling keeps place */
+
+// The paragraph the reader is on: the first #pN that starts in the window.
+function anchorParagraph(page) {
+  return page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    for (const p of root.querySelectorAll('.obr-content p[id^="p"]')) {
+      const r = p.getClientRects()[0];
+      if (r && r.right > 1 && r.left < window.innerWidth - 1) return p.id;
+    }
+    return null;
+  });
+}
+// The spread whose window shows that paragraph's first line.
+function spreadOf(page, id) {
+  return page.evaluate((pid) => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const pages = root.querySelector('.obr-pages');
+    const d = globalThis.OBR._diagReader();
+    const colW = parseFloat(getComputedStyle(pages).getPropertyValue('--obr-colw'));
+    const gap = parseFloat(d.vertical ? pages.style.rowGap : pages.style.columnGap);
+    const pr = pages.getBoundingClientRect();
+    const r = root.getElementById(pid).getClientRects()[0];
+    const k = d.vertical ? Math.floor((pr.right - r.right + gap / 2) / (colW + gap))
+      : Math.floor((r.left - pr.left + gap / 2) / (colW + gap));
+    return Math.floor(k / d.perSpread);
+  }, id);
+}
+
+test('turning vertical text on and off mid-article keeps the place within one spread', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // no page-turn clones to measure around
+  await openChinese(page);
+  await page.keyboard.press('ArrowRight');
+  expect((await diag(page)).spread).toBe(1);
+  const anchor = await anchorParagraph(page);
+  expect(anchor).toMatch(/^p\d+$/);
+
+  await holdReaderChrome(page);
+  await clickInReader(page, '[data-pop="type"]');
+  await clickInReader(page, '.obr-vert-row input');
+  await expect.poll(async () => (await diag(page)).vertical).toBe(true);
+  let d = await diag(page);
+  expect(Math.abs(d.spread - await spreadOf(page, anchor))).toBeLessThanOrEqual(1);
+  expect(d.spread).toBeGreaterThan(0);
+  // The choice is saved.
+  const saved = await page.evaluate(() => new Promise((r) => chrome.storage.sync.get('obr_settings', (o) => r(o.obr_settings))));
+  expect(saved.verticalText).toBe(true);
+
+  const back = await anchorParagraph(page);
+  if (!(await page.locator('#obr-host >> .obr-pop[data-for="type"]').isVisible())) {
+    await holdReaderChrome(page);
+    await clickInReader(page, '[data-pop="type"]');
+  }
+  await clickInReader(page, '.obr-vert-row input');
+  await expect.poll(async () => (await diag(page)).vertical).toBe(false);
+  d = await diag(page);
+  expect(Math.abs(d.spread - await spreadOf(page, back))).toBeLessThanOrEqual(1);
+});
+
+/* ------------------------------------------------------------- unsupported browser */
+
+test('a browser without column-wrap keeps the reader horizontal and disables the switch', async ({ page }) => {
+  await gotoFixture(page, 'vertical-zh.html');
+  await seedSettings(page, { verticalText: true });
+  await page.evaluate(() => {
+    const real = CSS.supports.bind(CSS);
+    CSS.supports = (...a) => (String(a[0]).includes('column-wrap') ? false : real(...a));
+  });
+  await injectReader(page);
+  await openReader(page);
+  const g = await geometry(page);
+  expect(g.vertical).toBe(false);
+  expect(g.writingMode).toBe('horizontal-tb');
+  await holdReaderChrome(page);
+  await clickInReader(page, '[data-pop="type"]');
+  const row = page.locator('#obr-host >> .obr-vert-row');
+  await expect(row).toBeVisible();
+  await expect(row.locator('input')).toBeDisabled();
+  await expect(row.locator('input')).not.toBeChecked();
+  await expect(page.locator('#obr-host >> .obr-vert-note')).toHaveText(EN.optVerticalUnsupported.message);
+});
+
+test('on a picture-heavy article the toggle keeps the paragraph, not the page fraction; only vertical text carries the lang', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  // Ten captioned pictures up front, then forty paragraphs: vertical text gives each picture a
+  // page of its own, so the same fraction of the book falls back among the pictures.
+  await gotoFixture(page, 'vertical-zh.html');
+  await page.evaluate(() => {
+    const texts = [...document.querySelectorAll('article p[id]')].map((p) => p.textContent);
+    const article = document.querySelector('article');
+    article.querySelectorAll('p, figure, table').forEach((n) => n.remove());
+    for (let i = 0; i < 10; i++) {
+      const f = document.createElement('figure');
+      f.innerHTML = '<img src="mid-figure.svg" width="600" height="450" alt=""><figcaption>圖' + i + '　老城區</figcaption>';
+      article.appendChild(f);
+      const s = document.createElement('p');
+      s.textContent = '短' + i + '。' + texts[i % texts.length].slice(0, 40);
+      article.appendChild(s);
+    }
+    for (let i = 0; i < 40; i++) {
+      const p = document.createElement('p');
+      p.id = 'p' + i;
+      p.textContent = '其' + i + '。' + texts[i % texts.length];
+      article.appendChild(p);
+    }
+  });
+  await page.waitForFunction(() => Array.from(document.images).every((i) => i.complete));
+  await injectReader(page);
+  await openReader(page);
+  const contentLang = () => page.evaluate(() =>
+    document.getElementById('obr-host').shadowRoot.querySelector('.obr-content').getAttribute('lang'));
+  expect(await contentLang()).toBeNull();
+
+  let d = await diag(page);
+  const target = Math.round((d.cols / d.perSpread) * 0.6);
+  for (let i = 0; i < target; i++) await page.keyboard.press('ArrowRight');
+  const anchor = await anchorParagraph(page);
+  expect(anchor).toMatch(/^p\d+$/);
+
+  await holdReaderChrome(page);
+  await clickInReader(page, '[data-pop="type"]');
+  await clickInReader(page, '.obr-vert-row input');
+  await expect.poll(async () => (await diag(page)).vertical).toBe(true);
+  d = await diag(page);
+  expect(Math.abs(d.spread - await spreadOf(page, anchor))).toBeLessThanOrEqual(1);
+  expect(await contentLang()).toBeTruthy();
+
+  const back = await anchorParagraph(page);
+  if (!(await page.locator('#obr-host >> .obr-pop[data-for="type"]').isVisible())) {
+    await holdReaderChrome(page);
+    await clickInReader(page, '[data-pop="type"]');
+  }
+  await clickInReader(page, '.obr-vert-row input');
+  await expect.poll(async () => (await diag(page)).vertical).toBe(false);
+  d = await diag(page);
+  expect(Math.abs(d.spread - await spreadOf(page, back))).toBeLessThanOrEqual(1);
+  expect(await contentLang()).toBeNull();
+});
+
+/* ------------------------------------------------------- pictures in their places */
+
+test('vertical: a picture inside a list item gets a page that fits below the list indent', async ({ page }) => {
+  await gotoFixture(page, 'vertical-zh.html');
+  await seedSettings(page, { verticalText: true });
+  // A how-to step: a picture inside a numbered list, whose indent is at the top in vertical text.
+  await page.evaluate(() => {
+    const ol = document.createElement('ol');
+    ol.innerHTML = '<li>點選設定，再打開顯示選項。<img id="li-pic" src="mid-figure.svg" width="600" height="450"></li>';
+    document.getElementById('p5').after(ol);
+  });
+  await page.waitForFunction(() => Array.from(document.images).every((i) => i.complete));
+  await injectReader(page);
+  await openReader(page);
+  const r = await page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const pic = root.querySelector('#li-pic');
+    return {
+      plate: pic.classList.contains('obr-plate'),
+      indent: parseFloat(getComputedStyle(pic.closest('ol')).paddingTop),
+      pic: pic.getBoundingClientRect().toJSON(),
+      pages: root.querySelector('.obr-pages').getBoundingClientRect().toJSON(),
+    };
+  });
+  expect(r.plate).toBe(true);
+  expect(r.indent).toBeGreaterThan(10); // the list really is indented at the top
+  expect(r.pic.top).toBeGreaterThanOrEqual(r.pages.top + r.indent - 1);
+  expect(r.pic.bottom).toBeLessThanOrEqual(r.pages.bottom + 1); // nothing cut off at the page bottom
+});
+
+test('vertical: a click beside a strip of a long picture turns the page instead of opening the viewer', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openChinese(page, { verticalText: true });
+  // The last strip may stand on either page of its spread: beside it, the edge band on its own
+  // side turns forward (left) or back (right).
+  // Turn to the spread holding the last strip, which is shorter than its page.
+  const lastStripSpread = await page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const pages = root.querySelector('.obr-pages');
+    const d = globalThis.OBR._diagReader();
+    const colW = parseFloat(getComputedStyle(pages).getPropertyValue('--obr-colw'));
+    const stride = colW + parseFloat(pages.style.rowGap);
+    const strips = root.querySelectorAll('.obr-strip');
+    const r = strips[strips.length - 1].getBoundingClientRect();
+    return Math.floor(Math.floor((pages.getBoundingClientRect().right - r.right + 1) / stride) / d.perSpread);
+  });
+  for (let i = 0; i < lastStripSpread; i++) await page.keyboard.press('ArrowLeft');
+  expect((await diag(page)).spread).toBe(lastStripSpread);
+  const spot = await page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const strips = root.querySelectorAll('.obr-strip');
+    const strip = strips[strips.length - 1];
+    const band = strip.getBoundingClientRect(), box = strip.parentElement.getBoundingClientRect();
+    const w = window.innerWidth;
+    const left = (box.left + box.right) / 2 < w / 2;
+    const x = Math.round(left ? Math.min(band.left + 40, w * 0.2) : Math.max(band.right - 40, w * 0.8));
+    return { x, y: Math.round((band.bottom + box.bottom) / 2), blank: box.bottom - band.bottom, left,
+      inBand: (left ? x < w * 0.28 : x > w * 0.72) && x > box.left && x < box.right };
+  });
+  expect(spot.blank).toBeGreaterThan(40); // the band really is shorter than its page
+  expect(spot.inBand).toBe(true);
+  await page.mouse.click(spot.x, spot.y);
+  expect((await diag(page)).spread).toBe(lastStripSpread + (spot.left ? 1 : -1));
+});
+
+test('vertical: closing scrolls the page to the paragraph the spread begins in', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await gotoFixture(page, 'vertical-zh.html');
+  await seedSettings(page, { verticalText: true });
+  // Text only and long, so paragraphs run across page breaks.
+  await page.evaluate(() => {
+    const texts = [...document.querySelectorAll('article p[id]')].map((p) => p.textContent);
+    const article = document.querySelector('article');
+    article.querySelectorAll('p, figure, table').forEach((n) => n.remove());
+    for (let i = 0; i < 48; i++) {
+      const p = document.createElement('p');
+      p.id = 'q' + i;
+      p.textContent = '其' + i + '。' + texts[i % texts.length]; // unique: close matches paragraphs by text
+      article.appendChild(p);
+    }
+  });
+  await injectReader(page);
+  await openReader(page);
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+  const shown = await page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const vp = root.querySelector('.obr-viewport').getBoundingClientRect();
+    return [...root.querySelectorAll('.obr-content p[id^="q"]')].filter((p) => {
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      return [...range.getClientRects()].some((r) => r.width > 0 && r.left >= vp.left - 2 && r.right <= vp.right + 2);
+    }).map((p) => Number(p.id.slice(1)));
+  });
+  expect(shown.length).toBeGreaterThan(2);
+  await page.evaluate(() => globalThis.OBR.close());
+  const top = await page.evaluate(() => {
+    const p = [...document.querySelectorAll('article p[id^="q"]')].find((el) => el.getBoundingClientRect().bottom > 0);
+    return { n: Number(p.id.slice(1)), scrollY: window.scrollY };
+  });
+  expect(top.scrollY).toBeGreaterThan(0);
+  expect(top.n).toBe(Math.min(...shown));
+});
+
+/* --------------------------------------------------- pictures share the page */
+
+async function openPictures(page, { fitPass = true } = {}) {
+  await gotoFixture(page, 'vertical-pictures.html');
+  await seedSettings(page, { verticalText: true });
+  await page.waitForFunction(() => Array.from(document.images).every((i) => i.complete));
+  await injectReader(page);
+  if (!fitPass) await page.evaluate(() => { globalThis.OBR._fitPass = false; });
+  await openReader(page);
+}
+
+// The same fixture laid out without the narrowing pass (OBR._fitPass, the seam fitTallFigures
+// shares): every picture at its full size. Then reopened with it.
+async function picturesBothWays(page) {
+  await openPictures(page, { fitPass: false });
+  const full = await pictureGeometry(page);
+  await page.evaluate(() => { globalThis.OBR.close(); globalThis.OBR._fitPass = true; });
+  await openReader(page);
+  return { full, g: await pictureGeometry(page) };
+}
+
+// Each picture of vertical-pictures.html: its page, its box (the figure, or the picture itself),
+// the picture's drawn size, the gutters beside its box, and the room the flow left at the end of
+// the page before it. Plus every line of running text, and the page count.
+function pictureGeometry(page) {
+  return page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const pages = root.querySelector('.obr-pages');
+    const colW = parseFloat(getComputedStyle(pages).getPropertyValue('--obr-colw'));
+    const gap = parseFloat(pages.style.rowGap);
+    const stride = colW + gap;
+    const pr = pages.getBoundingClientRect();
+    const pageOf = (r) => Math.floor((pr.right - r.right + gap / 2) / stride);
+    const leftOf = (k) => pr.right - k * stride - colW;
+    const rightOf = (k) => pr.right - k * stride;
+    const content = root.querySelector('.obr-content');
+    const lines = [];
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.nodeValue.trim() || n.parentElement.closest('figure, .obr-colophon, .obr-endmark')) continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects()) {
+        if (r.width < 1 || r.height < 1) continue;
+        const k = pageOf(r);
+        lines.push({ page: k, left: r.left, right: r.right,
+          inside: r.left >= leftOf(k) - 1 && r.right <= rightOf(k) + 1 && r.top >= pr.top - 1 && r.bottom <= pr.bottom + 1 });
+      }
+    }
+    const pics = [...content.querySelectorAll('img')].filter((img) => img.naturalWidth >= 200).map((img) => {
+      const el = img.closest('figure') || img;
+      const b = el.getBoundingClientRect(), r = img.getBoundingClientRect();
+      const cap = el.querySelector('figcaption');
+      const cs = getComputedStyle(el);
+      return { id: el.id || img.id, page: pageOf(b), nw: img.naturalWidth, nh: img.naturalHeight, w: r.width, h: r.height,
+        box: { left: b.left, right: b.right, top: b.top, bottom: b.bottom },
+        caption: cap && cap.getBoundingClientRect().toJSON(),
+        gutters: (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0) };
+    });
+    // The far (left) end of the flow on each page.
+    const ends = {};
+    const note = (k, x) => { ends[k] = Math.min(ends[k] ?? Infinity, x); };
+    lines.forEach((l) => note(l.page, l.left));
+    pics.forEach((p) => note(p.page, p.box.left));
+    for (const p of pics) {
+      const k = p.page;
+      p.textBefore = lines.some((l) => l.page === k && l.left >= p.box.right - 1);
+      p.textBeside = lines.some((l) => l.page === k);
+      p.startsPage = k > 0 && !p.textBefore && rightOf(k) - p.box.right < 40;
+      p.roomBefore = k > 0 && ends[k - 1] != null ? ends[k - 1] - leftOf(k - 1) : null;
+      p.inside = p.box.left >= leftOf(k) - 1 && p.box.right <= rightOf(k) + 1
+        && p.box.top >= pr.top - 1 && p.box.bottom <= pr.bottom + 1;
+    }
+    return { colW, floor: colW * 0.35, pics, lines, cols: globalThis.OBR._diagReader().cols };
+  });
+}
+
+test('vertical: a picture shares its page with the text before it when the room left is at least the floor', async ({ page }) => {
+  await openPictures(page);
+  const g = await pictureGeometry(page);
+  expect(g.pics).toHaveLength(6);
+  const shared = g.pics.filter((p) => p.textBefore);
+  expect(shared.length).toBeGreaterThanOrEqual(3);
+  // Each picture still has the floor's width at least, set off from the text by its gutter.
+  for (const p of shared) {
+    expect(p.w, p.id).toBeGreaterThanOrEqual(Math.min(g.floor, p.nw) - 1);
+    const nearest = Math.min(...g.lines.filter((l) => l.page === p.page && l.left >= p.box.right - 1).map((l) => l.left));
+    expect(nearest - p.box.right, p.id).toBeGreaterThan(5);
+  }
+});
+
+test('vertical: a picture shrinks into the room left, never narrower than 35% of the page width', async ({ page }) => {
+  const { full, g } = await picturesBothWays(page);
+  expect(full.pics.map((p) => p.id)).toEqual(g.pics.map((p) => p.id));
+  const shrunk = g.pics.filter((p, i) => p.w < full.pics[i].w - 1);
+  expect(shrunk.length).toBeGreaterThanOrEqual(2);
+  for (const p of shrunk) {
+    expect(p.w, p.id).toBeGreaterThanOrEqual(g.floor - 1);
+    expect(p.h / p.w, p.id).toBeCloseTo(p.nh / p.nw, 1); // narrowed, not squashed
+    expect(p.textBefore, p.id).toBe(true);               // it shrank to stay with the text before it
+  }
+  // No picture is narrower than the floor unless its full size already was.
+  g.pics.forEach((p, i) => expect(p.w, p.id).toBeGreaterThanOrEqual(Math.min(full.pics[i].w, g.floor) - 1));
+  expect(g.cols).toBeLessThan(full.cols);
+});
+
+test('vertical: a picture that cannot meet the floor starts the next page at full size', async ({ page }) => {
+  const { full, g } = await picturesBothWays(page);
+  const starters = g.pics.filter((p) => p.startsPage && p.roomBefore != null);
+  expect(starters.length).toBeGreaterThanOrEqual(1);
+  for (const p of starters) {
+    const i = g.pics.indexOf(p);
+    expect(Math.abs(p.w - full.pics[i].w), p.id).toBeLessThan(1.5);
+    // The page before it had less room than the picture at the floor plus its gutters.
+    expect(p.roomBefore, p.id).toBeLessThan(g.floor + p.gutters + 5);
+  }
+});
+
+test('vertical: on pages that pictures share with text nothing overflows the page or overlaps', async ({ page }) => {
+  await openPictures(page);
+  const g = await pictureGeometry(page);
+  expect(new Set(g.pics.filter((p) => p.textBeside).map((p) => p.page)).size).toBeGreaterThanOrEqual(3);
+  expect(g.pics.filter((p) => !p.inside).map((p) => p.id)).toEqual([]);
+  expect(g.lines.filter((l) => !l.inside)).toEqual([]);
+  for (const p of g.pics) {
+    // A line of vertical text spans the page from top to bottom, so any overlap across is a collision.
+    const hit = g.lines.filter((l) => l.page === p.page && Math.min(l.right, p.box.right) - Math.max(l.left, p.box.left) > 1);
+    expect(hit, p.id).toEqual([]);
+    if (p.caption) { // the caption is inside its box, beneath the picture, not clipped
+      expect(p.caption.bottom, p.id).toBeLessThanOrEqual(p.box.bottom + 1);
+      expect(p.caption.right - p.caption.left, p.id).toBeLessThanOrEqual(p.box.right - p.box.left + 1);
+    }
+  }
+});
+
+/* ------------------------------------------------------------------ welcome card */
+
+async function openWelcome(page, extensionId, uiLang) {
+  await page.addInitScript((lang) => {
+    const iv = setInterval(() => {
+      if (!globalThis.chrome || !chrome.i18n) return;
+      clearInterval(iv);
+      chrome.i18n.getUILanguage = () => lang;
+    }, 0);
+    if (globalThis.chrome && chrome.i18n) { clearInterval(iv); chrome.i18n.getUILanguage = () => lang; }
+  }, uiLang);
+  await page.goto(`chrome-extension://${extensionId}/src/welcome.html`);
+  await page.waitForLoadState('load');
+}
+const storedSettings = (page) => page.evaluate(() => new Promise((res) =>
+  chrome.storage.sync.get('obr_settings', (d) => res(d.obr_settings || {}))));
+
+test('the welcome card asks a Traditional Chinese browser once; "Use vertical text" turns it on', async ({ page, extensionId }) => {
+  await openWelcome(page, extensionId, 'zh-TW');
+  const card = page.locator('#vert-card');
+  await expect(card).toBeVisible();
+  await page.locator('.vert-yes').click();
+  await expect(page.locator('.vert-done')).toBeVisible();
+  await expect.poll(() => storedSettings(page)).toMatchObject({ verticalText: true, verticalAsked: true });
+
+  // Asked once: the page never shows it again.
+  await page.reload();
+  await page.waitForLoadState('load');
+  await page.waitForTimeout(300);
+  await expect(card).toBeHidden();
+});
+
+test('the welcome card: "Keep horizontal" records the answer and leaves the setting off', async ({ page, extensionId }) => {
+  await openWelcome(page, extensionId, 'zh-HK');
+  await expect(page.locator('#vert-card')).toBeVisible();
+  await page.locator('.vert-no').click();
+  await expect(page.locator('.vert-kept')).toBeVisible();
+  await expect.poll(() => storedSettings(page)).toMatchObject({ verticalText: false, verticalAsked: true });
+});
+
+test('the welcome card speaks Traditional Chinese to a Hong Kong or Macau browser', async ({ page, extensionId }) => {
+  const zhTW = JSON.parse(readFileSync(new URL('../_locales/zh_TW/messages.json', import.meta.url), 'utf8'));
+  for (const lang of ['zh-HK', 'zh-MO']) {
+    await openWelcome(page, extensionId, lang);
+    await expect(page.locator('#vert-card')).toBeVisible();
+    await expect(page.locator('#vert-card h2')).toHaveText(zhTW.welcomeVertTitle.message);
+    await expect(page.locator('.vert-yes')).toHaveText(zhTW.welcomeVertYes.message);
+  }
+});
+
+test('the welcome card stays hidden for an English or Simplified Chinese browser', async ({ page, extensionId }) => {
+  for (const lang of ['en', 'zh-CN']) {
+    await openWelcome(page, extensionId, lang);
+    await page.waitForTimeout(300);
+    await expect(page.locator('#vert-card')).toBeHidden();
+  }
+  expect((await storedSettings(page)).verticalAsked).toBeUndefined();
+});

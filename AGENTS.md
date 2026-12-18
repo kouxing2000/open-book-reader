@@ -130,7 +130,7 @@ while editing a feature belongs beside that feature.
 
 | area | doc |
 | --- | --- |
-| Text reader — pagination, page-turn animation, print/PDF, Markdown export, collapsible sections (`<details>`), heading chrome, progress fractions, page-scroll sync on open/close and the open spotlight, content override (selection / picker / saved pick), split article bodies, tall-figure fitting, long pictures cut into page-height strips, image sizing, the picture viewer (click a picture to enlarge it), why there is no text-wrap-around-image | `docs/reader.md` |
+| Text reader — pagination, vertical right-to-left text (`column-wrap`), page-turn animation, print/PDF, Markdown export, collapsible sections (`<details>`), heading chrome, progress fractions, page-scroll sync on open/close and the open spotlight, content override (selection / picker / saved pick), split article bodies, tall-figure fitting, long pictures cut into page-height strips, image sizing, the picture viewer (click a picture to enlarge it), why there is no text-wrap-around-image | `docs/reader.md` |
 | Image gallery — lazy hydration, Wall + Ordered layouts, lightbox, plain-source videos (why `blob:` streams are out), page-scroll sync on open/close and the open cue, avatar/noise filter, ZIP downloads | `docs/gallery.md` |
 | Auto-open — the sentinel's decision ladder, permission model, registration | `docs/auto-open-spec.md` |
 | Service worker — context-menu + sentinel-registration serialization, debug timing and trigger tracing | `docs/background-worker.md` |
@@ -208,6 +208,14 @@ npx playwright install chromium                # first run only
   manual-verified per `docs/auto-open-spec.md` §10.
 - `options.spec.js` — options page (real extension context): the how-to-use guide, trigger + shortcut
   docs, native `<details>` collapse, first-run open.
+- `vertical.spec.js` — vertical right-to-left text on a synthetic Chinese article: off by default,
+  the swapped keys and edge bands, no line box across a page edge, captioned / wide pictures
+  standing upright in the flow and shrinking into the room left on a page (never under 35% of its
+  width, else the next page at full size), tables on horizontal pages of their own, long-picture
+  strips on consecutive pages, upright
+  digit runs, a picture inside a list item, a click beside a strip, the page scroll on close,
+  an English article staying horizontal, place kept across a toggle, the no-`column-wrap`
+  fallback, and the welcome page's one-time card (UI language stubbed).
 - `reader-touch.spec.js` — the reader on a phone, and the **only** spec that runs below
   `singlePageBelow` (412x915, `hasTouch`): single-column layout, edge taps both directions, the
   centre band toggling the chrome, the footer hint swap, the picture viewer's tap bands, and that

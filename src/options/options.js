@@ -21,7 +21,7 @@
   const SLIDERS = ['fontSize', 'maxBookWidth', 'gutter', 'lineHeight', 'singlePageBelow', 'galleryColumns', 'galleryOrderedCols', 'autoGalleryMin', 'autoTextMinWords', 'galleryAutoScrollSpeed', 'gallerySlideSeconds'];
   const SELECTS = ['theme', 'pageTurn', 'galleryOtherVideos'];
   const SEGMENTS = ['columns']; // a group of [data-val] buttons, one pressed
-  const CHECKBOXES = ['spineShadow', 'splitLongPictures', 'readSelection', 'markdownExport', 'galleryAutoLoad', 'galleryFitWidth', 'galleryHideAvatars', 'printSourceUrl', 'printBranding', 'colophon', 'colophonLifetime'];
+  const CHECKBOXES = ['spineShadow', 'verticalText', 'splitLongPictures', 'readSelection', 'markdownExport', 'galleryAutoLoad', 'galleryFitWidth', 'galleryHideAvatars', 'printSourceUrl', 'printBranding', 'colophon', 'colophonLifetime'];
   const savedEl = document.getElementById('saved');
   let saveTimer;
 
@@ -253,8 +253,18 @@
       el.checked = !!settings[key];
       el.addEventListener('change', () => OBR.saveSettings({ [key]: el.checked }).then(flashSaved));
     });
+    syncVerticalRow();
     bindFonts(settings);
     setSiteFonts(settings);
+  }
+
+  // Vertical text needs column-wrap (Chrome 145+). Without it the reader stays horizontal, so the
+  // row is disabled and unticked; its hint already ends by saying what it needs.
+  function syncVerticalRow() {
+    if (OBR.verticalSupported()) return;
+    const box = document.getElementById('verticalText');
+    box.checked = false;
+    box.disabled = true;
   }
 
   /* ------------------------------------------------ reading font: Your fonts */
@@ -1051,6 +1061,7 @@
           SEGMENTS.forEach((k) => setSegment(k, s[k]));
           SELECTS.forEach((k) => { document.getElementById(k).value = s[k]; });
           CHECKBOXES.forEach((k) => { document.getElementById(k).checked = !!s[k]; });
+          syncVerticalRow();
           setFonts(s);
           setSiteFonts(s);
           rules = [];

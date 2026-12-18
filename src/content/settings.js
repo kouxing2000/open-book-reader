@@ -302,6 +302,13 @@
   OBR.FONT_LIST_MAX = 10;
   OBR.SITE_FONTS_MAX = 20;
 
+  // Vertical text lays its pages out with column-wrap (Chrome 145+): plain multicol in a vertical
+  // writing mode stacks the pages top to bottom instead of right to left. Called from the reader,
+  // the Options page and the welcome page; never at load time (the worker has no CSS).
+  OBR.verticalSupported = function () {
+    try { return typeof CSS !== 'undefined' && CSS.supports('column-wrap', 'wrap'); } catch (e) { return false; }
+  };
+
   OBR.DEFAULTS = {
     fontSize: 19,          // px
     theme: 'paper',        // 'auto' | 'paper' | 'light' | 'dark'. 'auto' follows the OS
@@ -352,6 +359,10 @@
     splitLongPictures: true, // text reader: cut a very long picture (at least 3:1, more than two
                            // pages tall at page width) into page-height strips read page by page
                            // (reader.js cutLongPictures). Off = it stays one picture, shrunk to a page.
+    verticalText: false,   // text reader: set a Chinese or Japanese article top to bottom, lines
+                           // and pages running right to left (reader.js, "Vertical text"). Other
+                           // pages stay horizontal. Needs column-wrap (OBR.verticalSupported).
+    verticalAsked: false,  // the welcome page's vertical-text card was answered: it never shows again
     galleryColumns: 4,     // image-gallery WALL layout: masonry column COUNT (fewer = larger images;
                            // clamped per screen so "biggest" is a 2-up grid everywhere)
     galleryOrderedCols: 2, // image-gallery ORDERED layout: columns per row (1 = single-page reading

@@ -21,6 +21,91 @@ Options' Spine shadow (`spineShadow`) is off. Turning it off never touches the g
 `gutter` alone. `layout()` hands the gap to the CSS as `--obr-gap`, and the shadow takes the smaller
 of 60px and that, so a narrow Spine width cannot lay the shadow over the text.
 
+## Vertical right-to-left text (`verticalText`)
+
+Off by default. When on, an article whose extracted text is mostly Chinese or Japanese
+(`cjkShare` >= `CJK_MIN_SHARE`: Han + Kana over all letters, first 20k characters) lays out in
+vertical columns that run right to left; anything else stays horizontal, setting or not
+(`verticalOn()`). The Aa row shows only on such an article; the Options row always shows.
+
+- **Mechanism: `column-wrap`, gated on `OBR.verticalSupported()`** (`CSS.supports('column-wrap',
+  'wrap')`, Chrome 145+). `.obr-vertical .obr-pages` is `writing-mode: vertical-rl` with
+  `column-count: 1`, `column-wrap: wrap`, `column-height: colW` and `row-gap: gutter`: each
+  wrapped row is one page, the rows stack along the block axis (leftwards), so `scrollWidth`
+  still counts pages and `applySpread` only flips the sign of `translateX`. Without support the
+  Options and Aa rows are disabled (the Aa row with a note) and the reader stays horizontal; plain multicol
+  in vertical-rl would instead stack its columns top to bottom, which is not a page.
+- **Direction.** The next page is on the LEFT: ArrowLeft and the left edge band turn forward,
+  ArrowRight and the right edge band back; Space / PageDown / ArrowDown stay "next". The
+  progress fill hangs from the right edge. `colOfEl`, `readingAnchors` and `reachedColumns`
+  measure from the strip's right edge in vertical mode. Switching modes keeps place by the
+  paragraph being read (`readingAnchors`, then `anchorSpread`), not by `readingFraction` as a
+  font change does: vertical text sizes and places pictures differently, so the same fraction
+  lands on other text. A resume after reopening is still fraction-based.
+- **The article's `lang` goes on `.obr-content` only while it is vertical** (font fallback, CJK
+  punctuation forms). In horizontal text it would turn on `hyphens: auto` and re-paginate every
+  reader who never chose vertical text.
+- **Page turns slide.** The book and curl turns are gated off in `flip()` (their clone geometry
+  assumes left-to-right columns); the turn code itself is untouched. Print / PDF stays horizontal.
+- **Percent sizes do not resolve here** (the inline axis of a vertical flow is open-ended), so
+  every cap is in px through `--obr-colw` and `--obr-colh`, which `layout()` sets. A list's or
+  a quote's inline padding sits at the TOP in a vertical flow, so a page-tall box inside one
+  would run off the bottom and be clipped: `sizeIslands` gives each horizontal box the height
+  its place leaves (`roomAlong`, the inline-axis twin of `roomFor`) as `--obr-room`.
+- **Pictures reuse `classifyPlates`, and share the page with the text.** In vertical mode a
+  picture becomes a plate when it is an `<img>` that is not icon-sized (<= 2 x font size, kept
+  inline as `obr-vinline`), not in a table, and either captioned (`<figure>` + `<figcaption>`
+  holding that one picture, whatever its size) or a content picture wider than a third of the
+  page. A plate flows on with the text, unbreakable (`break-inside: avoid`), set off by a 1em
+  gutter on either side: a bare picture is its own box, drawn at its own size within the page
+  and the height its place allows (`--obr-room`); a captioned one is a horizontal-tb flex box as
+  tall as the page and as wide as its picture (`--obr-fw`), picture over caption, the pair
+  centred down the page. The stylesheet cannot give that box its width (the caption wraps to
+  whatever width it gets), so `fitVerticalFigures` lays each box out a page wide, reads its
+  picture's width, and writes it back, never under the floor below.
+  - **Room left runs ACROSS the page.** Lines stack right to left, so a plate spends its own
+    width of the page's width, and one wider than the room left moves to the next page,
+    leaving that room empty (measured on `vertical-pictures.html` at 1280x800, page 544x748:
+    12 pages, 2.61 pages of summed empty space when every plate took a page of its own).
+    `fitVerticalFigures`, `fitTallFigures`' twin, narrows each plate that moved, in document
+    order, into the room it left behind (`--obr-fw`, the box's width or the bare picture's
+    `max-width`; the height follows the picture's shape), never below `FIT_MIN_FRAC` (35%) of the
+    page width; below that the room stays empty and the picture keeps its full size on the next
+    page (same fixture: 8 pages, 0.67). It is the same one forward sweep with verify-or-revert,
+    re-run from scratch on every layout, and `OBR._fitPass = false` turns its narrowing off.
+  - **Both gutters are paid** when measuring the room: Chrome does not truncate the gutter that
+    adjoins the page's end at an unforced break, so a plate narrowed by the text-side gutter
+    alone still does not fit, is put back, and every plate after it stays where it was.
+  - **Tables, code blocks and strips keep their own pages.** A top-level table is wrapped in
+    `.obr-vtable`, a horizontal-tb island one page in size with `break-before/after: column`.
+    Long pictures are cut into strips one page tall, one per page, right to left: each band
+    sits centred in a page box of its own (`.obr-strip-page`) and keeps its own size, so a click
+    beside it is on the box and turns the page (`onPicture`), and a strip's picture is found
+    through `closest('.obr-strips')`, not its parent. `fitTallFigures` skips vertical mode.
+- **`colOfEl(el, true)` reads the last fragment's own left edge.** A horizontal block's last
+  fragment fills its column, so its right edge minus a column width is that column; a vertical
+  one ends wherever its last line does, partway across the page. The horizontal formula would
+  count most paragraphs one page early there, and close would scroll the page past the reader.
+- **Text details** (`prepareVertical`, once per render): `text-orientation: mixed`; a run of 1 to
+  3 digits standing alone becomes `span.obr-tcy` (`text-combine-upright: all`), longer numbers
+  and digits glued to Latin, `%`, `.` or `:` stay sideways; a paragraph that already opens with
+  an ideographic space gets `obr-vindent` so it is not indented twice; inline SVG stays
+  horizontal; the content takes `lang` from `article.lang`, which picks the CJK punctuation
+  forms where the font has them.
+- **Known limits.** A multi-picture figure stays in the text flow as an ordinary block, outside
+  `fitVerticalFigures`. A number split across tags
+  (`<b>20</b>26`) is two upright pairs, since digits are matched per text node. The page's own
+  vertical CSS is not read: Readability drops styles, and the layout comes only from this
+  setting.
+- **First-run card** (`welcome.js`): shown only when `chrome.i18n.getUILanguage()` is zh-TW /
+  zh-HK / zh-MO / zh-Hant and the browser supports `column-wrap`, and only while
+  `verticalAsked` is false; either button writes `verticalText` and `verticalAsked`. Closing
+  the tab writes nothing, so the setting stays off, and existing users never open the page.
+  The card's copy exists in English and zh_TW only (the other catalogs carry the English, to
+  keep the key sets equal). A zh-HK / zh-MO / zh-Hant browser finds no catalog of its own, so
+  `welcome.js` reads the card's words from `_locales/zh_TW/messages.json` there. The Options row needs no separate unsupported note: its hint already ends
+  with the Chrome version it needs.
+
 ## Input model — three tap zones, and one rule about mouse-compatibility events
 
 Paging is keyboard (`ArrowRight`/`Down`/`PageDown`/space and their reverses) **and** pointer. The
