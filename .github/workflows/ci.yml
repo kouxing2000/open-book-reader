@@ -35,5 +35,11 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
+      # Vertical text needs a Chinese font with vertical metrics. The runner's only one,
+      # WenQuanYi Zen Hei, sets each character zero-tall in vertical text, so the glyphs
+      # pile up; Noto CJK is the Chinese font Linux readers actually have.
+      - name: Install a Chinese font
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
+
       - name: Run tests
         run: npm test

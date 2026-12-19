@@ -198,6 +198,7 @@ npm test                                       # all integration + packaging tes
 npm run test:headed                            # visible browser
 npx playwright test reader.spec.js -g "flips"  # subset
 npx playwright install chromium                # first run only
+sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js needs a CJK font with vertical metrics (CI installs it)
 ```
 
 - `extension-load.spec.js` — loads, SW registers, shipped manifest correct; plus a real-SW test that

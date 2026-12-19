@@ -51,6 +51,15 @@ function geometry(page) {
     };
     // Every line box of running text: each text node's client rects.
     const lines = [];
+    // A text range's rect is the font's content area (ascent + descent), which overhangs the
+    // line box when line-height is smaller: a heading set in a font with tall metrics, such as
+    // Noto CJK, reaches a few px past its line. The line box is what must stay on the page.
+    // Vertical lines only: across a horizontal line, width is the line's length.
+    const lineBoxTrim = (el) => {
+      const cs = getComputedStyle(el);
+      const lh = cs.writingMode.startsWith('vertical') ? parseFloat(cs.lineHeight) : 0;
+      return (r) => (lh > 0 && r.width > lh ? (r.width - lh) / 2 : 0);
+    };
     const content = root.querySelector('.obr-content');
     const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -59,8 +68,10 @@ function geometry(page) {
       if (host.closest('table, figcaption, .obr-plate-box, .obr-vtable')) continue;
       const range = document.createRange();
       range.selectNodeContents(n);
-      for (const r of range.getClientRects()) {
-        if (r.width < 1 || r.height < 1) continue;
+      const trim = lineBoxTrim(host);
+      for (const rr of range.getClientRects()) {
+        if (rr.width < 1 || rr.height < 1) continue;
+        const r = { left: rr.left + trim(rr), right: rr.right - trim(rr) };
         const k = pageOf(r);
         const b = bounds(k);
         lines.push({ page: k, left: r.left, right: r.right, inside: r.left >= b.left - 1 && r.right <= b.right + 1,
@@ -544,6 +555,15 @@ function pictureGeometry(page) {
     const pageOf = (r) => Math.floor((pr.right - r.right + gap / 2) / stride);
     const leftOf = (k) => pr.right - k * stride - colW;
     const rightOf = (k) => pr.right - k * stride;
+    // A text range's rect is the font's content area (ascent + descent), which overhangs the
+    // line box when line-height is smaller: a heading set in a font with tall metrics, such as
+    // Noto CJK, reaches a few px past its line. The line box is what must stay on the page.
+    // Vertical lines only: across a horizontal line, width is the line's length.
+    const lineBoxTrim = (el) => {
+      const cs = getComputedStyle(el);
+      const lh = cs.writingMode.startsWith('vertical') ? parseFloat(cs.lineHeight) : 0;
+      return (r) => (lh > 0 && r.width > lh ? (r.width - lh) / 2 : 0);
+    };
     const content = root.querySelector('.obr-content');
     const lines = [];
     const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
@@ -551,8 +571,10 @@ function pictureGeometry(page) {
       if (!n.nodeValue.trim() || n.parentElement.closest('figure, .obr-colophon, .obr-endmark')) continue;
       const range = document.createRange();
       range.selectNodeContents(n);
-      for (const r of range.getClientRects()) {
-        if (r.width < 1 || r.height < 1) continue;
+      const trim = lineBoxTrim(n.parentElement);
+      for (const rr of range.getClientRects()) {
+        if (rr.width < 1 || rr.height < 1) continue;
+        const r = { left: rr.left + trim(rr), right: rr.right - trim(rr), top: rr.top, bottom: rr.bottom };
         const k = pageOf(r);
         lines.push({ page: k, left: r.left, right: r.right,
           inside: r.left >= leftOf(k) - 1 && r.right <= rightOf(k) + 1 && r.top >= pr.top - 1 && r.bottom <= pr.bottom + 1 });

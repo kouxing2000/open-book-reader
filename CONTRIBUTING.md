@@ -40,6 +40,7 @@ Playwright loads the unpacked extension into real Chromium and drives it against
 
 ```bash
 npx playwright install chromium      # first run only
+sudo apt-get install fonts-noto-cjk  # Linux only: the vertical-text tests need a Chinese font with vertical metrics
 npm test                             # all integration + packaging tests (headless)
 npm run test:headed                  # visible browser
 npx playwright test reader.spec.js -g "flips"   # a subset
