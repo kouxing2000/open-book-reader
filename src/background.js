@@ -152,8 +152,27 @@ const FAILURE_TEXT = {
     'Reload this page to use Open Book Reader — the extension was updated while this tab was open.'],
 };
 function i18nOr(key, fallback) {
-  try { return (chrome.i18n && chrome.i18n.getMessage(key)) || fallback; } catch (e) { return fallback; }
+  const m = OBR.t(key); // OBR.t never throws; it answers a missing key with the key itself
+  return m && m !== key ? m : fallback;
 }
+
+/* ---------------------------------------------------------------- UI language
+ * The menus, the toolbar title and the failure tooltips are drawn in the uiLanguage setting's
+ * language (settings.js, "UI language"). uiReady() is that language, loaded once per worker
+ * start: anything that draws a string awaits it, or a click that woke the worker would paint in
+ * Chrome's language. The menus are rebuilt only where they can be stale (install, browser start,
+ * a change of the setting), since Chrome keeps them, titles included, across a worker restart.
+ * The title is one cheap call, so it is set on every worker start: Chrome puts the manifest's
+ * title back when the extension is re-enabled, an event no listener here hears. */
+let uiReadyP = null;
+function uiReady() {
+  if (!uiReadyP) uiReadyP = OBR.loadSettings().then((s) => OBR.useUiLanguage(s.uiLanguage)).catch(() => '');
+  return uiReadyP;
+}
+function setActionTitle() {
+  try { chrome.action.setTitle({ title: OBR.t('actionTitle') }, () => void chrome.runtime.lastError); } catch (e) { /* */ }
+}
+uiReady().then(setActionTitle);
 
 /* NOTHING CLEARS THIS STATE, on purpose. Chrome drops tab-specific badge text AND title on a
  * cross-document navigation of that tab (reloads included), so the '!' expires exactly when
@@ -256,6 +275,7 @@ async function invokeReader(tabId, url, mode, opts) {
   // And only HERE, after runInvoke's `finally` has cleared the working badge: setting it any
   // earlier would hand the cleanup the very state it is meant to leave behind.
   if (opts && opts.auto) return;
+  await uiReady();
   showFailure(tabId, failure, url);
   if (failure === 'reload') showReloadNotice(tabId); // …and say it IN the page, where it is unmissable
 }
@@ -506,6 +526,7 @@ function getSiteRules() {
 let menuBuild = Promise.resolve();
 function createMenus() {
   menuBuild = menuBuild.then(async () => {
+    await uiReady();
     const ctx = ['page', 'image'];
     const removeAll = () => new Promise((res) => chrome.contextMenus.removeAll(() => {
       const err = chrome.runtime.lastError;
@@ -765,11 +786,18 @@ chrome.storage.onChanged.addListener((changes, area) => {
   // (a content-script or page console calling OBR.debugTiming). Local area, no rule work.
   if (area === 'local' && changes.obr_debug) { OBR._debug = !!changes.obr_debug.newValue; return; }
   if (area !== 'sync' || !changes.obr_settings) return;
+  const { oldValue, newValue } = changes.obr_settings;
   const rulesOf = (v) => JSON.stringify((v && (v.siteRules || v.sites)) || []);
-  if (rulesOf(changes.obr_settings.oldValue) !== rulesOf(changes.obr_settings.newValue)) {
-    syncSentinelRegistration();
-    createMenus(); // the state-aware menu (Stop / Clear visibility) follows the rules
+  const langOf = (v) => (v && v.uiLanguage) || '';
+  const rulesChanged = rulesOf(oldValue) !== rulesOf(newValue);
+  const langChanged = langOf(oldValue) !== langOf(newValue);
+  if (langChanged) {
+    uiReadyP = OBR.useUiLanguage(langOf(newValue)).catch(() => '');
+    uiReadyP.then(setActionTitle);
   }
+  if (rulesChanged) syncSentinelRegistration();
+  // The state-aware menu (Stop / Clear visibility) follows the rules; every title follows the language.
+  if (rulesChanged || langChanged) createMenus();
 });
 chrome.permissions.onAdded.addListener(() => { syncSentinelRegistration(); });
 chrome.permissions.onRemoved.addListener(() => { syncSentinelRegistration(); });
@@ -1388,6 +1416,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   // The permission page reports its result; re-evaluate everything waiting.
   // Respond so the page's close() is driven by a real reply, not a closed channel.
   if (msg.type === 'obr-perms-result') { resolveWaiters(); sendResponse({ ok: true }); return true; }
+
+  // A content script's catalog for the uiLanguage setting (settings.js, OBR.loadUiCatalog). A
+  // content script cannot read the package's files without web_accessible_resources, which
+  // would hand them to every web page, so the worker reads them and passes them over. Only a
+  // shipped locale code is read; anything else answers null.
+  if (msg.type === 'obr-ui-catalog') {
+    OBR.loadUiCatalog(msg.locale).then((messages) => {
+      try { sendResponse({ messages }); } catch (e) { /* the asking page is gone */ }
+    });
+    return true;
+  }
 
   // The auto-open sentinel passed its ladder. Don't trust page-side state: re-run the
   // rule match on the SENDER's URL against fresh settings and require the winning rule

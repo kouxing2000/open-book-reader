@@ -102,8 +102,9 @@ vertical columns that run right to left; anything else stays horizontal, setting
   `verticalAsked` is false; either button writes `verticalText` and `verticalAsked`. Closing
   the tab writes nothing, so the setting stays off, and existing users never open the page.
   The card's copy exists in English and zh_TW only (the other catalogs carry the English, to
-  keep the key sets equal). A zh-HK / zh-MO / zh-Hant browser finds no catalog of its own, so
-  `welcome.js` reads the card's words from `_locales/zh_TW/messages.json` there. The Options row needs no separate unsupported note: its hint already ends
+  keep the key sets equal). A zh-HK / zh-MO / zh-Hant browser reads zh_TW: Chrome maps it there
+  itself, and the Language setting's Follow Chrome holds it there (settings.js, "UI language"),
+  so the card speaks Traditional Chinese like the rest of the page. The Options row needs no separate unsupported note: its hint already ends
   with the Chrome version it needs.
 
 ## Input model — three tap zones, and one rule about mouse-compatibility events

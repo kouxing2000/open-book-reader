@@ -16,6 +16,10 @@
   // missing/misspelled key rather than a silent blank). chrome.i18n is available
   // in content scripts and the SW with no extra permission.
   OBR.t = function (key, subs) {
+    // A language the user chose over Chrome's (see "UI language" below) is a catalog loaded
+    // into OBR._ui; without one, chrome.i18n answers in Chrome's own language, as it always has.
+    const ui = OBR._ui;
+    if (ui) return OBR.formatMessage(ui.messages[key], subs) || key;
     // chrome.i18n is present in content scripts / the SW, but NOT in a plain page
     // main world (e.g. the test harness before its i18n shim loads) — guard so a
     // missing i18n degrades to the key name instead of a hard TypeError.
@@ -80,6 +84,158 @@
   };
 
   OBR.STORAGE_KEY = 'obr_settings';
+
+  /* ---------------------------------------------------------------- UI language
+   * The extension's own words follow the uiLanguage setting: '' follows Chrome, or one of the
+   * shipped locales. chrome.i18n can only answer in Chrome's language, so any other language is
+   * its _locales catalog, loaded here (merged over en: the chosen locale, then en, then the key)
+   * and read by OBR.t with chrome.i18n.getMessage's rules. Following Chrome loads nothing where
+   * Chrome already serves the right catalog, so a reader who never touches the setting runs the
+   * same chrome.i18n path as before. A Hong Kong, Macau or Traditional-script Chinese browser
+   * always gets zh_TW: Chrome maps zh-HK and zh-MO to zh_TW itself before it looks a catalog up,
+   * and the rule here keeps that true whatever Chrome's own mapping does.
+   * The manifest's own strings (the name, the description, the shortcut names) are drawn by
+   * Chrome from Chrome's language, and nothing here can change them.
+   * How the catalog gets read: an extension page and the worker fetch it from the package; a
+   * content script cannot (a fetch from it counts as the page's, and reading a package file
+   * would take web_accessible_resources, which exposes the file to every web page), so it asks
+   * the worker, which fetches it and hands it over (background.js, obr-ui-catalog). */
+  OBR.UI_LOCALES = [
+    ['en', 'English'], ['de', 'Deutsch'], ['es', 'Español'], ['fr', 'Français'], ['ja', '日本語'],
+    ['ko', '한국어'], ['pl', 'Polski'], ['pt_BR', 'Português (Brasil)'], ['ru', 'Русский'],
+    ['tr', 'Türkçe'], ['zh_CN', '简体中文'], ['zh_TW', '繁體中文'],
+  ];
+  const UI_CODES = OBR.UI_LOCALES.map((l) => l[0]);
+  /** A shipped locale's name in its own language. */
+  OBR.uiLocaleName = (code) => (OBR.UI_LOCALES.find((l) => l[0] === code) || OBR.UI_LOCALES[0])[1];
+  /** A locale code as a BCP 47 tag. */
+  OBR.uiLocaleTag = (code) => String(code || 'en').replace('_', '-');
+  /** The language the extension's words are drawn in, as a BCP 47 tag: for a document's lang
+   *  attribute (which picks the glyph forms and the screen reader's voice) and number formats.
+   *  Without a loaded catalog the words are chrome.i18n's: the browser's own tag where Chrome
+   *  serves its language (en-GB, zh-HK), else the catalog it fell back to (an Italian browser
+   *  reads English). */
+  OBR.uiLang = function () {
+    if (OBR._ui) return OBR.uiLocaleTag(OBR._ui.locale);
+    const browser = browserUiLang();
+    const served = OBR.chromeLocale(chromeUiLocale() || browser);
+    const langOf = (t) => String(t).split(/[-_]/)[0].toLowerCase();
+    return browser && langOf(browser) === langOf(served) ? browser : OBR.uiLocaleTag(served);
+  };
+
+  function browserUiLang() {
+    try { return (chrome.i18n && chrome.i18n.getUILanguage && chrome.i18n.getUILanguage()) || ''; } catch (e) { return ''; }
+  }
+  // The locale Chrome looks catalogs up by, after its own mapping (zh-HK reads zh_TW, es-MX es_419).
+  function chromeUiLocale() {
+    try { return (chrome.i18n && chrome.i18n.getMessage('@@ui_locale')) || ''; } catch (e) { return ''; }
+  }
+
+  /** The catalog Chrome serves for a locale: the exact one, then its language alone, then en
+   *  (the manifest's default_locale). */
+  OBR.chromeLocale = function (locale) {
+    const parts = String(locale || '').replace(/_/g, '-').split('-');
+    const lower = UI_CODES.map((c) => c.toLowerCase());
+    const pick = (c) => { const i = lower.indexOf(c.toLowerCase()); return i === -1 ? '' : UI_CODES[i]; };
+    return pick(parts.slice(0, 2).join('_')) || pick(parts[0]) || 'en';
+  };
+
+  /** The locale a uiLanguage setting draws in: the chosen one, or Chrome's, where a Hong Kong,
+   *  Macau or zh-Hant browser is zh_TW. `uiLang` is the browser's UI language and `uiLocale`
+   *  Chrome's lookup locale; each defaults to the live one. */
+  OBR.resolveUiLocale = function (choice, uiLang, uiLocale) {
+    if (UI_CODES.indexOf(choice) !== -1) return choice;
+    if (uiLang == null) uiLang = browserUiLang();
+    if (uiLocale == null) uiLocale = chromeUiLocale();
+    if (/^zh[-_](hk|mo|hant)\b/i.test(uiLang)) return 'zh_TW';
+    return OBR.chromeLocale(uiLocale || uiLang);
+  };
+
+  /** One catalog entry as chrome.i18n.getMessage renders it: each $name$ (any case) becomes its
+   *  placeholder's content, then $1 to $9 become the substitutions (a string or an array; a
+   *  missing one is empty) and $$ a literal dollar sign. '' when there is no entry. */
+  OBR.formatMessage = function (entry, subs) {
+    if (!entry || typeof entry.message !== 'string') return '';
+    const ph = {};
+    const defs = entry.placeholders || {};
+    for (const name in defs) {
+      ph[name.toLowerCase()] = defs[name] && defs[name].content != null ? String(defs[name].content) : '';
+    }
+    const args = subs == null ? [] : (Array.isArray(subs) ? subs : [subs]).map(String);
+    return entry.message
+      .replace(/\$([A-Za-z0-9_@]+)\$/g, (m, name) => (Object.prototype.hasOwnProperty.call(ph, name.toLowerCase()) ? ph[name.toLowerCase()] : m))
+      .replace(/\$(\$|[1-9])/g, (m, c) => (c === '$' ? '$' : (args[c - 1] != null ? args[c - 1] : '')));
+  };
+
+  function fetchCatalog(locale) {
+    return fetch(chrome.runtime.getURL('_locales/' + locale + '/messages.json'))
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+  }
+  function askWorkerForCatalog(locale) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'obr-ui-catalog', locale }, (resp) => {
+          void (chrome.runtime && chrome.runtime.lastError);
+          resolve(resp && resp.messages && typeof resp.messages === 'object' ? resp.messages : null);
+        });
+      } catch (e) { resolve(null); } // no messaging here (a dead context, the test harness)
+    });
+  }
+  // An extension page or the worker: the package is its own origin.
+  function ownOrigin() {
+    try { return location.protocol === 'chrome-extension:'; } catch (e) { return false; }
+  }
+
+  const uiCatalogs = {}; // locale -> Promise of the merged catalog, per realm
+  /** A shipped locale's catalog merged over en's, or null when it cannot be read. */
+  OBR.loadUiCatalog = function (locale) {
+    if (UI_CODES.indexOf(locale) === -1) return Promise.resolve(null);
+    if (!uiCatalogs[locale]) {
+      const p = ownOrigin()
+        ? Promise.all([fetchCatalog(locale), locale === 'en' ? null : fetchCatalog('en')])
+          .then(([cat, en]) => (cat ? Object.assign({}, en || {}, cat) : null))
+        : askWorkerForCatalog(locale);
+      uiCatalogs[locale] = p.then((cat) => {
+        if (!cat) delete uiCatalogs[locale]; // a failure is retried on the next call
+        return cat;
+      });
+    }
+    return uiCatalogs[locale];
+  };
+
+  let uiGen = 0;
+  /** Draw in the language a uiLanguage setting names from now on. Resolves to the locale in
+   *  effect: the chosen one, or Chrome's own when its catalog could not be read. The latest
+   *  call wins. Strings already on screen stay as they are; the caller redraws them. */
+  OBR.useUiLanguage = function (choice) {
+    const uiLang = browserUiLang();
+    const uiLocale = chromeUiLocale();
+    const locale = OBR.resolveUiLocale(choice, uiLang, uiLocale);
+    const native = OBR.chromeLocale(uiLocale || uiLang); // the catalog chrome.i18n answers from
+    const gen = ++uiGen;
+    const install = (cat) => {
+      if (gen !== uiGen) return OBR._ui ? OBR._ui.locale : native;
+      OBR._ui = cat ? { locale, messages: cat } : null;
+      // The banner's words follow along while the context is alive to read them.
+      OBR._deadStrings = { text: OBR.t('noticeReload'), reload: OBR.t('noticeReloadBtn'), dismiss: OBR.t('noticeDismiss') };
+      return cat ? locale : native;
+    };
+    if (locale === native) return Promise.resolve(install(null));
+    return OBR.loadUiCatalog(locale).then(install);
+  };
+
+  /** Content scripts: the saved language, applied once per page. The reader and the gallery
+   *  build their overlay once, so a language changed later takes effect on the next page load
+   *  rather than leaving an overlay half in one language and half in another. */
+  OBR.uiLanguageOnce = function (settings) {
+    if (!OBR._uiOnce) {
+      OBR._uiOnce = (settings ? Promise.resolve(settings) : OBR.loadSettings())
+        .then((s) => OBR.useUiLanguage(s && s.uiLanguage))
+        .catch(() => '');
+    }
+    return OBR._uiOnce;
+  };
 
   // The public Chrome Web Store listing (same URL as the README / landing "Add to Chrome"
   // button — no new exposure). Canonical here so the print-branding QR (reader.js), the
@@ -190,6 +346,7 @@
   // the text.
   OBR.bindShareLink = function (el, surface) {
     const label = el.textContent;
+    const key = el.getAttribute('data-i18n'); // a page that changes language redraws the label from it
     // role="button" on a link: Space must activate it the way it would a real button.
     el.addEventListener('keydown', (e) => { if (e.key === ' ') { e.preventDefault(); el.click(); } });
     el.addEventListener('click', (e) => {
@@ -197,7 +354,7 @@
       OBR.copyInvite(surface).then((ok) => {
         if (!ok) { globalThis.prompt(OBR.t('shareCopyManual'), OBR.shareInvite(surface)); return; }
         el.textContent = OBR.t('shareCopied');
-        setTimeout(() => { el.textContent = label; }, 3000);
+        setTimeout(() => { el.textContent = key && OBR.t(key) !== key ? OBR.t(key) : label; }, 3000);
       });
     });
   };
@@ -310,6 +467,7 @@
   };
 
   OBR.DEFAULTS = {
+    uiLanguage: '',        // '' follows Chrome's language; else a code from OBR.UI_LOCALES
     fontSize: 19,          // px
     theme: 'paper',        // 'auto' | 'paper' | 'light' | 'dark'. 'auto' follows the OS
                            // color scheme (paper in light mode, dark in dark mode); the
@@ -1620,8 +1778,7 @@
     const h = Math.round((m / 60) * 10) / 10;
     let hs = String(h);
     try {
-      const lang = globalThis.chrome && chrome.i18n && chrome.i18n.getUILanguage && chrome.i18n.getUILanguage();
-      hs = h.toLocaleString(lang || undefined);
+      hs = h.toLocaleString(OBR.uiLang() || undefined);
     } catch (e) { /* keep the plain form */ }
     return OBR.t('statHours', [hs]);
   };

@@ -15,6 +15,9 @@
 //      chrome.i18n.getMessage('key') in .js, the data-i18n / data-i18n-placeholder /
 //      data-i18n-title attributes in .html (the extension-page localization pattern), and
 //      every __MSG_key__ in manifest.json.
+//   6. No chrome.i18n.getMessage outside settings.js: every lookup goes through OBR.t, which
+//      follows the Options Language setting.
+//   7. OBR.UI_LOCALES (the Language menu) lists exactly the _locales folders.
 //
 // Usage: node scripts/verify-locales.mjs   (or: npm run verify:locales)
 
@@ -98,8 +101,8 @@ const srcFiles = readdirSync(srcDir, { recursive: true }).filter((f) => typeof f
 const readSrc = (ext) => srcFiles.filter((f) => f.endsWith(ext)).map((f) => readFileSync(join(srcDir, f), 'utf8')).join('\n');
 const SRC_JS = readSrc('.js');
 const SRC_HTML = readSrc('.html');
-// .js: the two runtime lookups — OBR.t('key') (content scripts) and chrome.i18n.getMessage('key')
-// (extension pages: welcome / report / permission).
+// .js: the runtime lookups — OBR.t('key') everywhere, and chrome.i18n.getMessage('key'), which
+// only settings.js may call (step 6).
 for (const m of SRC_JS.matchAll(/OBR\.t\(\s*['"]([A-Za-z0-9_]+)['"]/g)) {
   if (!keySet.has(m[1])) fail(`[src] OBR.t('${m[1]}') has no key in en catalog`);
 }
@@ -115,10 +118,30 @@ for (const m of manifest.matchAll(/__MSG_([A-Za-z0-9_]+)__/g)) {
   if (!keySet.has(m[1])) fail(`[manifest] __MSG_${m[1]}__ has no key in en catalog`);
 }
 
+// --- 6: every lookup follows the Language setting ---
+// chrome.i18n can only answer in Chrome's language, so a page or script calling it directly
+// ignores the Options Language menu. settings.js is the one place it is read (OBR.t's fallback).
+for (const f of srcFiles.filter((f) => f.endsWith('.js'))) {
+  if (f.split(/[\\/]/).pop() === 'settings.js' || /readability|qrcode|turndown/.test(f)) continue;
+  if (/chrome\.i18n\.getMessage\s*\(/.test(readFileSync(join(srcDir, f), 'utf8'))) {
+    fail(`[src] ${f} calls chrome.i18n.getMessage; use OBR.t, which follows the Language setting`);
+  }
+}
+
+// --- 7: the Language menu offers exactly the shipped catalogs ---
+const settingsSrc = readFileSync(join(srcDir, 'content', 'settings.js'), 'utf8');
+const uiBlock = (settingsSrc.match(/OBR\.UI_LOCALES = \[([\s\S]*?)\];/) || [])[1];
+if (!uiBlock) fail('[src] settings.js: OBR.UI_LOCALES not found');
+else {
+  const offered = [...uiBlock.matchAll(/\[\s*'([A-Za-z_]+)'\s*,/g)].map((m) => m[1]).sort();
+  for (const l of locales) if (!offered.includes(l)) fail(`[src] OBR.UI_LOCALES has no entry for _locales/${l}`);
+  for (const l of offered) if (!locales.includes(l)) fail(`[src] OBR.UI_LOCALES offers ${l}, which has no _locales folder`);
+}
+
 // --- report ---
 if (problems.length) {
   console.error(`✗ verify-locales: ${problems.length} problem(s)`);
   for (const p of problems) console.error('  - ' + p);
   process.exit(1);
 }
-console.log(`✓ verify-locales: ${locales.length} locales, ${enKeys.length} keys each — parity, placeholders, tokens, limits, and src/manifest coverage all OK`);
+console.log(`✓ verify-locales: ${locales.length} locales, ${enKeys.length} keys each — parity, placeholders, tokens, limits, src/manifest coverage, and the Language menu all OK`);

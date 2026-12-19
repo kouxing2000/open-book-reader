@@ -6,20 +6,44 @@
   // is available via OBR.t. Plain text -> [data-i18n] (textContent); strings with inline
   // <b>/<code>/<kbd> -> [data-i18n-html] (innerHTML, our own bundled strings); plus
   // [data-i18n-placeholder] / [data-i18n-title]. When a key doesn't resolve, OBR.t returns the
-  // key itself, so the hardcoded English in options.html stays as the fallback.
-  (function localize() {
+  // key itself, so the hardcoded English in options.html stays as the fallback. Re-run by
+  // relocalize() when the Language setting changes.
+  function localize() {
     const T = (k) => { const m = OBR.t(k); return m && m !== k ? m : ''; };
     document.querySelectorAll('[data-i18n]').forEach((el) => { const m = T(el.getAttribute('data-i18n')); if (m) el.textContent = m; });
     document.querySelectorAll('[data-i18n-html]').forEach((el) => { const m = T(el.getAttribute('data-i18n-html')); if (m) el.innerHTML = m; });
     document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => { const m = T(el.getAttribute('data-i18n-placeholder')); if (m) el.setAttribute('placeholder', m); });
     document.querySelectorAll('[data-i18n-title]').forEach((el) => { const m = T(el.getAttribute('data-i18n-title')); if (m) el.setAttribute('title', m); });
-    try { const lang = chrome.i18n.getUILanguage && chrome.i18n.getUILanguage(); if (lang) document.documentElement.lang = lang; } catch (e) { /* */ }
-  })();
+    const lang = OBR.uiLang();
+    if (lang) document.documentElement.lang = lang;
+  }
+  localize();
+
+  // The Language card: Follow Chrome, named with the language it resolves to, then every shipped
+  // locale in its own language. Redrawn with the page, since "Follow Chrome" is in its words.
+  const langSel = document.getElementById('uiLanguage');
+  function renderLanguageSelect() {
+    const value = langSel.value;
+    langSel.textContent = '';
+    const follow = document.createElement('option');
+    follow.value = '';
+    follow.textContent = OBR.t('optLanguageFollow', [OBR.uiLocaleName(OBR.resolveUiLocale(''))]);
+    langSel.appendChild(follow);
+    OBR.UI_LOCALES.forEach(([code, name]) => {
+      const o = document.createElement('option');
+      o.value = code;
+      o.textContent = name;
+      o.lang = OBR.uiLocaleTag(code);
+      langSel.appendChild(o);
+    });
+    langSel.value = value;
+  }
+  renderLanguageSelect();
 
   try { OBR.bindShareLink(document.getElementById('share-link'), 'options'); } catch (e) { /* never block the page */ } // after localize(): it keeps the label
 
   const SLIDERS = ['fontSize', 'maxBookWidth', 'gutter', 'lineHeight', 'singlePageBelow', 'galleryColumns', 'galleryOrderedCols', 'autoGalleryMin', 'autoTextMinWords', 'galleryAutoScrollSpeed', 'gallerySlideSeconds'];
-  const SELECTS = ['theme', 'pageTurn', 'galleryOtherVideos'];
+  const SELECTS = ['uiLanguage', 'theme', 'pageTurn', 'galleryOtherVideos'];
   const SEGMENTS = ['columns']; // a group of [data-val] buttons, one pressed
   const CHECKBOXES = ['spineShadow', 'verticalText', 'splitLongPictures', 'readSelection', 'markdownExport', 'galleryAutoLoad', 'galleryFitWidth', 'galleryHideAvatars', 'printSourceUrl', 'printBranding', 'colophon', 'colophonLifetime'];
   const savedEl = document.getElementById('saved');
@@ -1179,8 +1203,30 @@
     applySiteFilter(''); // the one place that knows every per-site list
   });
 
+  // The page in the saved language, and again whenever the setting changes: from the card, from
+  // another tab, or by Reset to defaults. Every string this page draws is redrawn in place.
+  let appliedLanguage = null; // the choice on screen; null until the saved one is applied
+  function applyLanguage(choice) {
+    choice = choice || '';
+    if (choice === appliedLanguage) return;
+    appliedLanguage = choice;
+    OBR.useUiLanguage(choice).then(() => { if (choice === appliedLanguage) relocalize(); });
+  }
+  function relocalize() {
+    localize();
+    renderLanguageSelect();
+    SLIDERS.forEach(reflectValue);
+    renderFonts();
+    renderSiteFonts();
+    renderSites();
+    renderSiteAccess();
+    renderPicks();
+    renderHidden();
+  }
+
   OBR.loadSettings().then((s) => {
     bind(s);
+    applyLanguage(s.uiLanguage);
     rules = s.siteRules || [];
     renderSites();
     // Re-render the access card now that `rules` exists: its per-row "why" attributes each
@@ -1277,6 +1323,8 @@
       // actually differ, so our own writes don't trigger a self re-render.
       if (area === 'sync' && changes[OBR.STORAGE_KEY]) {
         OBR.loadSettings().then((s) => {
+          langSel.value = s.uiLanguage || ''; // picked here, in another tab, or cleared by Reset
+          applyLanguage(s.uiLanguage);
           setFonts(s); // a font picked in a reader's Aa menu, or a list edited in another tab
           setSiteFonts(s);
           const next = s.siteRules || [];

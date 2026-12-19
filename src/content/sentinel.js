@@ -160,6 +160,9 @@
     if (token !== armToken) return 'stale';
     const rule = OBR.matchSiteRuleEx(location.href, settings.siteRules);
     if (!rule || rule.auto !== true) return 'no-rule';
+    // The confirmation chip is drawn the moment the ladder finishes, so its language is
+    // loaded now, while the probes still have time to run (once per page).
+    if (justEnabled && OBR.uiLanguageOnce) OBR.uiLanguageOnce(settings);
     // A 0 ("off") threshold falls back to the default: for the TOOLBAR auto-pick 0
     // disables a signal, but here it would make every page pass the content checks.
     const minWords = settings.autoTextMinWords > 0 ? settings.autoTextMinWords : OBR.DEFAULTS.autoTextMinWords;

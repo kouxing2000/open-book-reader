@@ -143,6 +143,15 @@ while editing a feature belongs beside that feature.
 - All shared state hangs off `globalThis.OBR` so injected files and the options page share one namespace.
 - Settings live in `chrome.storage.sync` under `obr_settings`, merged over `OBR.DEFAULTS` (`settings.js`).
   New setting → add to `DEFAULTS`, and (if user-tunable) to `options.html`/`options.js`.
+- **Every string the extension draws goes through `OBR.t`, never `chrome.i18n.getMessage`.** The
+  Options Language menu (`uiLanguage`) can pick a language other than Chrome's, which
+  `chrome.i18n` cannot answer in, so `settings.js` loads that catalog itself (its "UI language"
+  block). A content script gets the catalog from the worker (`obr-ui-catalog`), because reading a
+  package file from a content script would take `web_accessible_resources`, which hands the file
+  to every web page. The reader and gallery apply it once per page, before their overlay is
+  built. A language change reaches an open page on its next load. The manifest's `__MSG_`
+  strings stay in Chrome's language. `verify-locales` fails a direct `getMessage` outside
+  `settings.js`, and an `OBR.UI_LOCALES` that disagrees with `_locales/`.
 - **Messages run page→worker only — no content script listens for a push.** A permission prompt
   is a human pause and an MV3 worker idles out at ~30s, so the worker that opened the prompt is
   routinely dead before the answer arrives, taking the `sendResponse` channel with it. The worker
@@ -208,6 +217,12 @@ npx playwright install chromium                # first run only
   manual-verified per `docs/auto-open-spec.md` §10.
 - `options.spec.js` — options page (real extension context): the how-to-use guide, trigger + shortcut
   docs, native `<details>` collapse, first-run open.
+- `language.spec.js` — the Options Language menu: the card and its choices, a pick redrawing the
+  options page, the context menu and the toolbar title at once, switching back to Follow Chrome,
+  other settings kept, the reader drawn in the chosen language (its catalog handed over by the
+  real worker), the loader matching `chrome.i18n.getMessage` on every en message, and Follow
+  Chrome on a real Hong Kong browser (it launches its own, with `AppleLanguages` set for that
+  launch on macOS).
 - `vertical.spec.js` — vertical right-to-left text on a synthetic Chinese article: off by default,
   the swapped keys and edge bands, no line box across a page edge, captioned / wide pictures
   standing upright in the flow and shrinking into the room left on a page (never under 35% of its

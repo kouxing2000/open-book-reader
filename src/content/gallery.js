@@ -2516,6 +2516,8 @@
     const t = OBR._timer ? OBR._timer('[OBR gallery]') : null; // local debug timing (see settings.js)
     settings = await OBR.loadSettings();
     if (gen !== openGen) return;
+    await OBR.uiLanguageOnce(settings); // the overlay is drawn once per page, in this language
+    if (gen !== openGen) return;
     // Per-site layout memory: a host reopens in the layout (+ column count) you left it in. Wall
     // is the default; a site only opens Ordered if it was remembered that way.
     galleryHost = OBR.normalizeHost ? OBR.normalizeHost(location.href) : '';

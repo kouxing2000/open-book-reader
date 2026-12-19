@@ -2604,7 +2604,7 @@
     if (stats) {
       stats.hidden = colophonLight;
       stats.textContent = OBR.t('colophonStats',
-        [articleWords.toLocaleString(), OBR._formatReadingDuration(ms)]);
+        [articleWords.toLocaleString(OBR.uiLang() || undefined), OBR._formatReadingDuration(ms)]);
     }
     const life = colophonEl.querySelector('.obr-colo-life');
     if (life) {
@@ -4635,6 +4635,8 @@
     const gen = ++openGen; // claim this open; abort below if a newer open()/close() supersedes us
     const t = OBR._timer ? OBR._timer('[OBR reader]') : null; // local debug timing (see settings.js)
     settings = await OBR.loadSettings();
+    if (gen !== openGen) return;
+    await OBR.uiLanguageOnce(settings); // the overlay is drawn once per page, in this language
     if (gen !== openGen) return;
     if (t) t.mark('settings');
     build();

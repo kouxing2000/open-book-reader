@@ -13,28 +13,36 @@
   if (perms.length) request.permissions = perms;
   if (origins.length) request.origins = origins;
 
-  // Localize the static UI (title + buttons) from chrome.i18n; the hardcoded English in the
-  // HTML is the fallback. This is an extension page, so chrome.i18n is available.
-  const msg = (k, fb, subs) => { try { const m = chrome.i18n && chrome.i18n.getMessage(k, subs); return m || fb; } catch (e) { return fb; } };
-  document.querySelectorAll('[data-i18n]').forEach((el) => {
-    const m = msg(el.getAttribute('data-i18n'), ''); if (m) el.textContent = m;
-  });
-  try { const lang = chrome.i18n.getUILanguage && chrome.i18n.getUILanguage(); if (lang) document.documentElement.lang = lang; } catch (e) { /* */ }
+  // Localize the static UI (title + buttons) through OBR.t (content/settings.js, loaded first);
+  // the hardcoded English in the HTML is the fallback. Painted at once, then again in the
+  // Language setting's language once it has loaded.
+  const msg = (k, fb, subs) => { const m = OBR.t(k, subs); return m && m !== k ? m : fb; };
+  const reason = params.get('reason') || '';
+  const host = params.get('host') || '';
+  function paint() {
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const m = msg(el.getAttribute('data-i18n'), ''); if (m) el.textContent = m;
+    });
+    document.documentElement.lang = OBR.uiLang() || 'en';
+    paintWhy();
+  }
 
   // Explain in plain language what's being asked and why. `reason=auto-open` marks the
   // per-site auto-open flow (an origin request for just that site); `reason=shared-links` is
   // the opt-in to open shared links straight in reading mode (all sites, asked from the share
   // landing page); a plain origins request is the ZIP download's cross-origin fetch.
-  const reason = params.get('reason') || '';
-  const host = params.get('host') || '';
-  document.getElementById('why').textContent =
-    reason === 'shared-links'
-      ? msg('permWhySharedLinks', 'To open the articles friends share with you straight in reading mode, Open Book Reader needs permission to read the page it opens for you. It uses this permission only when you open a shared link, download images from the gallery, or visit a site you turned auto-open on for. Everything stays on your device — nothing is collected or sent anywhere — and you can turn it off any time in Open Book’s Site access settings.')
-      : reason === 'auto-open' && origins.length
-      ? msg('permWhyAutoOpen', 'To open reading mode automatically on ' + (host || 'this site') + ', Open Book Reader needs permission to check that site’s pages when they load. Everything stays on your device — nothing is collected or sent anywhere.', [host || 'this site'])
-      : origins.length
-        ? msg('permWhyZip', 'To bundle a ZIP, Open Book Reader needs permission to fetch the selected images from the sites they live on. The files are saved only to your device — nothing is sent anywhere else.')
-        : msg('permWhyDownloads', 'Open Book Reader needs permission to save files to your Downloads folder.');
+  function paintWhy() {
+    document.getElementById('why').textContent =
+      reason === 'shared-links'
+        ? msg('permWhySharedLinks', 'To open the articles friends share with you straight in reading mode, Open Book Reader needs permission to read the page it opens for you. It uses this permission only when you open a shared link, download images from the gallery, or visit a site you turned auto-open on for. Everything stays on your device — nothing is collected or sent anywhere — and you can turn it off any time in Open Book’s Site access settings.')
+        : reason === 'auto-open' && origins.length
+        ? msg('permWhyAutoOpen', 'To open reading mode automatically on ' + (host || 'this site') + ', Open Book Reader needs permission to check that site’s pages when they load. Everything stays on your device — nothing is collected or sent anywhere.', [host || 'this site'])
+        : origins.length
+          ? msg('permWhyZip', 'To bundle a ZIP, Open Book Reader needs permission to fetch the selected images from the sites they live on. The files are saved only to your device — nothing is sent anywhere else.')
+          : msg('permWhyDownloads', 'Open Book Reader needs permission to save files to your Downloads folder.');
+  }
+  paint();
+  OBR.loadSettings().then((s) => OBR.useUiLanguage(s.uiLanguage)).then(paint, () => { /* Chrome's language stands */ });
 
   function finish(granted) {
     const report = () => chrome.runtime.sendMessage({ type: 'obr-perms-result', granted: !!granted }, () => {

@@ -9,17 +9,19 @@
  * (?soft=1&u=<page url>) it also offers a Report link — the worker only sets that when the page
  * was NOT a scheme Chrome blocks, i.e. when the failed injection is our fault. */
 (function () {
-  // Same localization pass as permission.js — an extension page, so chrome.i18n is available;
-  // the English in the HTML is the fallback when a key is missing.
-  const msg = (k, fb) => { try { const m = chrome.i18n && chrome.i18n.getMessage(k); return m || fb; } catch (e) { return fb; } };
-  document.querySelectorAll('[data-i18n]').forEach((el) => {
-    const m = msg(el.getAttribute('data-i18n'), '');
-    if (m) el.textContent = m;
-  });
-  try {
-    const lang = chrome.i18n.getUILanguage && chrome.i18n.getUILanguage();
-    if (lang) document.documentElement.lang = lang;
-  } catch (e) { /* */ }
+  // Same localization pass as permission.js, through OBR.t (content/settings.js, loaded first);
+  // the English in the HTML is the fallback when a key is missing. Painted at once, then again
+  // in the Language setting's language once it has loaded.
+  const msg = (k, fb) => { const m = OBR.t(k); return m && m !== k ? m : fb; };
+  function paint() {
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const m = msg(el.getAttribute('data-i18n'), '');
+      if (m) el.textContent = m;
+    });
+    document.documentElement.lang = OBR.uiLang() || 'en';
+  }
+  paint();
+  OBR.loadSettings().then((s) => OBR.useUiLanguage(s.uiLanguage)).then(paint, () => { /* Chrome's language stands */ });
 
   // The Report link, on a soft block only. The worker owns that verdict (it holds the URL and
   // the scheme test); this page just honors the flag it was armed with.

@@ -65,26 +65,29 @@ test('the guide is collapsed by default and expands on click (native <details>)'
   await expect(guide).toHaveJSProperty('open', true);
 });
 
-test('settings are grouped into collapsible Reader / Image gallery / Smart open / Per-site data cards', async ({ page, extensionId }) => {
+test('settings are grouped into collapsible Language / Reader / Image gallery / Smart open / Per-site data cards', async ({ page, extensionId }) => {
   await page.goto(optionsUrl(extensionId));
   const cards = page.locator('details.card');
-  await expect(cards).toHaveCount(4);
-  await expect(cards.nth(0).locator('summary')).toContainText('Reader');
-  await expect(cards.nth(1).locator('summary')).toContainText('Image gallery');
-  await expect(cards.nth(2).locator('summary')).toContainText('Smart open');
-  await expect(cards.nth(3).locator('summary')).toContainText('Per-site data');
-  // Reader is open by default; the rest collapse so the page stays short.
+  await expect(cards).toHaveCount(5);
+  await expect(cards.nth(0).locator('summary')).toContainText('Language');
+  await expect(cards.nth(1).locator('summary')).toContainText('Reader');
+  await expect(cards.nth(2).locator('summary')).toContainText('Image gallery');
+  await expect(cards.nth(3).locator('summary')).toContainText('Smart open');
+  await expect(cards.nth(4).locator('summary')).toContainText('Per-site data');
+  // Language (one row) and Reader are open by default; the rest collapse so the page stays short.
   await expect(cards.nth(0)).toHaveJSProperty('open', true);
-  await expect(cards.nth(1)).toHaveJSProperty('open', false);
+  await expect(cards.nth(1)).toHaveJSProperty('open', true);
   await expect(cards.nth(2)).toHaveJSProperty('open', false);
   await expect(cards.nth(3)).toHaveJSProperty('open', false);
-  // A representative control lives in each group (print under Reader, gallery column under
-  // Image gallery, a threshold under Smart open, per-site rules under Per-site data). Only
-  // Reader is open, so the collapsed ones are asserted attached rather than visible.
-  await expect(cards.nth(0).locator('#printSourceUrl')).toBeVisible();
-  await expect(cards.nth(1).locator('#galleryColumns')).toBeAttached();
-  await expect(cards.nth(2).locator('#autoGalleryMin')).toBeAttached();
-  await expect(cards.nth(3).locator('#siteHost')).toBeAttached();
+  await expect(cards.nth(4)).toHaveJSProperty('open', false);
+  // A representative control lives in each group (the language menu under Language, print under
+  // Reader, gallery column under Image gallery, a threshold under Smart open, per-site rules under
+  // Per-site data). The collapsed ones are asserted attached rather than visible.
+  await expect(cards.nth(0).locator('#uiLanguage')).toBeVisible();
+  await expect(cards.nth(1).locator('#printSourceUrl')).toBeVisible();
+  await expect(cards.nth(2).locator('#galleryColumns')).toBeAttached();
+  await expect(cards.nth(3).locator('#autoGalleryMin')).toBeAttached();
+  await expect(cards.nth(4).locator('#siteHost')).toBeAttached();
 });
 
 test('the Per-site data header badges the count of sites with saved data (visible while collapsed)', async ({ page, extensionId }) => {
@@ -105,7 +108,8 @@ test('the Per-site data header badges the count of sites with saved data (visibl
 
 test('sections remember their open/closed state across reloads (per-device localStorage)', async ({ page, extensionId }) => {
   await page.goto(optionsUrl(extensionId));
-  const gallery = page.locator('details.card').nth(1); // Image gallery, collapsed by default
+  const galleryCard = () => page.locator('details.card').filter({ has: page.locator('summary [data-i18n="optSecGallery"]') });
+  const gallery = galleryCard(); // collapsed by default
   await expect(gallery).toHaveJSProperty('open', false);
 
   await gallery.locator('summary').click();
@@ -116,7 +120,7 @@ test('sections remember their open/closed state across reloads (per-device local
     .toBe(true);
 
   await page.reload();
-  await expect(page.locator('details.card').nth(1)).toHaveJSProperty('open', true); // restored
+  await expect(galleryCard()).toHaveJSProperty('open', true); // restored
 });
 
 test('the per-site rules editor renders (empty state) below the guide', async ({ page, extensionId }) => {
