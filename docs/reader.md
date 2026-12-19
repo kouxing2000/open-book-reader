@@ -76,7 +76,8 @@ vertical columns that run right to left; anything else stays horizontal, setting
   - **Both gutters are paid** when measuring the room: Chrome does not truncate the gutter that
     adjoins the page's end at an unforced break, so a plate narrowed by the text-side gutter
     alone still does not fit, is put back, and every plate after it stays where it was.
-  - **Tables, code blocks and strips keep their own pages.** A top-level table is wrapped in
+  - **Tables and strips keep their own pages; a code block stays a horizontal block in the
+    flow.** A top-level table is wrapped in
     `.obr-vtable`, a horizontal-tb island one page in size with `break-before/after: column`.
     Long pictures are cut into strips one page tall, one per page, right to left: each band
     sits centred in a page box of its own (`.obr-strip-page`) and keeps its own size, so a click

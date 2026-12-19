@@ -11,6 +11,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.21.0] - 2026-12-19
+
+- **Vertical text for Chinese and Japanese articles.** A new setting, Vertical text (right to
+  left), off by default, sets an article that is mostly Chinese or Japanese top to bottom, with
+  lines and pages running right to left as in a printed book. Articles in other languages stay
+  horizontal. Turn it on in Settings or in the reader's Aa menu. Needs Chrome 145 or later.
+  Pictures stand upright in the text and shrink into the room left on a page instead of leaving
+  a gap, down to about a third of the page width; a picture that cannot fit at that size starts
+  the next page at full size, with its caption beneath. Tables get pages of their own, and
+  code blocks stay horizontal. While it is on, the book and curl page turns become a slide,
+  and printing stays horizontal. A new install whose Chrome is in Traditional Chinese is asked
+  once, on the welcome page.
+- **A Language menu in Settings.** Settings now opens with a Language card. Follow Chrome, the
+  default, keeps the extension in Chrome's own language, and Hong Kong and Macau get
+  Traditional Chinese; or pick any of the 12 languages the extension ships in. Settings, the
+  right-click menu and the toolbar button's tooltip switch at once, and the reader switches the
+  next time a page loads. The extension's name and description in Chrome's extensions list stay
+  in Chrome's language.
+
 ## [1.20.2] - 2026-11-24
 
 - **Reader notices stay off the text.** The saved-pick note and the "Opened automatically" note
@@ -727,7 +746,8 @@ First public release on the Chrome Web Store.
 
 _Earlier 0.1.x builds were internal and never released._
 
-[Unreleased]: https://github.com/kouxing2000/open-book-reader/compare/v1.20.2...HEAD
+[Unreleased]: https://github.com/kouxing2000/open-book-reader/compare/v1.21.0...HEAD
+[1.21.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.21.0
 [1.20.2]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.20.2
 [1.20.1]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.20.1
 [1.20.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.20.0
