@@ -581,6 +581,107 @@ test.describe('image gallery', () => {
   });
 });
 
+// A relayout that makes every tile again lets go of pictures already on screen: if the browser
+// has freed them by the time the new tiles ask, the grid goes black and downloads them all a
+// second time. With the browser's cache off, every new <img> has to ask the network, so a
+// picture that was let go shows up as a request.
+test.describe('a relayout keeps the pictures it has loaded', () => {
+  let asked; // every picture request, in order
+  test.beforeEach(async ({ page }) => {
+    asked = [];
+    await page.route('**/pics/*.png', (r) => { asked.push(r.request().url()); return r.fulfill({ path: 'tests/fixtures/photo-400.png' }); });
+    await gotoFixture(page, 'thin-page.html');
+  });
+  async function openPictures(page, n, attrs) {
+    await page.evaluate(({ n, attrs }) => {
+      document.body.innerHTML = Array.from({ length: n }, (_, i) => `<img ${attrs}="/pics/${i}.png" width="400" height="300">`).join('');
+    }, { n, attrs });
+    await injectGallery(page);
+    await openGallery(page);
+  }
+  const grid = (page) => page.evaluate(() => {
+    const root = document.getElementById('obr-gallery-host').shadowRoot;
+    const box = root.querySelector('.scroll').getBoundingClientRect();
+    const tiles = [...root.querySelectorAll('.tile')], isLoaded = (t) => t.querySelector('img').naturalWidth > 0;
+    const seen = tiles.filter((t) => { const r = t.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
+    return { n: tiles.length, loaded: tiles.filter(isLoaded).length, blank: seen.filter((t) => !isLoaded(t)).length,
+      cols: root.querySelectorAll('.col').length, rows: root.querySelectorAll('.row').length };
+  });
+  const sizeTo = (page, end) => page.evaluate((end) => {
+    const r = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.range');
+    r.value = r[end];
+    r.dispatchEvent(new Event('input', { bubbles: true }));
+  }, end);
+
+  test('a Size step, a layout switch and a hide download nothing again', async ({ page }) => {
+    const N = 12;
+    // The page's own loader never swaps these in, so the grid alone holds the pictures.
+    await openPictures(page, N, 'src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" data-src');
+    await expect.poll(() => grid(page).then((g) => g.loaded)).toBe(N);
+    expect((await grid(page)).cols).toBeGreaterThan(2);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+    asked.length = 0;
+
+    await sizeTo(page, 'max');
+    expect(await grid(page), 'Size').toMatchObject({ n: N, loaded: N, cols: 2 });
+
+    await page.evaluate(() => globalThis.OBR._gallerySetLayout(true));
+    expect(await grid(page), 'Ordered').toMatchObject({ n: N, loaded: N, cols: 0, rows: N / 2 });
+    await page.evaluate(() => globalThis.OBR._gallerySetLayout(false));
+    expect(await page.evaluate(() => { // back in Wall, a tile fills its column whatever its row had it at
+      const col = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.col');
+      return Math.round(col.clientWidth - col.querySelector('.tile').getBoundingClientRect().width);
+    })).toBe(0);
+
+    await clickInGallery(page, '.tile[data-idx="0"] >> .tile-hide');
+    await page.evaluate(() => {
+      const opts = [...document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.hm-opt')];
+      opts.find((b) => b.querySelector('.hm-s').textContent.endsWith('/pics/0.png')).click(); // "Hide this image"
+    });
+    expect(await grid(page), 'Hide').toMatchObject({ n: N - 1, loaded: N - 1 });
+    await page.waitForTimeout(300); // a request any of the four made would be out by now
+    expect(asked).toEqual([]);
+
+    // The hide renumbered the tiles it kept: each still opens its own picture.
+    await clickInGallery(page, '.tile[href$="/pics/5.png"]');
+    expect(await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.lb-img').src)).toMatch(/\/pics\/5\.png$/);
+  });
+
+  // An unloaded page copy with a width and no height measures 700x0. The tile's own picture has the
+  // real shape, and a tile that is kept fires no second load to put a wrong one right.
+  test('a hide leaves Ordered rows level when the page never loaded its own copies', async ({ page }) => {
+    const SHAPES = ['vpic-wide-900x590', 'vpic-tall-480x700', 'vpic-square-600x600']; // none narrow enough for its tile to be capped
+    await page.route('**/shapes/*.png', (r) => r.fulfill({ path: `tests/fixtures/${SHAPES[parseInt(r.request().url().split('/shapes/')[1], 10) % 3]}.png` }));
+    await page.evaluate(() => {
+      document.body.innerHTML = '<div style="width:700px">' + Array.from({ length: 13 }, (_, i) => `<div style="height:1500px"></div>
+        <img loading="lazy" style="width:100%" sizes="700px" srcset="/shapes/${i}-s.png 700w, /shapes/${i}-l.png 1600w">`).join('') + '</div>';
+    });
+    await injectGallery(page);
+    await page.evaluate(() => globalThis.OBR.saveGalleryPref(globalThis.OBR.normalizeHost(location.href), { ordered: true, cols: 3 }));
+    await openGallery(page);
+    await expect.poll(() => grid(page).then((g) => g.loaded)).toBe(13);
+    const tilt = () => page.evaluate(() => Math.max(...[...document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.row')].map((r) => {
+      const h = [...r.children].map((t) => t.getBoundingClientRect().height);
+      return Math.max(...h) - Math.min(...h);
+    })));
+    expect(await tilt()).toBeLessThan(4); // whole-pixel widths leave a row a pixel or two apart
+    await page.evaluate(() => globalThis.OBR._galleryHide(globalThis.OBR.hidePatternsFor(new URL('/shapes/12-l.png', location.href).href).image));
+    expect(await grid(page)).toMatchObject({ n: 12, loaded: 12 });
+    expect(await tilt()).toBeLessThan(4);
+  });
+
+  test('a picture not loaded yet when the Size changes still loads once it is scrolled to', async ({ page }) => {
+    await openPictures(page, 200, 'loading="lazy" src'); // sized, so a tile holds its place unloaded
+    await expect.poll(() => grid(page).then((g) => g.blank)).toBe(0);
+    expect((await grid(page)).loaded).toBeLessThan(200); // the far end is still waiting to load
+    await sizeTo(page, 'max');
+    await page.evaluate(() => { const s = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.scroll'); s.scrollTop = s.scrollHeight; });
+    await expect.poll(() => grid(page).then((g) => g.blank)).toBe(0);
+  });
+});
+
 test.describe('gallery downloads', () => {
   test.beforeEach(async ({ page }) => {
     await gotoImages(page);
@@ -2675,6 +2776,19 @@ test.describe('gallery videos (plain-source <video>)', () => {
     await clickInGallery(page, '.tile[data-idx="3"] >> video');
     expect((await lb(page)).open).toBe(false);
     expect(page.url()).toContain('gallery-video.html');
+  });
+
+  test('a Size step turns a tile player back into a still', async ({ page }) => {
+    await openGallery(page);
+    await clickInGallery(page, '.tile[data-idx="3"] >> .tile-play');
+    await expect.poll(() => tileVideo(page, 3).then((s) => s.player && !s.paused)).toBe(true);
+    await page.evaluate(() => {
+      const r = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.range');
+      r.value = r.max; r.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect((await galleryState(page)).cols).toBe(2); // it did lay the grid out again
+    expect(await tileVideo(page, 3)).toMatchObject({ player: false, badge: true, controls: false, paused: true, muted: true });
+    expect((await tileVideo(page, 3)).href).toMatch(/clip\.webm/);
   });
 
   test('Space pauses and resumes the tile player instead of scrolling the grid away from it', async ({ page }) => {

@@ -1193,7 +1193,23 @@
   }
 
   /* -------------------------------------------------- render */
-  // Build one masonry tile for image `im` at index `i` (its position in `images`).
+  const tiles = new WeakMap(); // images entry -> its tile
+  // The tile for image `im`, now at index `i`. A relayout moves the tile an image has and never makes
+  // it a second one: once an <img> is dropped the browser may free its picture before the replacement
+  // asks for it, and then the whole grid is black until every picture downloads again. Only a video
+  // being played in its tile is made anew, since a relayout turns it back into a still.
+  function tileFor(im, i) {
+    let tile = tiles.get(im);
+    if (tile && !tile.classList.contains('is-player')) {
+      tile.dataset.idx = i;
+      tile.style.width = ''; // an Ordered row's; justifyRow sets it again
+      return tile;
+    }
+    tiles.set(im, tile = makeTile(im, i));
+    return tile;
+  }
+  // Build one tile for image `im` at index `i` (its position in `images`). A hide renumbers the
+  // tiles it keeps, so a handler reads the index off the tile.
   function makeTile(im, i) {
     const tile = document.createElement('a');
     tile.className = 'tile' + (selected.has(im.url) ? ' sel' : '');
@@ -1201,7 +1217,7 @@
     tile.href = im.url;
     tile.addEventListener('click', (e) => {
       if (tile.classList.contains('is-player')) return; // a player's clicks are its controls'
-      e.preventDefault(); openLightbox(i);
+      e.preventDefault(); openLightbox(+tile.dataset.idx);
     });
     // A video tile is a still: its poster, else the first frame, until its badge makes it a
     // player (playInTile). With a poster, nothing of the file loads until then.
@@ -1219,6 +1235,7 @@
       // re-justify (or drop an emptied row) so the row doesn't keep a permanent gap.
       const row = tile.parentElement && tile.parentElement.classList.contains('row') ? tile.parentElement : null;
       selected.delete(im.url);
+      tiles.delete(im); // a relayout tries the picture again
       tile.remove();
       if (row) { if (row.children.length) justifyRow(row); else row.remove(); }
       updateSelUI();
@@ -1248,7 +1265,7 @@
       open.className = 'tile-ctl tile-open';
       open.title = OBR.t('galleryOpenLargeTitle');
       open.innerHTML = EXPAND_ICON;
-      open.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openLightbox(i); });
+      open.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openLightbox(+tile.dataset.idx); });
       tile.appendChild(open);
     }
 
@@ -1265,7 +1282,7 @@
     dl.className = 'tile-ctl tile-dl';
     dl.title = OBR.t('galleryDownload');
     dl.innerHTML = DL_ICON;
-    dl.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); downloadOne(im.full || im.url, i, im.video); });
+    dl.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); downloadOne(im.full || im.url, +tile.dataset.idx, im.video); });
     tile.appendChild(dl);
 
     const hb = document.createElement('button');
@@ -1451,7 +1468,7 @@
     const px = columnPx(cols.length);
     let idx = 0;
     for (let c = 1; c < colHeights.length; c++) if (colHeights[c] < colHeights[idx]) idx = c;
-    cols[idx].appendChild(makeTile(im, i));
+    cols[idx].appendChild(tileFor(im, i));
     colHeights[idx] += estHeight(im, px);
   }
   // Content-space top of a tile (independent of the current scrollTop).
@@ -1673,7 +1690,7 @@
       const r = Math.floor(i / N);
       let row = rowsEl.children[r];
       if (!row) { row = document.createElement('div'); row.className = 'row'; rowsEl.appendChild(row); }
-      row.appendChild(makeTile(images[i], i));
+      row.appendChild(tileFor(images[i], i));
     }
     for (let r = firstRow; r < rowsEl.children.length; r++) justifyRow(rowsEl.children[r]);
   }
@@ -1690,7 +1707,7 @@
       const r = Math.floor(i / N);
       let row = rowsEl.children[r];
       if (!row) { row = document.createElement('div'); row.className = 'row'; rowsEl.appendChild(row); }
-      row.appendChild(makeTile(images[i], i));
+      row.appendChild(tileFor(images[i], i));
     }
     for (let r = 0; r < rowsEl.children.length; r++) justifyRow(rowsEl.children[r]);
     restoreAnchor(anchor);
@@ -1744,7 +1761,15 @@
   // after a hide / undo / unhide / reveal toggle (all infrequent, so a full re-collect is fine).
   function refreshFilter() {
     const sy = scrollerEl ? scrollerEl.scrollTop : 0;
-    images = collect(true);
+    // A picture that stays keeps its entry, and with it its tile (tileFor). One that turns hidden or
+    // shown gets a new tile: only a hidden one carries the Unhide button. Width and height are taken
+    // as a pair: an unloaded page copy can measure 700x0, and a kept tile fires no load to correct it.
+    const had = new Map(images.map((im) => [im.url, im]));
+    images = collect(true).map((im) => {
+      const old = had.get(im.url);
+      if (!old || old.hidden !== im.hidden || old.auto !== im.auto) return im;
+      return Object.assign(old, im, im.w && im.h ? {} : { w: old.w, h: old.h });
+    });
     relayoutActive(false);
     if (scrollerEl) scrollerEl.scrollTop = Math.min(sy, Math.max(0, scrollerEl.scrollHeight - scrollerEl.clientHeight));
     updateSelUI();

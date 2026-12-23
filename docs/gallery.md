@@ -75,7 +75,17 @@ row; Wall's arrows keep their 80px nudge. **The Size slider picks a column COUNT
 1..max via `galleryOrderedCols`): inverted (fuller bar = larger = fewer columns), clamped to `maxCols`
 (what fits at `MIN_TILE` px, never more than `MAX_COLS`, the options sliders' `max`, so a wide monitor is not offered 16 columns). **Layout + column count are remembered per-site** (`obr_gallery` map in
 `storage.sync`, mirrors `obr_picks` — bounded/LRU; `OBR.loadGalleryPref`/`saveGalleryPref`); Wall is the
-default, a host opens Ordered only if it was left that way. Reworking the justify math is layout-heavy —
+default, a host opens Ordered only if it was left that way. **A relayout moves the tiles it has instead of
+remaking them** (`tileFor`): a Size step, a layout switch, a resize and a hide all rebuild the columns
+or rows around the same `<img>` elements. New ones would have to get their pictures from the browser's
+memory cache, and every tile goes black and downloads again when they are not in it: DevTools open
+with "Disable cache" ticked, or garbage collected between the drop and the remake while nothing else
+on the page holds the pictures (lazy `data-src`, a feed that unmounted them). Holding the old tiles
+until the new ones exist covers only the second. Remade all the same: a video being played in its
+tile, a tile that turns hidden or shown, and a `srcset` picture that a hide re-collects under another
+URL. A tile hangs off its `images` entry, so `refreshFilter`, which re-collects, keeps the entry of a
+picture that comes back under the same URL; and a hide renumbers tiles, so tile handlers read
+`data-idx` instead of closing over an index. Reworking the justify math is layout-heavy —
 **verify with a real-Chromium screenshot and MEASURE tile rects** (`getBoundingClientRect`).
 
 ## Reading position on the grid

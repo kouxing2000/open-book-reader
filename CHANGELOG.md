@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Changing the picture size no longer blanks the image gallery.** On some pages, moving the Size
+  slider, switching between Wall and Ordered, resizing the window or hiding a picture could turn
+  the whole grid black while every picture downloaded a second time. The pictures already loaded
+  now stay.
+
 ## [1.21.0] - 2026-12-19
 
 - **Vertical text for Chinese and Japanese articles.** A new setting, Vertical text (right to
