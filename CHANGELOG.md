@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Quotation marks turn with vertical text.** In vertical Chinese and Japanese text, a pair of
+  curly quotes now shows as the corner brackets a vertical book uses: “ ” as ﹃ ﹄ and ‘ ’ as ﹁ ﹂.
+  Apostrophes and unpaired quotes stay as they are, and Copy, find and the Markdown export still
+  give the page's own characters.
+- **More keys in the reader.** J and L turn to the previous and next page in reading order, I picks
+  the content on the page, and V and H switch a Chinese or Japanese article between vertical and
+  horizontal text. They stay out of the way while you type in a field, and all the reader's letter
+  keys now work on keyboard layouts without Latin letters.
+- **Bold, italic and underline written as an inline style are kept.** Some pages mark emphasis with
+  a style on the words themselves instead of a bold or italic tag, and the reader used to drop it.
+  It now shows in the reader and in print, and bold and italic carry into the Markdown export. A
+  style that covers most of the article or a whole heading is the page's own look and is left out.
+  Emphasis that comes only from a site's stylesheet, colours and highlights are still left out,
+  and links keep the reader's own style.
+
 ## [1.21.1] - 2026-12-23
 
 - **Changing the picture size no longer blanks the image gallery.** On some pages, moving the Size

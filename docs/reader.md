@@ -93,9 +93,39 @@ vertical columns that run right to left; anything else stays horizontal, setting
   an ideographic space gets `obr-vindent` so it is not indented twice; inline SVG stays
   horizontal; the content takes `lang` from `article.lang`, which picks the CJK punctuation
   forms where the font has them.
+- **Quotation marks** (`bracketQuotes`, from `prepareVertical`). Curly quotes are Latin-font
+  characters that lie sideways in vertical text, where a quotation takes corner brackets; `「」`,
+  `《》` and full-width `（）` already turn through the font. Each quote of a pair goes in a
+  `span.obr-vquote`, and the stylesheet draws ﹃ ﹄ or ﹁ ﹂ beside it (`::before` / `::after`, from
+  `data-open` / `data-close`) while setting the quote itself at size 0, under `.obr-vertical` only.
+  **The text node keeps the page's character**, so horizontal text, find-in-page, text offsets
+  and the page-to-reader pairing never see a bracket; swapping the character would need undoing
+  in each of them. Copying needs one step more: the clipboard's HTML carries computed styles, so a
+  quote at size 0 would paste invisible into a rich editor. A `copy` listener sets `obr-copying` on
+  the overlay until the next frame, which gives the quotes their own size while Chrome writes the
+  clipboard; its own HTML keeps the links, lists and bold around a partial selection, which a
+  cloned range would lose. It listens on the window, capturing: after Select All, with nothing
+  selected in the reader, the event fires on the page and never enters the shadow root. The bracket sits on the quote's outer side, so the line-breaking rules
+  for opening and closing brackets apply to it.
+  - `quotePairs` pairs per block, across the tags inside a line. A `’` standing where an
+    apostrophe does (don’t, students’ books, ’90s) never closes a pair, and a quote with no mate
+    keeps its own shape: a quotation running over several paragraphs opens each one and closes
+    only the last, so its earlier opening quotes stay curly.
+  - A drawing, a picture, a formula, a player and a custom element count as part of the line they
+    stand in. The text inside a `video`, `audio` or `canvas` is a fallback nobody sees, so its quotes
+    pair with nothing, which is why those three are handled here and are not in `INLINE_TAGS`.
+  - `bracketQuotes` inserts the span before it moves the quote. `pageSpot` holds a live Range over
+    the first character on screen, and taking that character out of the line first collapses it, so
+    the reader opens on the wrong spread.
+  - Code, tables and a caption in a plate box (set horizontally) keep their curly quotes.
+  - A generated bracket takes neither the text-selection colour nor the opening spotlight's dim.
 - **Known limits.** A multi-picture figure stays in the text flow as an ordinary block, outside
   `fitVerticalFigures`. A number split across tags
-  (`<b>20</b>26`) is two upright pairs, since digits are matched per text node. The page's own
+  (`<b>20</b>26`) is two upright pairs, since digits are matched per text node. The apostrophe
+  test reads a `’` by its neighbours only, so two quotations pair wrong: a `’` used as a foot or
+  inch mark (“他身高6’2”，真高。” closes at the inch mark), and ‘yes’ in “‘yes’ and ‘no’”, where a
+  Latin word follows the closing quote and the pair stays curly. Dragging selected text into a rich
+  editor still loses its paired quotes, because a drag fires no `copy` event. The page's own
   vertical CSS is not read: Readability drops styles, and the layout comes only from this
   setting.
 - **First-run card** (`welcome.js`): shown only when `chrome.i18n.getUILanguage()` is zh-TW /
@@ -109,6 +139,17 @@ vertical columns that run right to left; anything else stays horizontal, setting
   with the Chrome version it needs.
 
 ## Input model — three tap zones, and one rule about mouse-compatibility events
+
+**Letter keys** (`LETTER_KEYS`): `J` / `L` previous / next page in reading order (the arrows swap in
+vertical text, these do not), `I` starts the picker, `V` / `H` set Aa's vertical switch and, where that
+switch is missing or disabled, only say why in the status pill. They work in either case, never with
+Ctrl, Alt or Cmd held, never while focus is where letters are typed or pick an option (`TYPING`: a
+text input, textarea, select or editable element; a checkbox, radio, slider or button takes none),
+and they stop at the reader, since `J` and `L` are common shortcuts of the page underneath. Every
+letter, `T`, `F` and `P` included, is read through `keyName`. A letter of another script (Russian,
+Korean) goes by its place on the keyboard (`e.code`), and so does the Turkish `ı`, the one Latin
+letter that does; not while typing in a field, nor with Alt or AltGr. Every other key is what it
+says: the letters of Dvorak and AZERTY, an `è`, and the arrows and Esc that Neo puts on letter keys.
 
 Paging is keyboard (`ArrowRight`/`Down`/`PageDown`/space and their reverses) **and** pointer. The
 click handler in `build()` splits the viewport by width: below `EDGE_FRAC` (0.28) turns back,
@@ -751,6 +792,33 @@ Readability also renames every in-article `<h1>` to `<h2>` (`readability.js:720`
 page in the sweep showed it. The Markdown export closes the other kind of hole — a page that jumps
 `h1` → `h3` — by renumbering body headings to start at `##` with no gap (`renumberHeadings`); the
 reader keeps the source's sizes.
+
+## Emphasis set with an inline style is kept
+
+Readability removes every `style` attribute (`_cleanStyles`), so `<span style="font-weight:bold">`,
+which is how some pages write bold, would arrive as plain text. Bold
+(600 and up), italic / oblique and underline are carried across the parse in two halves:
+
+- **`markEmphasis`** runs on the clone before the parse (`parseBaseDoc`, `rawFallback`) and notes each
+  styled element's state in a `data-obr-em-<n>` attribute. It is an attribute and not a tag so the
+  parse cannot change: Readability scores tags and class names. The number is there because
+  `_simplifyNestedElements` copies a wrapper's attributes over its only child's; with one shared
+  name the wrapper's state would replace the child's.
+- **`settleEmphasis`** runs at the end of `sanitizeContentHTML`, turns the notes into `<strong>`, `<em>`
+  and `<u>`, and removes them. Print and the Markdown export read the same body, so they carry it too
+  (Markdown has no underline).
+
+What is not emphasis: a style on more than half of the article's text (the page's base look), a
+whole heading, bold inside a heading, a style on the link itself or an underline inside a link, and
+anything in `pre`, `svg` or `math`. Neighbouring runs, including any already in the page's own tag,
+become one element, because `**a****b**` does not read as bold in Markdown.
+
+**Known limits.** Only inline styles are read: emphasis from a class in the page's stylesheet is
+still lost, since the clone has no computed styles. The page's own tags are never undone, so
+`<b style="font-weight:normal">` stays bold. Colour and highlight are left out on purpose. In the
+Markdown export, bold that ends in punctuation with a character straight after it
+(`**“知识”**是`, common in Chinese) shows its asterisks in a CommonMark viewer; a page's own
+`<strong>` exports the same way.
 
 ## A heading that repeats the title is dropped at render
 

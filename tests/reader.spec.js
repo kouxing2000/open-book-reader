@@ -5696,3 +5696,268 @@ test.describe('status pill placement', () => {
     });
   }
 });
+
+/* ------------------------------------------------------------ the letter shortcuts */
+
+test.describe('letter shortcuts', () => {
+  const spread = (page) => page.evaluate(() => OBR._diagReader().spread);
+  const picking = (page) => page.evaluate(() => {
+    const h = document.getElementById('obr-host');
+    return h.style.display === 'none'; // the picker hides the reader to show the page
+  });
+
+  test('L and J turn to the next and the previous page, in either case', async ({ page }) => {
+    await openReader(page);
+    await page.keyboard.press('l');
+    expect(await spread(page)).toBe(1);
+    await page.keyboard.press('Shift+L');
+    expect(await spread(page)).toBe(2);
+    await page.keyboard.press('Shift+J');
+    expect(await spread(page)).toBe(1);
+    await page.keyboard.press('j');
+    expect(await spread(page)).toBe(0);
+  });
+
+  test('I starts picking a block, and Esc brings the reader back', async ({ page }) => {
+    await openReader(page);
+    expect(await picking(page)).toBe(false);
+    await page.keyboard.press('i');
+    expect(await picking(page)).toBe(true);
+    await page.keyboard.press('Escape');
+    expect(await picking(page)).toBe(false);
+  });
+
+  test('a letter with Ctrl, Alt or Cmd held is left to the browser', async ({ page }) => {
+    await openReader(page);
+    // Dispatched, not pressed: the browser itself would act on Ctrl+L or Cmd+H.
+    const taken = await page.evaluate(() => ['ctrlKey', 'altKey', 'metaKey'].flatMap((mod) =>
+      ['i', 'h', 'v', 'j', 'l'].filter((key) => !document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key, [mod]: true, bubbles: true, cancelable: true, composed: true })))));
+    expect(taken).toEqual([]);
+    expect(await spread(page)).toBe(0);
+    expect(await picking(page)).toBe(false);
+  });
+
+  test('the letters are typed, not obeyed, while focus is in a field', async ({ page }) => {
+    await openReader(page);
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend',
+        '<input id="t-input"><textarea id="t-area"></textarea><select id="t-select"><option>a</option></select><div id="t-edit" contenteditable="true"><b>x</b></div>');
+    });
+    for (const id of ['t-input', 't-area', 't-select', 't-edit']) {
+      await page.evaluate((i) => document.getElementById(i).focus(), id);
+      expect(await page.evaluate(() => document.activeElement.id)).toBe(id); // the premise
+      for (const key of ['l', 'v', 'h', 'i']) await page.keyboard.press(key);
+      expect(await spread(page)).toBe(0);
+      expect(await picking(page)).toBe(false);
+    }
+    expect(await page.evaluate(() => document.getElementById('t-input').value)).toBe('lvhi');
+    expect(await page.evaluate(() => document.getElementById('t-area').value)).toBe('lvhi');
+    // Nor does a letter of another script stand for the Latin one on its key: this one sits on T.
+    const typed = await page.evaluate(() => {
+      const field = document.getElementById('t-input');
+      field.focus();
+      return field.dispatchEvent(new KeyboardEvent('keydown', { key: 'е', code: 'KeyT', bubbles: true, cancelable: true, composed: true }));
+    });
+    expect(typed).toBe(true);
+    // Focus gone from the field, the same key turns the page.
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press('l');
+    expect(await spread(page)).toBe(1);
+  });
+
+  test('the letters still work with focus on a control that takes no text, and it keeps its own keys', async ({ page }) => {
+    await openReader(page);
+    await page.evaluate(() => {
+      for (const type of ['checkbox', 'radio', 'range', 'button', 'submit'])
+        document.body.insertAdjacentHTML('beforeend', `<input type="${type}" id="t-${type}">`);
+    });
+    for (const type of ['checkbox', 'radio', 'range', 'button', 'submit']) {
+      await page.evaluate((t) => document.getElementById('t-' + t).focus(), type);
+      await page.keyboard.press('l');
+      expect(await spread(page), type).toBe(1);
+      await page.keyboard.press('j');
+      expect(await spread(page), type).toBe(0);
+    }
+    // Aa's width slider: the letters turn the page, the arrows still move the slider.
+    await holdReaderChrome(page);
+    await clickInReader(page, '[data-pop="type"]');
+    const slider = page.locator('#obr-host >> .obr-width');
+    await slider.focus();
+    await page.keyboard.press('l');
+    expect(await spread(page)).toBe(1);
+    const width = await slider.inputValue();
+    await page.keyboard.press('ArrowLeft');
+    expect(await slider.inputValue()).not.toBe(width);
+  });
+
+  test('a key with no Latin letter on it goes by its place on the keyboard, for every letter', async ({ page }) => {
+    await openReader(page);
+    await page.evaluate(() => {
+      window.__acts = [];
+      OBR.toggleFullscreen = () => window.__acts.push('fullscreen');
+      const de = document.documentElement, append = de.appendChild;
+      de.appendChild = function (n) {
+        const ret = append.call(this, n);
+        if (n.tagName === 'IFRAME') { window.__acts.push('print'); n.contentWindow.print = () => {}; }
+        return ret;
+      };
+    });
+    const press = (key, code, mods = {}) => page.evaluate((init) => { document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true, composed: true })); }, { key, code, ...mods });
+    const acts = () => page.evaluate(() => window.__acts);
+    const theme = () => page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-overlay').className);
+
+    // A Latin letter is what it says, wherever it sits, and Option + a letter types a symbol.
+    await press('n', 'KeyL');
+    await press('π', 'KeyP', { altKey: true });
+    expect(await spread(page)).toBe(0);
+    expect(await acts()).toEqual([]);
+
+    await press('д', 'KeyL'); // Russian
+    expect(await spread(page)).toBe(1);
+    await press('ㅓ', 'KeyJ'); // Korean
+    expect(await spread(page)).toBe(0);
+    const before = await theme();
+    await press('е', 'KeyT');
+    expect(await theme()).not.toBe(before);
+    await press('а', 'KeyF');
+    await press('з', 'KeyP');
+    expect(await acts()).toEqual(['fullscreen', 'print']);
+    await press('ı', 'KeyI'); // Turkish
+    expect(await picking(page)).toBe(true);
+  });
+
+  test('a named key, an accented Latin letter and an AltGr symbol are what they say, wherever they sit', async ({ page }) => {
+    await openReader(page);
+    await page.evaluate(() => { window.__full = 0; OBR.toggleFullscreen = () => { window.__full++; }; });
+    const press = (key, code, mods = {}) => page.evaluate((init) => !document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true, composed: true })), { key, code, ...mods });
+    const theme = () => page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-overlay').className);
+    // A layout can put the arrows and Esc on letter keys (Neo).
+    await press('ArrowRight', 'KeyF');
+    expect(await page.evaluate(() => window.__full)).toBe(0);
+    expect(await spread(page)).toBe(1);
+    await press('ArrowUp', 'KeyI');
+    expect(await picking(page)).toBe(false);
+    expect(await spread(page)).toBe(0);
+    const before = await theme();
+    expect(await press('è', 'KeyT')).toBe(false); // French BÉPO
+    expect(await theme()).toBe(before);
+    expect(await press('ґ', 'KeyL', { modifierAltGraph: true })).toBe(false);
+    expect(await press('→', 'KeyL')).toBe(false);
+    expect(await press('Dead', 'KeyL')).toBe(false);
+    expect(await spread(page)).toBe(0);
+    // Autofill sends a keydown that is not a KeyboardEvent: no key, no modifiers to ask about.
+    const thrown = [];
+    page.on('pageerror', (err) => thrown.push(err.message));
+    await page.evaluate(() => { document.body.dispatchEvent(new Event('keydown', { bubbles: true, composed: true })); });
+    expect(await press('x', 'KeyX')).toBe(false); // a round trip, so an error above has arrived
+    expect(thrown).toEqual([]);
+    await press('Escape', 'KeyV');
+    expect(await page.evaluate(() => OBR._diagReader().active)).toBe(false);
+  });
+
+  test('the page underneath never sees a letter the reader used', async ({ page }) => {
+    await openReader(page);
+    await page.evaluate(() => {
+      window.__seen = [];
+      document.body.addEventListener('keydown', (e) => window.__seen.push(e.key));
+    });
+    for (const key of ['l', 'j', 'x']) await page.keyboard.press(key);
+    expect(await page.evaluate(() => window.__seen)).toEqual(['x']);
+  });
+});
+
+/* ------------------------------------------- bold, italic and underline from styles */
+
+test.describe('emphasis set with inline styles', () => {
+  // Each paragraph's emphasised text by kind: what a <strong>, <em> or <u> in it holds.
+  const kept = (page) => page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot.querySelector('.obr-content');
+    const texts = (el, sel) => [...el.querySelectorAll(sel)].map((n) => n.textContent.trim());
+    return Object.fromEntries(['lead', 'bold', 'weights', 'italic', 'underline', 'joined', 'link', 'whole-heading', 'code']
+      .map((id) => [id, root.querySelector('#' + id)]).map(([id, el]) => [id, el && {
+        text: el.textContent, strong: texts(el, 'strong, b'), em: texts(el, 'em, i'), u: texts(el, 'u') }]));
+  });
+  const openEmphasis = async (page, change) => {
+    await gotoFixture(page, 'inline-emphasis.html');
+    if (change) await page.evaluate(change);
+    await injectReader(page);
+    await openReader(page);
+  };
+
+  test('bold, italic and underline survive the extraction', async ({ page }) => {
+    await openEmphasis(page);
+    const k = await kept(page);
+    expect(k.bold.strong).toEqual(['feed the soil']);
+    expect(k.weights.strong).toEqual(['six hundred', 'leans on', 'at all']); // not 500, not the part set back to normal
+    expect(k.italic.em).toEqual(['comfrey tea', 'nettle water']);
+    expect(k.underline.u).toEqual(['write the date on every one', 'the variety as well']);
+    // Readability folds a wrapper into its only child, copying the wrapper's attributes over it.
+    expect(k.lead.strong).toEqual([k.lead.text.trim()]);
+    // Shown so, not only marked so. No colour comes along.
+    const look = await page.evaluate(() => {
+      const root = document.getElementById('obr-host').shadowRoot;
+      const word = root.querySelector('#bold strong'), para = root.querySelector('#bold');
+      return { weight: Number(getComputedStyle(word).fontWeight), sameColour: getComputedStyle(word).color === getComputedStyle(para).color,
+        slant: getComputedStyle(root.querySelector('#italic em')).fontStyle, notes: /data-obr-em/.test(root.querySelector('.obr-content').innerHTML) };
+    });
+    expect(look).toEqual({ weight: 700, sameColour: true, slant: 'italic', notes: false });
+  });
+
+  test('a link keeps the reader\'s own style, a heading its own, and code its text', async ({ page }) => {
+    await openEmphasis(page);
+    const k = await kept(page);
+    expect(k.link).toMatchObject({ strong: [], em: [], u: ['a', 'indoors'] }); // the underline stops at the link
+    expect(k['whole-heading']).toMatchObject({ strong: [], em: [], u: [] });
+    expect(k.code).toMatchObject({ strong: [] });
+  });
+
+  test('an underline or italic on the page\'s own bold tag stays when it joins the bold around it', async ({ page }) => {
+    await openEmphasis(page, () => {
+      document.getElementById('bold').innerHTML = '<span style="font-weight: bold">Warning: <strong style="text-decoration: underline">do not</strong> open</span> '
+        + 'the cold frame at night, <strong style="font-style: italic">not once</strong><span style="font-weight: bold"> before June</span>, however warm the afternoon was and whatever the neighbours are doing with theirs.';
+    });
+    const k = await kept(page);
+    expect(k.bold.strong).toEqual(['Warning: do not open', 'not once before June']);
+    expect(k.bold.u).toEqual(['do not']);
+    expect(k.bold.em).toEqual(['not once']);
+  });
+
+  test('a style on most of the text is the page\'s own look, not emphasis', async ({ page }) => {
+    // Bold throughout, one paragraph at a time; the italics stay the exception they were.
+    await openEmphasis(page, () => document.querySelectorAll('#story p').forEach((p) => { p.style.fontWeight = 'bold'; }));
+    const k = await kept(page);
+    expect(k.bold.strong).toEqual([]);
+    expect(k.weights.strong).toEqual([]);
+    expect(k.joined.strong).toEqual(['warm soil']); // the page's own tag is not touched
+    expect(k.italic.em).toEqual(['comfrey tea', 'nettle water']);
+  });
+
+  test('print and the Markdown export carry the emphasis, neighbouring runs as one', async ({ page }) => {
+    await openEmphasis(page);
+    const out = await page.evaluate(async () => {
+      let blob = null;
+      OBR.saveBlob = (b) => { blob = b; };
+      document.getElementById('obr-host').shadowRoot.querySelector('[data-act="markdown"]').click();
+      const de = document.documentElement, append = de.appendChild;
+      const printing = new Promise((resolve) => {
+        de.appendChild = function (n) {
+          const ret = append.call(this, n);
+          if (n.tagName === 'IFRAME') n.contentWindow.print = () => resolve(n.contentDocument.body.innerHTML);
+          return ret;
+        };
+      });
+      try { OBR.printReader(); } finally { de.appendChild = append; }
+      return { md: await blob.text(), printed: await printing };
+    });
+    expect(out.md).toContain('The first rule is simple: **feed the soil**, and');
+    expect(out.md).toContain('swear by *comfrey tea* and others by *nettle water*');
+    expect(out.md).toContain('Seeds want **warm soil and patience, always**, which'); // never **a****b**
+    expect(out.md).toContain('runs `if dry` and');
+    expect(out.printed).toMatch(/<strong>.*feed the soil.*<\/strong>/);
+    expect(out.printed).toMatch(/<em>.*comfrey tea.*<\/em>/);
+    expect(out.printed).toMatch(/<u>.*write the date on every one.*<\/u>/);
+  });
+});

@@ -744,7 +744,9 @@
   function applyFooterHint() {
     if (!hintEl) return;
     const touch = touchMode || coarsePrimary;
-    hintEl.textContent = OBR.t(touch ? 'readerFooterHintTouch' : vertical ? 'readerFooterHintVertical' : 'readerFooterHint');
+    hintEl.textContent = OBR.t(touch ? 'readerFooterHintTouch' : vertical ? 'readerFooterHintVertical' : 'readerFooterHint')
+      // V is offered only where it does something, as Aa's switch is.
+      + (!touch && !vertical && cjkArticle && OBR.verticalSupported() ? ' · ' + OBR.t('readerFooterHintToVertical') : '');
   }
 
   function handleAction(act, val, el) {
@@ -1287,6 +1289,8 @@
       // Then open them all: a book hides no text, a closed section would be flipped past unseen,
       // and print would leave it out. reader.style.js keeps each level labelled and indented.
       doc.querySelectorAll('details').forEach((d) => d.setAttribute('open', ''));
+      // Its own try: the catch below hands back the html as it came, unsanitized.
+      try { settleEmphasis(doc); } catch (e) { console.warn('[OpenBookReader] emphasis not kept:', e); }
       return doc.body.innerHTML;
     } catch (e) { return html; }
   }
@@ -1307,10 +1311,148 @@
     });
   }
 
+  // Tags that sit inside a line of text. Any other tag starts a block of its own.
+  const INLINE_TAGS = new Set(['A', 'ABBR', 'ACRONYM', 'B', 'BDI', 'BDO', 'BIG', 'CITE', 'CODE', 'DATA', 'DEL', 'DFN',
+    'EM', 'FONT', 'I', 'INS', 'KBD', 'LABEL', 'MARK', 'NOBR', 'OUTPUT', 'Q', 'RB', 'RP', 'RT', 'RUBY', 'S', 'SAMP',
+    'SLOT', 'SMALL', 'SPAN', 'STRIKE', 'STRONG', 'SUB', 'SUP', 'TIME', 'TT', 'U', 'VAR', 'WBR']);
+
+  /* Bold, italic and underline that a page sets with an inline style. Readability removes every
+   * style attribute, so `<span style="font-weight:bold">` would arrive as plain text. Kept in two
+   * halves around the parse: markEmphasis notes on the clone which text is styled, and
+   * settleEmphasis turns the notes into <strong>, <em> and <u> in the finished article, where
+   * print and the Markdown export find them too.
+   *
+   * A note is a data attribute, never a tag: Readability scores tags and class names, so noting
+   * changes nothing it decides. It holds the element's whole state, the letters of "biu" that
+   * apply, and goes on every element that differs from its parent and on every styled block, since
+   * Readability drops wrappers. The attribute's NAME is numbered in document order because
+   * Readability copies a wrapper's attributes over those of the child that replaces it: the
+   * highest number is the innermost, and wins. */
+  const EM_NOTE = 'data-obr-em-';
+  function styledState(el, up) {
+    const { fontWeight: w, fontStyle: f, textDecorationLine: d } = el.style;
+    const on = (key, set, unset) => (set || (!unset && up.includes(key)) ? key : '');
+    return on('b', /^bold/.test(w) || Number(w) >= 600, /^(normal|lighter|initial|\d)/.test(w))
+      + on('i', /^(italic|oblique)/.test(f), /^(normal|initial)/.test(f))
+      + on('u', /underline/.test(d), false); // an outer underline runs under everything inside it
+  }
+  function markEmphasis(scope) {
+    if (!scope.querySelector('[style]')) return;
+    const state = new Map();
+    let n = 0;
+    scope.querySelectorAll('*').forEach((el) => {
+      const up = state.get(el.parentElement) || '';
+      // A style on the link itself is the page's link look, and links keep the reader's own.
+      const own = el.style && el.hasAttribute('style') && el.tagName !== 'A' ? styledState(el, up) : up;
+      if (own) state.set(el, own);
+      if (own !== up || (own && !INLINE_TAGS.has(el.tagName))) el.setAttribute(EM_NOTE + n++, own);
+    });
+  }
+
+  // What each kind becomes, the tags that already say it, and where it is never added: a heading
+  // is bold as it stands, a link has its own underline.
+  const EM_KINDS = [
+    { key: 'b', tag: 'strong', same: 'strong, b', never: 'h1, h2, h3, h4, h5, h6, th' },
+    { key: 'i', tag: 'em', same: 'em, i', never: '' },
+    { key: 'u', tag: 'u', same: 'u, ins', never: 'a[href]' },
+  ];
+  const EM_OUTSIDE = 'pre, svg, math'; // colouring and drawing, not emphasis
+  const inkOf = (text) => text.replace(/\s+/g, '').length;
+
+  function settleEmphasis(doc) {
+    const state = new Map();
+    doc.body.querySelectorAll('*').forEach((el) => {
+      let own = state.get(el.parentElement) || '', last = -1;
+      for (const a of Array.from(el.attributes)) {
+        if (!a.name.startsWith(EM_NOTE)) continue;
+        const n = Number(a.name.slice(EM_NOTE.length));
+        if (n > last) { last = n; own = a.value; }
+        el.removeAttribute(a.name);
+      }
+      if (own) state.set(el, own);
+    });
+    if (state.size) EM_KINDS.forEach((kind) => settleKind(doc, state, kind));
+  }
+
+  function settleKind(doc, state, { key, tag, same, never }) {
+    const styled = (el) => (state.get(el) || '').includes(key);
+    const inkStyled = (scope) => {
+      const w = doc.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+      let on = 0, all = 0;
+      for (let t = w.nextNode(); t; t = w.nextNode()) {
+        const ink = inkOf(t.data);
+        all += ink;
+        if (styled(t.parentElement)) on += ink;
+      }
+      return { on: on, all: all };
+    };
+    // A style on most of the article, or on a whole heading, is the page's base look.
+    const whole = inkStyled(doc.body);
+    if (!whole.on || whole.on * 2 > whole.all) return;
+    const base = new Set(Array.from(doc.body.querySelectorAll('h1, h2, h3, h4, h5, h6')).filter((h) => {
+      const ink = inkStyled(h);
+      return ink.on === ink.all;
+    }));
+
+    // 'on' styled text · 'same' text already in one of the tags · 'blank' no text · 'off' any
+    // other text · 'split' a block, a line break or a mixture: looked into, never wrapped whole.
+    const seen = new Map();
+    const sort = (node) => {
+      if (!seen.has(node)) seen.set(node, sortNew(node));
+      return seen.get(node);
+    };
+    const sortNew = (node) => {
+      if (node.nodeType === 3) return !node.data.trim() ? 'blank' : styled(node.parentElement) ? 'on' : 'off';
+      if (node.nodeType !== 1) return 'blank';
+      if (base.has(node) || node.matches(EM_OUTSIDE) || (never && node.matches(never))) return 'off';
+      if (node.matches('code, kbd, samp')) return styled(node) ? 'on' : 'off'; // whole: no tag inside code
+      const kinds = new Set(Array.from(node.childNodes, sort));
+      if (!INLINE_TAGS.has(node.tagName)) return 'split';
+      kinds.delete('blank');
+      if (!kinds.size) return 'blank';
+      if (kinds.has('split')) return 'split';
+      if (node.matches(same)) return 'same';
+      if (kinds.has('off')) return kinds.size === 1 ? 'off' : 'split';
+      return kinds.has('on') ? 'on' : 'same';
+    };
+    // One tag around each run of neighbours, taking in any that already carry the tag: two side
+    // by side would reach the Markdown export as `**one****two**`, which no viewer reads as bold.
+    const wrapRuns = (el) => {
+      let run = [];
+      const flush = () => {
+        while (run.length && sort(run[run.length - 1]) === 'blank') run.pop();
+        if (run.some((c) => sort(c) === 'on')) {
+          const box = doc.createElement(tag);
+          run[0].before(box);
+          box.append(...run);
+          box.querySelectorAll(same).forEach((s) => {
+            if (s.id) return; // a link may point at it
+            // A plain span in its place still says what else the tag was: underlined, slanted.
+            const plain = doc.createElement('span');
+            state.set(plain, state.get(s));
+            s.replaceWith(plain);
+            plain.append(...s.childNodes);
+          });
+          state.set(box, state.get(el));
+        }
+        run = [];
+      };
+      Array.from(el.childNodes).forEach((c) => {
+        const is = sort(c);
+        if (is === 'on' || is === 'same' || (is === 'blank' && run.length)) { run.push(c); return; }
+        flush();
+        if (is === 'split' && !c.matches(same)) wrapRuns(c);
+      });
+      flush();
+    };
+    wrapRuns(doc.body);
+  }
+
   function parseBaseDoc(base) {
     hydrateLazyImages(base);
     stripHeadingChrome(base);
     stripShareModifiers(base);
+    markEmphasis(base);
     // parse() mutates the document it's given, so hand each pass its own copy.
     let article = new Readability(base.cloneNode(true)).parse();
     if (!article || !article.content) return article || null;
@@ -1515,6 +1657,7 @@
     const clone = el.cloneNode(true);
     hydrateLazyImages(clone);
     stripHeadingChrome(clone);
+    markEmphasis(clone);
     absolutizeUrls(clone);
     return {
       title: document.title || '',
@@ -1971,6 +2114,7 @@
   // A one-line message in the pill (a save error, "auto-open turned off"), then back to state.
   function flashStatus(msg) {
     if (!statusEl) return;
+    clearTimeout(statusFlashTimer); // the last message's: it would cut this one short
     showStatus(msg, []);
     statusFlashTimer = setTimeout(renderStatus, STATUS_FLASH_MS);
   }
@@ -2251,6 +2395,7 @@
     articleLang = (article && article.lang) || '';
     cjkArticle = !!article && cjkShare(article.textContent) >= CJK_MIN_SHARE;
     syncVertRow();
+    applyFooterHint();
     // The empty state's buttons speak handlePickHint's vocabulary ('start' / 'report'), so they
     // route through the one handler rather than growing a second copy of those two actions.
     pagesEl.querySelectorAll('.obr-empty [data-pick]').forEach((b) =>
@@ -3255,8 +3400,9 @@
   /** One pass per render, the first time the article is set vertically. Its changes are inert in
    *  horizontal text, so they stay when the setting is turned off: a table gets a wrapper that
    *  makes it a page of its own (a table box cannot centre itself or scroll), each run of one to
-   *  three digits a span that sets it upright in one character cell, and a paragraph that already
-   *  opens with an ideographic space a mark that drops the reader's own indent. */
+   *  three digits a span that sets it upright in one character cell, each paired curly quote a
+   *  span that draws it as a corner bracket, and a paragraph that already opens with an
+   *  ideographic space a mark that drops the reader's own indent. */
   function prepareVertical(contentRoot) {
     if (contentRoot.dataset.obrVertical) return;
     contentRoot.dataset.obrVertical = '1';
@@ -3291,6 +3437,70 @@
         span.appendChild(run);
       }
     }
+    bracketQuotes(contentRoot);
+  }
+
+  /** Curly quotes lie sideways in vertical text, where a quotation takes corner brackets. The
+   *  quote itself stays in the text and the stylesheet draws the bracket, only while the article
+   *  is vertical, so copying, find-in-page and every text offset still read the page's own
+   *  characters. Pairs are found block by block, across the tags inside a line. */
+  const QUOTE_MATE = { '”': '“', '’': '‘' };
+  const QUOTE_BRACKET = { '“': '﹃', '”': '﹄', '‘': '﹁', '’': '﹂' };
+  function bracketQuotes(contentRoot) {
+    const walker = document.createTreeWalker(contentRoot, NodeFilter.SHOW_TEXT);
+    let block = null, text = '', parts = [];
+    const settle = () => {
+      const at = quotePairs(text).flat().sort((a, b) => b - a);
+      // From the last quote back, so each split leaves the earlier offsets where they were.
+      for (const i of at) {
+        const part = parts.findLast((p) => p.start <= i);
+        const quote = part.node.splitText(i - part.start);
+        quote.splitText(1);
+        const box = document.createElement('span'), own = document.createElement('span');
+        box.className = 'obr-vquote';
+        box.setAttribute(QUOTE_MATE[quote.data] ? 'data-close' : 'data-open', QUOTE_BRACKET[quote.data]);
+        // Box first, then the quote into it: with the quote gone from the line, a live range over it
+        // (pageSpot's, over a paragraph's first character) would close up and place the open wrong.
+        quote.before(box);
+        own.appendChild(quote);
+        box.appendChild(own);
+      }
+    };
+    // A drawing, a picture, a formula and a player stand in the line, whatever is inside them, and
+    // so does a custom element: no stylesheet of its site comes along to make it a block. A player
+    // is not one of INLINE_TAGS: the text it holds is a fallback nobody sees, not words of the line.
+    const FIGURES = 'svg, picture, math, video, audio, canvas';
+    const inLine = (el) => INLINE_TAGS.has(el.tagName) || el.tagName.includes('-') || !!el.closest(FIGURES);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      let b = n.parentElement;
+      while (b !== contentRoot && inLine(b)) b = b.parentElement;
+      if (b !== block) { settle(); block = b; text = ''; parts = []; }
+      parts.push({ node: n, start: text.length });
+      // Code, tables and figures keep their quotes, but their letters still say what stands beside one.
+      text += n.parentElement.closest('pre, code, kbd, samp, table, ' + FIGURES) ? n.data.replace(/[“”‘’]/g, ' ') : n.data;
+    }
+    settle();
+  }
+
+  /** The [open, close] offsets of the curly quotes in `text` that pair up. An apostrophe is the
+   *  same character as a closing single quote, so one standing where an apostrophe does never
+   *  closes a pair: between two Latin letters (don’t), after a Latin word with another following
+   *  (students’ books), or opening a word (’90s). */
+  function quotePairs(text) {
+    const pairs = [], open = [];
+    for (const m of text.matchAll(/[“”‘’]/g)) {
+      const mate = QUOTE_MATE[m[0]], i = m.index;
+      if (!mate) { open.push(i); continue; }
+      const before = text[i - 1] || ' ', after = text.slice(i + 1, i + 9);
+      if (m[0] === '’' && (/[\p{Script=Latin}0-9]/u.test(before)
+        ? /^([\p{Script=Latin}0-9]|\s+\p{Script=Latin})/u.test(after)
+        : /[\s“‘(（]/.test(before) && /^[\p{Script=Latin}0-9]/u.test(after))) continue;
+      const k = open.findLastIndex((o) => text[o] === mate);
+      if (k < 0) continue;
+      pairs.push([open[k], i]);
+      open.length = k; // an opening quote left inside the pair has no mate
+    }
+    return pairs;
   }
 
   /* ---------------------------------------------------------------- layout */
@@ -4574,6 +4784,13 @@
     relayoutWith({ verticalText: on }, null, a ? { first: a.el } : undefined);
   }
 
+  // The H and V keys: Aa's switch, set one way or the other. Where that switch is missing or
+  // disabled the key changes nothing and the pill says why.
+  function pressDirection(on) {
+    if (cjkArticle && OBR.verticalSupported()) return setVertical(on);
+    flashStatus(OBR.t('optVertical') + ' · ' + OBR.t(cjkArticle ? 'optVerticalUnsupported' : 'readerVerticalCjkOnly'));
+  }
+
   function setMaxBookWidth(w) {
     if (w === (settings.maxBookWidth || 0)) return;
     relayoutWith({ maxBookWidth: w });
@@ -5009,6 +5226,35 @@
     }, 150);
   });
 
+  // A copy carries computed styles in its HTML, and a bracketed quote is set at size 0, which is how
+  // an editor would paste it. The copy itself follows this event, so the quotes take their own size
+  // for it and give it back before the next paint, cancelled or not. On the window, on the way
+  // down: after Select All the event fires on the page and never enters the reader, and a page can
+  // stop it further along.
+  window.addEventListener('copy', () => {
+    if (!active || !vertical) return;
+    overlay.classList.add('obr-copying');
+    requestAnimationFrame(() => overlay.classList.remove('obr-copying'));
+  }, true);
+
+  // J and L follow the reading order, whichever way the pages run.
+  const LETTER_KEYS = {
+    i: startPicker, j: () => flip(-1), l: () => flip(1), h: () => pressDirection(false), v: () => pressDirection(true),
+  };
+  // Where letters are typed, or pick an option. The other inputs take none.
+  const TYPING = 'textarea, select, input:not([type=checkbox], [type=radio], [type=range], [type=button], [type=submit])';
+  // A key by name, a Latin letter in lower case. A letter of another script (Russian, Korean) and
+  // the Turkish ı go by their place on the keyboard, unless they are being typed: into a field, or
+  // with Alt or AltGr. Nothing else does: a layout may put an arrow, Esc or é on a letter's place.
+  const keyName = (e, typing) => {
+    const key = String(e.key); // autofill sends a plain event: no key, no getModifierState
+    if (/^[\x00-\x7f]$/.test(key)) return key.toLowerCase();
+    const foreign = key === 'ı' || /^(?!\p{Script=Latin})[\p{L}\p{M}]$/u.test(key);
+    const typed = e.altKey || e.getModifierState?.('AltGraph') || (typing && !e.ctrlKey && !e.metaKey);
+    const place = foreign && !typed && /^Key([A-Z])$/.exec(e.code);
+    return place ? place[1].toLowerCase() : key;
+  };
+
   document.addEventListener('keydown', (e) => {
     if (!active || pickerActive) return; // picker owns the keyboard while it's up
     // Door 2 of 3. This listener is attached once at injection and NEVER removed (close() only
@@ -5020,11 +5266,14 @@
     // Turning pages hidden behind it would also pause it.
     if (root.fullscreenElement) return;
     tickRead(); // keyboard activity keeps the reading clock's gaps small
+    const target = e.composedPath ? e.composedPath()[0] : e.target;
+    const typing = !!target && !!target.closest && (!!target.closest(TYPING) || target.isContentEditable);
+    const key = keyName(e, typing);
     // The open picture viewer takes the keyboard: Esc closes it, and every other key is left to
     // the viewer, which holds focus and so scrolls on arrows, space and PgUp/PgDn natively.
     if (zoomEl && !zoomEl.hidden) {
       // Cmd/Ctrl+P still gets the reader's clean print below, never the browser's own.
-      if ((e.key === 'p' || e.key === 'P') && (e.ctrlKey || e.metaKey)) closeZoom();
+      if (key === 'p' && (e.ctrlKey || e.metaKey)) closeZoom();
       else {
         e.stopPropagation();
         if (e.key === 'Escape') { e.preventDefault(); closeZoom(); }
@@ -5037,12 +5286,15 @@
     // spread — the exact output that feature exists to replace.
     const mod = e.ctrlKey || e.metaKey || e.altKey;
     // A focused checkbox (Aa's "Only on <site>") takes Space as its toggle, not a page turn.
-    const target = e.composedPath ? e.composedPath()[0] : e.target;
     if (e.key === ' ' && target && target.type === 'checkbox') return;
     // Aa's width track moves on its own keys (arrows, PgUp/PgDn, Home, End); none turns the page.
     // Only the reader's own track: a slider on the page keeps focus when the reader opens.
     if (target && target.classList && target.classList.contains('obr-width') && RANGE_KEYS.indexOf(e.key) >= 0) { e.stopPropagation(); return; }
-    switch (e.key) {
+    // The letters that pick, turn pages and set the direction give way to typing, on the page or
+    // in the reader. They also stop here: J and L are common shortcuts of the page underneath.
+    const letter = !mod && !typing && LETTER_KEYS[key];
+    if (letter) { e.preventDefault(); e.stopPropagation(); letter(); return; }
+    switch (key) {
       // Vertical text turns right to left, so the arrows swap; the rest keep next and previous.
       case 'ArrowRight': e.preventDefault(); e.stopPropagation(); flip(vertical ? -1 : 1); break;
       case 'ArrowLeft': e.preventDefault(); e.stopPropagation(); flip(vertical ? 1 : -1); break;
@@ -5055,9 +5307,9 @@
       case 'Escape': e.preventDefault(); e.stopPropagation(); if (openPop) closePop(); else if (!closeShareMenu()) close(); break;
       case '+': case '=': if (mod) break; e.preventDefault(); changeFont(1); break;
       case '-': case '_': if (mod) break; e.preventDefault(); changeFont(-1); break;
-      case 't': case 'T': if (mod) break; e.preventDefault(); cycleTheme(); break;
-      case 'f': case 'F': if (mod) break; e.preventDefault(); OBR.toggleFullscreen(syncFsBtn); break;
-      case 'p': case 'P': e.preventDefault(); printReader(); break; // capture Cmd/Ctrl+P too — clean print, not the clipped native one
+      case 't': if (mod) break; e.preventDefault(); cycleTheme(); break;
+      case 'f': if (mod) break; e.preventDefault(); OBR.toggleFullscreen(syncFsBtn); break;
+      case 'p': e.preventDefault(); printReader(); break; // capture Cmd/Ctrl+P too — clean print, not the clipped native one
     }
   }, true);
 

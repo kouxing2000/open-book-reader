@@ -242,7 +242,8 @@
     }
     /* At least .8: lower, the hint and the reading-time meta fall under 4.5:1 over the paper
        theme's bar. At .8 every theme is 5:1 or better. */
-    .obr-hint { opacity: .8; }
+    .obr-hint { opacity: .8; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .obr-indicator { flex: none; } /* a long hint is cut short, never the page count */
     /* A turn past either end names the edge (bumpEdge); outlined so it reads as an answer to
        the press rather than as the usual page count. */
     .obr-indicator.obr-at-edge { font-weight: 600; border: 1px solid currentColor;
@@ -254,9 +255,7 @@
        .obr-footer above — same specificity, so source order is what decides the override. */
     @media (max-width: 840px) {
       .obr-footer { justify-content: space-between; gap: 10px; padding: 0 14px; }
-      .obr-hint { order: -1; min-width: 0; overflow: hidden;
-        text-overflow: ellipsis; white-space: nowrap; }
-      .obr-indicator { flex: none; }
+      .obr-hint { order: -1; }
     }
 
     /* Subtle reading-progress hairline pinned to the very bottom edge. Lives
@@ -426,7 +425,6 @@
     /* The page count and key hint start after the pill (its width is measured into the variable by
        fitStatus), and the hint gives way first when the row is tight. */
     .obr-has-status .obr-footer { padding-left: calc(var(--obr-status-w, 0px) + 28px); }
-    .obr-has-status .obr-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     /* Empty state — shown instead of the article when extraction found nothing. Deliberately
        calm: this is not a failure state, it is a page that is not an article. Colour comes from
@@ -546,6 +544,14 @@
     .obr-vertical .obr-endmark { margin: 0; margin-block-start: 2.4em; }
     /* One to three digits stand upright in one character cell (reader.js wraps each run). */
     .obr-vertical .obr-tcy { text-combine-upright: all; }
+    /* A paired curly quote (reader.js wraps each) is drawn as a corner bracket. The quote stays in
+       the text at no size, so find-in-page still reads it, and at its own size while a copy is
+       taken (reader.js, the copy listener). The bracket has no spoken text of its own, and is on
+       the quote's outer side, where a line may break. A caption in a plate box is set horizontally
+       and keeps its curly quotes. */
+    .obr-vertical:not(.obr-copying) .obr-vquote:not(.obr-plate-box *) > span { font-size: 0; }
+    .obr-vertical .obr-vquote[data-open]:not(.obr-plate-box *)::before { content: attr(data-open) / ""; }
+    .obr-vertical .obr-vquote[data-close]:not(.obr-plate-box *)::after { content: attr(data-close) / ""; }
     /* Drawn things keep their own orientation: an inline SVG would otherwise turn its text,
        and a player its controls. */
     .obr-vertical .obr-pages svg, .obr-vertical .obr-pages video, .obr-vertical .obr-pages audio { writing-mode: horizontal-tb; }

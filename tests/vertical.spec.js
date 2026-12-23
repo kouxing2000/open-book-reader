@@ -666,6 +666,318 @@ test('vertical: on pages that pictures share with text nothing overflows the pag
   }
 });
 
+/* -------------------------------------------------------------- quotation marks */
+
+// A paragraph as the reader DRAWS it: a character set at no size is not there, and what the
+// stylesheet generates around it is. `text` is what the DOM holds, `copied` what a selection
+// of the paragraph gives.
+const quotesIn = (page, sel) => page.evaluate((s) => {
+  const el = document.getElementById('obr-host').shadowRoot.querySelector(s);
+  const generated = (n, side) => {
+    const c = getComputedStyle(n, side).content;
+    const m = /^"(.*?)"/.exec(c);
+    return c === 'none' || c === 'normal' ? '' : m ? m[1] : (n.getAttribute((/^attr\(([\w-]+)/.exec(c) || [])[1]) || '');
+  };
+  const draw = (n) => (n.nodeType === 3
+    ? (parseFloat(getComputedStyle(n.parentElement).fontSize) ? n.data : '')
+    : generated(n, '::before') + [...n.childNodes].map(draw).join('') + generated(n, '::after'));
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const sel2 = getSelection();
+  sel2.removeAllRanges(); sel2.addRange(range);
+  const copied = sel2.toString();
+  sel2.removeAllRanges();
+  return { drawn: draw(el), text: el.textContent, copied };
+}, sel);
+
+async function openQuotes(page, settings) {
+  await gotoFixture(page, 'vertical-quotes.html');
+  if (settings) await seedSettings(page, settings);
+  await page.waitForFunction(() => Array.from(document.images).every((i) => i.complete));
+  await injectReader(page);
+  await openReader(page);
+}
+
+test('paired curly quotes are drawn as corner brackets in vertical text, nested and across tags too', async ({ page }) => {
+  await openQuotes(page, { verticalText: true });
+  expect((await diag(page)).vertical).toBe(true);
+  expect((await quotesIn(page, '#pair')).drawn).toContain('说：﹃先找个位置坐下，再慢慢挑。﹄我点了点头');
+  expect((await quotesIn(page, '#nested')).drawn).toContain('﹃她昨天问我﹁什么时候再来﹂，我没有回答。﹄他一边说');
+  const inline = await quotesIn(page, '#inline');
+  expect(inline.drawn).toContain('他常说，﹃慢慢读，不要赶﹄，读书');
+  expect(inline.drawn).toContain('又说﹃好书会等人﹄，等到');
+  // The tags the pair spans are still there.
+  expect(await page.evaluate(() => [...document.getElementById('obr-host').shadowRoot
+    .querySelectorAll('#inline strong, #inline a, #inline em')].map((n) => n.textContent)))
+    .toEqual(['慢慢读', '不要赶', '会等人']);
+  // Drawn, not only declared: a bracket fills a character cell down the line.
+  const cell = await page.evaluate(() => {
+    const p = document.getElementById('obr-host').shadowRoot.querySelector('#pair');
+    return p.querySelector('[data-open]').getBoundingClientRect().height / parseFloat(getComputedStyle(p).fontSize);
+  });
+  expect(cell).toBeGreaterThan(0.9);
+});
+
+test('an apostrophe and a quote with no mate keep their own character in vertical text', async ({ page }) => {
+  await openQuotes(page, { verticalText: true });
+  expect((await diag(page)).vertical).toBe(true);
+  const apostrophe = (await quotesIn(page, '#apostrophe')).drawn;
+  expect(apostrophe).toContain('Don’t Look Back');
+  expect(apostrophe).toContain('the readers’ choice');
+  expect(apostrophe).toContain('’90s');
+  expect(apostrophe).toContain('﹁rock ’n’ roll﹂'); // the pair around it still turns
+  for (const id of ['#opening-only', '#closing-only']) {
+    const p = await quotesIn(page, id);
+    expect(p.drawn).toBe(p.text);
+    expect(p.text).toMatch(/[“”]/);
+  }
+});
+
+test('code, a table and a caption set horizontally keep their curly quotes', async ({ page }) => {
+  await openQuotes(page, { verticalText: true });
+  const code = (await quotesIn(page, '#code')).drawn;
+  expect(code).toContain('print(“欢迎”)');
+  expect(code).toContain('说﹃留着吧﹄');
+  expect((await quotesIn(page, '#cell')).drawn).toBe('“给下雨天的人”');
+  const caption = await quotesIn(page, '#caption');
+  expect(await page.evaluate(() => getComputedStyle(document.getElementById('obr-host').shadowRoot
+    .querySelector('#caption')).writingMode)).toBe('horizontal-tb'); // the premise
+  expect(caption.drawn).toContain('“看得见雨的窗”');
+});
+
+test('the article keeps its own quotes: in the text, in a copy, in the Markdown export, and back in horizontal text', async ({ page }) => {
+  await openQuotes(page, { verticalText: true });
+  const original = await page.evaluate(() => document.querySelector('#nested').textContent);
+  const vertical = await quotesIn(page, '#nested');
+  expect(vertical.drawn).not.toBe(original); // the premise: something is drawn differently
+  expect(vertical.text).toBe(original);
+  expect(vertical.copied).toBe(original);
+  const md = await page.evaluate(async () => {
+    let blob = null;
+    OBR.saveBlob = (b) => { blob = b; };
+    document.getElementById('obr-host').shadowRoot.querySelector('[data-act="markdown"]').click();
+    return blob.text();
+  });
+  expect(md).toContain('“她昨天问我‘什么时候再来’，我没有回答。”');
+  expect(md).not.toMatch(/[﹃﹄﹁﹂]/);
+
+  await holdReaderChrome(page);
+  await clickInReader(page, '[data-pop="type"]');
+  await clickInReader(page, '.obr-vert-row input');
+  await expect.poll(async () => (await diag(page)).vertical).toBe(false);
+  for (const id of ['#pair', '#nested', '#inline', '#apostrophe']) {
+    const p = await quotesIn(page, id);
+    expect(p.drawn).toBe(p.text);
+  }
+});
+
+test('a pair of quotes turns whatever stands inside it: a drawing, a player, a formula, an old or custom tag', async ({ page }) => {
+  await gotoFixture(page, 'vertical-quotes.html');
+  await seedSettings(page, { verticalText: true });
+  const inside = {
+    svg: '<svg width="14" height="14" viewBox="0 0 10 10"><title>花</title> <circle cx="5" cy="5" r="4"/></svg>',
+    picture: '<picture> <source srcset="mid-figure.svg"> <img src="mid-figure.svg" width="24" height="18" alt=""> </picture>',
+    math: '<math><mi>x</mi> <mo>=</mo> <mn>1</mn></math>',
+    strike: '<strike>旧的</strike>', tt: '<tt>abc</tt>', custom: '<x-note>注</x-note>',
+    nobr: '<nobr>今日</nobr>', acronym: '<acronym>店规</acronym>', data: '<data value="3">三</data>',
+    output: '<output>四</output>', slot: '<slot>五</slot>',
+    // What a player or a canvas holds is shown only where it cannot run: its quotes are not the line's.
+    video: '<video src="none.mp4" width="40" height="30">不支持“视频</video>', audio: '<audio src="none.mp3">不支持“声音</audio>',
+    canvas: '<canvas width="20" height="20">不支持“画布</canvas>',
+  };
+  await page.evaluate((all) => {
+    const article = document.querySelector('article');
+    for (const [id, html] of Object.entries(all)) {
+      const n = document.createElement('p');
+      n.id = 'in-' + id;
+      n.innerHTML = `店主指着门口的木牌说，“这里写着${html}，你看见了吗”，我抬头看了很久，雨水顺着屋檐往下滴，牌子上的字已经很淡了，只有凑近才认得出来。`;
+      article.insertBefore(n, article.querySelector('#figure'));
+    }
+  }, inside);
+  await injectReader(page);
+  await openReader(page);
+  expect((await diag(page)).vertical).toBe(true);
+  for (const id of Object.keys(inside)) {
+    const { drawn } = await quotesIn(page, '#in-' + id);
+    expect(drawn, id).toMatch(/说，﹃这里写着[^]*你看见了吗﹄，我抬头/);
+    // The premise: the extraction kept what stands between the quotes.
+    expect(await page.evaluate((i) => document.getElementById('obr-host').shadowRoot.querySelector('#in-' + i).childElementCount, id), id).toBe(3);
+  }
+});
+
+test('text copied out of vertical text pastes into a rich editor with its quotes, at the size of the rest', async ({ page }) => {
+  await openQuotes(page, { verticalText: true });
+  await page.evaluate(() => {
+    const range = document.createRange();
+    range.selectNodeContents(document.getElementById('obr-host').shadowRoot.querySelector('#inline'));
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+  });
+  await page.keyboard.press('ControlOrMeta+C');
+  await page.evaluate(() => {
+    const editor = document.createElement('div');
+    editor.id = 't-editor'; editor.contentEditable = 'true';
+    editor.addEventListener('paste', (e) => { editor.dataset.plain = e.clipboardData.getData('text/plain'); });
+    document.body.appendChild(editor);
+    editor.focus();
+  });
+  await page.keyboard.press('ControlOrMeta+V');
+  const pasted = await page.evaluate(() => {
+    const editor = document.getElementById('t-editor'), sizes = [];
+    const w = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode())
+      if (/[“”]/.test(n.data)) sizes.push(parseFloat(getComputedStyle(n.parentElement).fontSize));
+    return { text: editor.textContent, plain: editor.dataset.plain, sizes, link: editor.querySelector('a').textContent };
+  });
+  for (const text of [pasted.text, pasted.plain]) {
+    expect(text).toContain('他常说，“慢慢读，不要赶”，读书');
+    expect(text).toContain('又说“好书会等人”，等到');
+  }
+  expect(pasted.sizes.length).toBeGreaterThan(0);
+  expect(Math.min(...pasted.sizes)).toBeGreaterThan(8);
+  expect(pasted.link).toBe('不要赶');
+  // The reader still draws brackets.
+  await expect.poll(async () => (await quotesIn(page, '#inline')).drawn).toContain('他常说，﹃慢慢读，不要赶﹄，读书');
+});
+
+// With nothing selected in the reader, the copy fires on the page: Select All, then Copy.
+for (const [name, pageDoes] of [['the page leaves the copy alone', null], ['the page stops the copy event on its way down', 'stop']]) {
+  test(`Select All and Copy in vertical text keeps the quotes at their own size when ${name}`, async ({ page }) => {
+    await openQuotes(page, { verticalText: true });
+    if (pageDoes) await page.evaluate(() => document.addEventListener('copy', (e) => e.stopPropagation(), true));
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('ControlOrMeta+C');
+    await page.evaluate(() => {
+      const editor = document.createElement('div');
+      editor.id = 't-editor'; editor.contentEditable = 'true';
+      document.body.appendChild(editor);
+      editor.focus();
+    });
+    await page.keyboard.press('ControlOrMeta+V');
+    const sizes = await page.evaluate(() => [...document.querySelectorAll('#t-editor .obr-vquote > *, #t-editor .obr-vquote')]
+      .filter((el) => /^[“”‘’]$/.test(el.textContent) && !el.childElementCount).map((el) => parseFloat(getComputedStyle(el).fontSize)));
+    expect(sizes.length).toBeGreaterThan(4); // the reader's quotes came along
+    expect(Math.min(...sizes)).toBeGreaterThan(8);
+  });
+}
+
+test('a copy the page cancels still leaves the brackets as they were, and a closed reader takes no part', async ({ page }) => {
+  await openQuotes(page, { verticalText: true });
+  const copying = () => page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-overlay').classList.contains('obr-copying'));
+  const cancelled = await page.evaluate(() => {
+    document.addEventListener('copy', (e) => e.preventDefault(), true);
+    document.body.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
+    return document.getElementById('obr-host').shadowRoot.querySelector('.obr-overlay').classList.contains('obr-copying');
+  });
+  expect(cancelled).toBe(true); // the premise: the reader answered that copy
+  await expect.poll(copying).toBe(false);
+  expect((await quotesIn(page, '#pair')).drawn).toContain('说：﹃先找个位置坐下');
+  expect(await page.evaluate(() => {
+    OBR.close();
+    document.body.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true }));
+    return document.getElementById('obr-host').shadowRoot.querySelector('.obr-overlay').classList.contains('obr-copying');
+  })).toBe(false);
+});
+
+for (const n of [10, 30]) {
+  test(`vertical: opens on the paragraph at the top of the page when it starts with a quote (paragraph ${n})`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await gotoFixture(page, 'vertical-zh.html');
+    await seedSettings(page, { verticalText: true });
+    await page.evaluate((top) => {
+      const texts = [...document.querySelectorAll('article p[id]')].map((p) => p.textContent);
+      const article = document.querySelector('article');
+      article.querySelectorAll('p, figure, table').forEach((el) => el.remove());
+      for (let i = 0; i < 40; i++) {
+        const p = document.createElement('p');
+        p.id = 'q' + i;
+        p.textContent = '“其' + i + '”。' + texts[i % texts.length]; // unique: open matches paragraphs by text
+        article.appendChild(p);
+      }
+      article.style.paddingBottom = '100vh'; // room for a late paragraph to reach the top
+      document.getElementById('q' + top).scrollIntoView({ block: 'start' });
+    }, n);
+    // The premise: that paragraph is at the top, not one above it the page could not scroll past.
+    expect(Math.abs(await page.evaluate((top) => document.getElementById('q' + top).getBoundingClientRect().top, n))).toBeLessThan(1);
+    await injectReader(page);
+    await openReader(page);
+    const d = await diag(page);
+    expect(d.vertical).toBe(true);
+    const right = await spreadOf(page, 'q' + n);
+    expect(right).toBeGreaterThan(0);
+    expect(d.spread).toBe(right);
+  });
+}
+
+/* --------------------------------------------------------------- the letter keys */
+
+const pillText = (page) => page.evaluate(() => {
+  const s = document.getElementById('obr-host').shadowRoot.querySelector('.obr-status');
+  return s.hidden ? '' : s.querySelector('.obr-status-label').textContent;
+});
+
+test('V and H set the direction as the Aa switch does, and J and L follow the reading order in both', async ({ page }) => {
+  await openQuotes(page);
+  const hint = () => page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-hint').textContent);
+  const stored = () => page.evaluate(() => new Promise((r) => chrome.storage.sync.get('obr_settings', (o) => r((o.obr_settings || {}).verticalText))));
+  expect((await diag(page)).vertical).toBe(false);
+  expect(await hint()).toContain(EN.readerFooterHintToVertical.message);
+  await page.keyboard.press('h'); // already horizontal
+  expect((await diag(page)).vertical).toBe(false);
+
+  await page.keyboard.press('v');
+  await expect.poll(async () => (await diag(page)).vertical).toBe(true);
+  expect(await stored()).toBe(true);
+  expect(await hint()).toBe(EN.readerFooterHintVertical.message);
+  const start = (await diag(page)).spread;
+  await page.keyboard.press('l');
+  expect((await diag(page)).spread).toBe(start + 1);
+  await page.keyboard.press('j');
+  expect((await diag(page)).spread).toBe(start);
+
+  // The menu's own switch agrees, and H puts it back.
+  await holdReaderChrome(page);
+  await clickInReader(page, '[data-pop="type"]');
+  const box = page.locator('#obr-host >> .obr-vert-row input');
+  await expect(box).toBeChecked();
+  await page.keyboard.press('Shift+H');
+  await expect(box).not.toBeChecked();
+  expect((await diag(page)).vertical).toBe(false);
+  expect(await stored()).toBe(false);
+  expect(await pillText(page)).toBe(''); // nothing to explain
+
+  // Clicked, the switch keeps focus: Space still flips it, and the letters still work.
+  await box.click();
+  await expect(box).toBeFocused();
+  expect((await diag(page)).vertical).toBe(true);
+  await page.keyboard.press('h');
+  expect((await diag(page)).vertical).toBe(false);
+  await page.keyboard.press(' ');
+  await expect(box).toBeChecked();
+  expect((await diag(page)).vertical).toBe(true);
+});
+
+test('V says why it does nothing where vertical text is not available', async ({ page }) => {
+  await gotoArticle(page); // English
+  await injectReader(page);
+  await openReader(page);
+  await page.keyboard.press('v');
+  await expect.poll(() => pillText(page)).toContain(EN.readerVerticalCjkOnly.message);
+  expect((await diag(page)).vertical).toBe(false);
+
+  await gotoFixture(page, 'vertical-quotes.html');
+  await page.evaluate(() => {
+    const real = CSS.supports.bind(CSS);
+    CSS.supports = (...a) => (String(a[0]).includes('column-wrap') ? false : real(...a));
+  });
+  await injectReader(page);
+  await openReader(page);
+  await page.keyboard.press('v');
+  await expect.poll(() => pillText(page)).toContain(EN.optVerticalUnsupported.message);
+  expect((await diag(page)).vertical).toBe(false);
+  // Nothing was written: the article would not turn vertical in a browser that can.
+  expect(await page.evaluate(() => new Promise((r) => chrome.storage.sync.get('obr_settings', (o) => r(!!(o.obr_settings || {}).verticalText))))).toBe(false);
+});
+
 /* ------------------------------------------------------------------ welcome card */
 
 async function openWelcome(page, extensionId, uiLang) {

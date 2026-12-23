@@ -29,10 +29,12 @@ device, with no tracking and no analytics, so you can read every line and verify
 
 | Action | Keys |
 |---|---|
-| Next / prev page | `→` `↓` `Space` `PageDown` / `←` `↑` `PageUp` |
+| Next / prev page | `→` `↓` `Space` `PageDown` `L` / `←` `↑` `PageUp` `J` |
 | First / last | `Home` / `End` |
 | Font size | `+` / `−` |
 | Theme | `T` |
+| Pick the content on the page | `I` |
+| Vertical / horizontal text | `V` / `H` (Chinese and Japanese articles; in vertical text `←` is the next page) |
 | Exit | `Esc` or click the toolbar icon again |
 | Page edges | click left / right edge to flip |
 
