@@ -33,6 +33,27 @@ http
       res.end('not found');
       return;
     }
+    // ?hotlink: a picture host that turns away a request naming no page, and lets any page read the file.
+    if (query.has('hotlink')) {
+      if (!req.headers.referer) { res.writeHead(403, { 'Content-Type': 'text/html' }); res.end('denied'); return; }
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+    // ?to=<address>: sent on to another place. For a script's request (an <img> gets its picture),
+    // ?mute: no reply at all; ?stall: the file starts to arrive and never ends; ?drip: it takes
+    // about a second, a piece at a time.
+    if (query.has('to')) { res.writeHead(302, { Location: query.get('to') }); res.end(); return; }
+    if (query.has('stall') && req.headers['sec-fetch-dest'] === 'empty') {
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size });
+      res.write(fs.readFileSync(file).subarray(0, 100));
+      return;
+    }
+    if (query.has('mute') && req.headers['sec-fetch-dest'] === 'empty') return;
+    if (query.has('drip') && req.headers['sec-fetch-dest'] === 'empty') {
+      const bytes = fs.readFileSync(file), piece = Math.ceil(bytes.length / 10);
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      for (let i = 0; i < 10; i++) setTimeout(() => { res.write(bytes.subarray(i * piece, (i + 1) * piece)); if (i === 9) res.end(); }, i * 100);
+      return;
+    }
     // ?delay=ms lets a fixture defer a response (used to test that the reader
     // re-paginates after an image finishes loading later than the first layout).
     const delay = Number(query.get('delay')) || 0;

@@ -57,6 +57,7 @@ src/content/
   qrcode.js              bundled qrcode-generator (MIT) — the print branding QR
   reader.js              text engine: extract → paginate → navigate (Shadow DOM)
   zip.js                 minimal ZIP writer (OBR._buildZip)
+  epub.js                an article as an EPUB, its pictures inside (OBR._buildEpub)
   gallery.js             image mode: Wall masonry / Ordered rows + lightbox + image filter (Shadow DOM)
   notice.js              page-level banner — used when the reader's own UI can't be trusted
   sentinel.js            auto-open sentinel — runs only on sites you explicitly enable auto-open for
@@ -96,10 +97,10 @@ Requested **only on first use, never at install** (optional permissions):
 
 - `downloads` — save images you explicitly download from the gallery
 - host access to **the sites the images live on** — fetch image bytes cross-origin to bundle a
-  ZIP you request. Least privilege: the prompt lists those hosts and asks only for them; a ZIP
-  never asks for all sites by default
-- all-sites host access (`<all_urls>`) — only through one of two explicit choices: the ZIP
-  prompt's "Allow all sites instead" link, for people who download a lot, or, on a shared-link
+  ZIP, or fill an EPUB, you request. Least privilege: the prompt lists those hosts and asks only
+  for them; it never asks for all sites by default
+- all-sites host access (`<all_urls>`) — only through one of two explicit choices: the
+  picture prompt's "Allow all sites instead" link, for people who save a lot, or, on a shared-link
   page, the opt-in to open shared links straight in reading mode. It is one grant, so either
   choice enables both uses, and it also covers the sites you turned auto-open on for
 - per-site host access — granted when you turn on auto-open for a site (a per-origin subset
@@ -113,9 +114,9 @@ in reading mode when you follow a share link to it.
 
 No data collection, no telemetry; nothing reaches the developer unless you choose to send a
 problem report. The extension makes network requests **only when you explicitly download
-images** (the browser fetches those image URLs to save them) or send a report through the
-Report page's web form. Core reading/extraction is fully local — auto-open included: the
-sentinel reads the page locally to decide, and transmits nothing.
+images or save an article as an EPUB** (the browser fetches those image URLs to save them) or
+send a report through the Report page's web form. Core reading/extraction is fully local —
+auto-open included: the sentinel reads the page locally to decide, and transmits nothing.
 
 ## Store assets
 
@@ -155,10 +156,10 @@ dashboard-only; the API (`npm run deploy`) only uploads/publishes the package.
 - [x] Host the privacy policy publicly — https://openbook.peach-studio.com/privacy.html
 - [x] Capture 1280×800 screenshots + 440×280 promo tile — `npm run screenshots`
 - [ ] Data-disclosure form: **no data collected**; network requests happen only on a user action:
-      an image download, or a problem report sent through the Report page's web form. `downloads`
-      and host access are optional and
-      requested at first download (host access scoped to the image hosts, not `<all_urls>`),
-      so install asks for none of them.
+      an image download, an article saved as an EPUB, or a problem report sent through the
+      Report page's web form. `downloads` and host access are optional and requested when a
+      download or an EPUB first needs them (host access scoped to the image hosts, not
+      `<all_urls>`), so install asks for none of them.
 - [ ] Confirm single-purpose description matches behavior
 - [ ] Bump `version` per release
 - [ ] Update the "Add to Chrome" link in `site/index.html` once the store listing is live

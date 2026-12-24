@@ -278,6 +278,9 @@ it: `togglePop` measures its natural width (`width: max-content`, capped at the 
 and moves `right` in until that width fits with an 8px margin. The font list and the site line
 don't count toward that width (see Reading font), so a long font or host name can't push it out.
 
+⋯ always holds **⤓ EPUB**, Share, Settings and Report. EPUB has no inline button at any width: the bar
+is full, and a saved book is an occasional act.
+
 **Pick, Print and Markdown are `FLEX_ACTS`**: inline while the bar has room, in ⋯ when it does not —
 each has a twin menu item, and exactly one of the pair is shown. `fitControls` decides by MEASURING,
 not by breakpoints, because labels differ by locale (a fixed width either strands room in English or
@@ -576,6 +579,83 @@ saved file carries dead links: Readability's path already absolutizes (`_fixRela
 leaving a `#frag` link relative by Readability's own rule. Inside the reader the difference is
 invisible (same base), which is why the regression test asserts on the exported file.
 
+## Save as EPUB
+
+**⤓ EPUB** (`reader.js`: `saveEpub`; `epub.js`: `OBR._epubPictures`, `OBR._epubImage`,
+`OBR._buildEpub`) saves the same `lastArticle` Print and Markdown use, a picked block included, as an
+EPUB 3 e-book with its pictures inside. `epub.js` is pure: no `chrome.*`, no network, no reader state.
+The text is horizontal and keeps the page's own quotation marks, whatever the reader is showing.
+
+**The pictures** come the way a gallery ZIP's do (`docs/gallery.md`: one permission ask for the sites
+they are on, then one picture per message), so no permission is added to the manifest. A picture that
+does not arrive never stops the book: its alt text stands in its place in brackets, its caption stays,
+and the status pill says how many are missing. Each one is **drawn again, never passed through**:
+
+- **JPEG at quality 0.85, or PNG when that is smaller** and the source is not a JPEG. All the open
+  e-reader firmware read for this draws those two; WebP, AVIF, SVG and an animated GIF are not safe to
+  send, and one firmware draws a progressive JPEG at an eighth of its resolution. A canvas writes
+  neither a progressive JPEG nor an interlaced PNG. Transparent parts become white, or grey where
+  all that is drawn is white or nearly so: shapes made for a dark page, which white paper would swallow. (At least
+  one maker's own firmware is reported to show no picture inside a book at all; nothing in the file
+  changes that.)
+- **At most 1440 × 1920 px** (2,764,800 px), the screen of an 8-inch, 300 ppi e-reader: a bigger file
+  is only slower there, and the decoders in small devices have hard limits. The tightest found:
+  4,194,304 px for a WebP, 8,388,608 px for any other picture, a 16,416-byte PNG row (2,048 px wide
+  with alpha), 4 MB per file.
+- **A picture 3 or more times taller than wide, and over 1920 px tall, is cut** into page-shaped pieces
+  that repeat 24 px, so a line of text at a cut is whole on one side of it. An e-reader fits a picture
+  to its page and cannot zoom, so a strip kept whole would be a thread down the middle of one page.
+- An SVG is drawn at twice its size and shown at its own. Drawn as a picture, only its `width` and
+  `height` attributes count (without them Chrome makes it 300 × 150), so one rule (`size`) writes them
+  for an inline drawing and a file alike. A share of the column or of the window becomes that share of
+  a page. With only a `viewBox` it fills the page, unless that box is at most 64 on both sides: an icon
+  or an ornament, which keeps its own size. A file is shown no wider than the `width` the page gives its
+  `<img>`.
+
+**An inline `<svg>` can hold pictures from elsewhere** (`drawing` in `epub.js`): a CSS background, an
+`<image>`, an `<img>` in a `<foreignObject>`. A browser loads nothing for an SVG drawn as a picture, so
+these would come out blank with no error. One kind of article editor puts every photo in such a
+drawing, an `<svg>` with nothing in it but its background, so:
+
+- nothing but one outside picture (a see-through shape that takes a tap does not count): that picture
+  itself, at its own size;
+- anything else is drawn as the reader shows it at the start, its outside pictures fetched like any
+  other and written into it. So is what it takes from the page around it: a shape kept in another
+  `<svg>` (a sprite's icon, a formula's shared letters) and the colours in CSS variables. It is a
+  missing picture when one of its pictures cannot be fetched, when it holds a video or a shape from
+  another file, when it holds a picture and still comes out blank, since an animation or a tap would
+  have filled it in, or when anything else about it fails: one drawing never stops the book;
+- a blank one with none of these only held a space open, or uses a shape found nowhere on the page: no
+  picture, and no gap.
+
+**A site that stops answering does not hold the book, and the button always comes back.** A picture
+request from the page is given up when nothing arrives any more (`docs/gallery.md`), the wait for the
+access prompt has a limit of its own, and closing the reader lets go of the book being made: the next
+open can save one at once, and the first still arrives when it is ready unless another was started by
+then.
+
+**The text is written out tag by tag** (`writeBody`), not serialized from the DOM, since a browser's DOM
+holds shapes a strict e-book reader refuses: a paragraph inside `<b>` or a link, a list straight inside
+a list, one id twice, a stray `%` in an address. A mark or a link around blocks goes around each run
+inside them; `<div>` and `<section>` dissolve. Headings get ids and become the contents list, in
+`nav.xhtml` and in `toc.ncx` for older readers. A link to a place in the article stays inside the book,
+under a new id. Video and audio become a link, with the video's still picture. A numbered list keeps its
+start, its letters, its reverse order and any number an item was given, and an empty item still takes
+its number, since the text may point to "clause (b)". The source address is the book's last line and its
+`dc:source`; a page opened from a file has none, and an empty one is an error in EPUB. When most of an
+article's text runs right to left in the reader, the book's text and pages run that way too. `bookLang`
+declares Chinese or Japanese by the text when the page's own tag says otherwise, because that picks the
+font on the device; Japanese takes more than one kana to four Han characters, so a borrowed kana leaves
+a Chinese book Chinese.
+
+**The file name** is the title without what Windows, macOS and Android refuse, a device name such as
+`CON` marked, at most 200 bytes of UTF-8 plus `.epub` (Android's limit is 255 bytes, and a Chinese
+character takes three).
+
+**After changing `epub.js`, run [EPUBCheck](https://www.w3.org/publishing/epubcheck/) on a saved
+file.** The suite parses every file as XML but does not know the EPUB schema, and a reader that
+refuses a book says nothing about why.
+
 ## Reading progress is a fraction, never a spread index
 
 **Reading progress is a FRACTION, never a spread index** (`reader.js` + `settings.js`). Re-pagination
@@ -742,7 +822,7 @@ lie, both indistinguishable from a dead trigger and neither fixable by reloading
 (reader.js) tests the claim against what is PAINTED: `elementFromPoint` at the middle of the
 viewport, which returns the shadow HOST for anything inside our root. It runs ~400ms after opening
 (late enough for layout and for a lazy widget to insert itself) and again whenever the host is
-removed. The verdict lands on `OBR._paintCheck` and rides into a report as `meta.failure`, so "it
+removed; while the picker is up the reader is hidden on purpose, so the check waits for its end. The verdict lands on `OBR._paintCheck` and rides into a report as `meta.failure`, so "it
 doesn't work on this site" arrives naming the cause.
 
 - **Covered.** The overlay takes the CSS-maximum z-index (`reader.style.js`) so it beats any site
@@ -884,7 +964,7 @@ toolbar action (and the status pill's "Wrong content?" menu) starts `startPicker
 highlight over the REAL page in a SEPARATE shadow host (`#obr-pick-host`), with the reader hidden and
 page scroll unlocked (the same toggles `open()`/`close()` and the gallery's `hydratePage` use); a
 click re-renders in place via `endPicker(node)` → `extractFromNode`. The reader keydown handler gates
-on `pickerActive` so the picker owns Escape/arrows while it's up. The status pill's "Wrong content?" does NOT
+on `pickerActive` so the picker owns its keys while it's up (**From the keyboard**, below). The status pill's "Wrong content?" does NOT
 appear on every whole-page open — only when the extraction looks **suspect** (`wholeExtractionSuspect`:
 it failed/returned the placeholder, OR — on a page with **≥200 prose words** (`proseWordCount`) — the
 extracted text totals **< half** that prose, the "grabbed a sidebar / teaser / truncated" cases). A
@@ -903,6 +983,18 @@ N>1 → all matches MERGED — so a multi-block selector like `.intro, .post-bod
 one document (this is what makes editing flexible without a multi-select picker). "Use full page" /
 "Clear pick" escape, and "Pick again", sit in the status pill's menu, whose label reads Saved pick on every
 open of the site.
+
+**From the keyboard.** The picker opens with a block already shown (`firstPick`: the first paragraph of
+20 words or more that begins in view, else what is there). ← / → step to the block before or after
+(`stepPick`), scrolled into view when it is not; ↑ / ↓ widen and narrow; Enter reads it; Esc cancels.
+Moving the mouse takes over, and the keys go on from there. What the arrows step through is
+`pickStops()`: each box that lays out text of its own, each picture, and a code listing, a figure or a
+table that fits the window as one block; menus, buttons and whatever floats over the page are
+left out. The keys are taken on `window` in the capture phase, `keyup` included, so the page's own
+shortcuts never see them. **The one page that still can** is one that put its own capture listener
+on `window` before the reader was injected: listeners on one target run in the order they were added,
+and nothing in the DOM goes ahead of an earlier one.
+
 **Status pill** (`renderStatus`): the reader's ONE status surface: the content source (Wrong content? /
 Picked block / Saved pick), then auto-open, each with its actions in a menu that rides the toolbar
 popover state (`openPop === 'status'`, so Esc and an outside click close it). It sits in the 26px band

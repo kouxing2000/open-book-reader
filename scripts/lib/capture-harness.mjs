@@ -9,7 +9,7 @@
 //
 // The injection order is load-bearing and mirrors background.js: settings defines the OBR
 // namespace, reader.style supplies OBR._readerCSS, reader needs DEFAULTS + Readability, and
-// zip supplies OBR._buildZip for the gallery's ZIP download. Reordering breaks the engine.
+// zip supplies OBR._buildZip for the gallery's ZIP download and the EPUB. Reordering breaks the engine.
 
 import http from 'http';
 import { execFileSync } from 'node:child_process';

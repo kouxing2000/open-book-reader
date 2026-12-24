@@ -28,10 +28,11 @@
 Chrome MV3 extension, two reading modes: a two-page open-book **text** reader (keyboard
 page-flipping) and an **image-gallery** mode (a **Wall** masonry grid or an **Ordered** row-major
 layout for sequential images, + lightbox). Reading is fully local —
-no data collected, no tracking. Network requests happen only on a user action: an explicit gallery
-image download (needs the OPTIONAL `downloads` permission plus host access to the sites those images
-live on — requested when a download needs it, not held at install — so the service worker can fetch image bytes
-cross-origin to build a ZIP), or a problem report the user sends through the Report page's web form.
+no data collected, no tracking. Network requests happen only on a user action: saving pictures
+(a gallery image download, which needs the OPTIONAL `downloads` permission, or a gallery ZIP or an
+article's EPUB, which need host access to the sites those images live on so the service worker can
+fetch their bytes cross-origin; each is requested when first needed, not held at install), or a
+problem report the user sends through the Report page's web form.
 
 Zero-dependency, zero-build: Chrome loads `manifest.json` + `src/` + `icons/` directly. Edit files,
 reload the unpacked extension. (`package.json`/`scripts/` are release tooling only — never bundled.)
@@ -43,7 +44,7 @@ text / `Alt+Shift+B` images). Two deliberate exceptions, both opt-in and both ri
 sites where the user explicitly enabled per-site **auto-open** (its registered sentinel is the only
 pre-gesture code; see `docs/auto-open-spec.md`), and — for users holding a host grant that covers
 the shared article's site (the all-sites grant or auto-open on that site, both offered by the share
-page, or a ZIP download's grant for it) — the article a share link hands over (`openShared` in
+page, or a ZIP's or EPUB's grant for it) — the article a share link hands over (`openShared` in
 `background.js`; see `docs/engagement.md`).
 
 ```
@@ -60,7 +61,9 @@ src/content/
   qrcode.js          VENDORED qrcode-generator (MIT) — do not edit; the print-branding QR; see QRCODE-LICENSE.md
   turndown.js        VENDORED Turndown (MIT) — do not edit; HTML → Markdown for ⤓ Markdown; see TURNDOWN-LICENSE.md
   reader.js          TEXT mode: extract → render (Shadow DOM) → paginate (CSS columns) → navigate → print/PDF
-  zip.js             minimal ZIP writer (OBR._buildZip) — used by the gallery's "Download as ZIP"
+  zip.js             minimal ZIP writer (OBR._buildZip) — the gallery's "Download as ZIP" and the EPUB
+  epub.js            the article as an EPUB, pictures inside (OBR._buildEpub, OBR._epubImage) — no chrome.*,
+                     no network: reader.js (saveEpub) fetches the pictures and saves the file
   gallery.js         IMAGE mode: collect images (+ plain-source videos) → Wall masonry / Ordered rows + lightbox (Shadow DOM)
   notice.js          page-level banner (OBR._notice) — the one feedback surface for when the
                      reader's own UI can't be trusted (covered / host deleted / orphaned world).
@@ -83,10 +86,10 @@ tools/feedback-form/ Google Apps Script backend: the shared feedback collector f
 
 **Injection flow** (`background.js`): on click/command, `executeScript` probes `OBR._engineLoaded`;
 if absent, injects the files in order (settings, readability, reader.style, qrcode, turndown, reader,
-zip, gallery, notice — settings defines the namespace, reader.style supplies `OBR._readerCSS`, qrcode
+zip, epub, gallery, notice — settings defines the namespace, reader.style supplies `OBR._readerCSS`, qrcode
 supplies the print-branding QR, turndown supplies the Markdown export's converter, reader needs
-`DEFAULTS`+`Readability`, zip supplies `OBR._buildZip` for the gallery's ZIP download, and notice
-supplies `OBR._notice` for the paint check). `notice.js`
+`DEFAULTS`+`Readability`, zip supplies `OBR._buildZip` for the gallery's ZIP download and the EPUB,
+epub supplies the EPUB export, and notice supplies `OBR._notice` for the paint check). `notice.js`
 is ALSO injected on its own (`NOTICE_FILES`) on the orphaned-context path, where the engine files
 would throw. Then dispatches: keyboard commands call the
 explicit toggle (`OBR.toggle` / `OBR.toggleGallery`); the **toolbar icon** calls `OBR._autoToggle`,
@@ -130,7 +133,7 @@ while editing a feature belongs beside that feature.
 
 | area | doc |
 | --- | --- |
-| Text reader — pagination, vertical right-to-left text (`column-wrap`), page-turn animation, print/PDF, Markdown export, collapsible sections (`<details>`), heading chrome, emphasis kept from inline styles, progress fractions, page-scroll sync on open/close and the open spotlight, content override (selection / picker / saved pick), split article bodies, tall-figure fitting, long pictures cut into page-height strips, image sizing, the picture viewer (click a picture to enlarge it), why there is no text-wrap-around-image | `docs/reader.md` |
+| Text reader — pagination, vertical right-to-left text (`column-wrap`), page-turn animation, print/PDF, Markdown export, EPUB export (its pictures, its limits, what e-readers can draw), collapsible sections (`<details>`), heading chrome, emphasis kept from inline styles, progress fractions, page-scroll sync on open/close and the open spotlight, content override (selection / picker / saved pick), split article bodies, tall-figure fitting, long pictures cut into page-height strips, image sizing, the picture viewer (click a picture to enlarge it), why there is no text-wrap-around-image | `docs/reader.md` |
 | Image gallery — lazy hydration, Wall + Ordered layouts, lightbox, plain-source videos (why `blob:` streams are out), page-scroll sync on open/close and the open cue, avatar/noise filter, ZIP downloads | `docs/gallery.md` |
 | Auto-open — the sentinel's decision ladder, permission model, registration | `docs/auto-open-spec.md` |
 | Service worker — context-menu + sentinel-registration serialization, debug timing and trigger tracing | `docs/background-worker.md` |
@@ -157,10 +160,10 @@ while editing a feature belongs beside that feature.
   routinely dead before the answer arrives, taking the `sendResponse` channel with it. The worker
   stores NOTHING across that gap: `chrome.permissions` already holds the grant durably, and the
   page still holds its own request. So a `null` from `sendSW` on a send that can open the prompt
-  (a single download, or a ZIP's `askOnly` permission ask) means "ask again", never "failed" —
-  `gallery.js: retryUntilAnswered` re-sends the same message with `noPrompt`,
+  (a single download, or the `askOnly` permission ask of a ZIP or an EPUB) means "ask again", never "failed" —
+  `OBR.retryUntilAnswered` (`settings.js`) re-sends the same message with `noPrompt`,
   which makes the worker answer from permission state and never open a second popup, replying
-  `{pending:true}` until the grant lands. A ZIP's pictures then travel ONE PER MESSAGE with
+  `{pending:true}` until the grant lands. The pictures then travel ONE PER MESSAGE (`OBR.fetchPictures`) with
   `noPrompt` (Chrome refuses an extension message over 64 MiB), so a `null` on one of those is
   that picture failing, never a wait. Keep it one-directional: a worker→page result channel
   needs de-duplication against the live one, and every retry instead arrives with a live `sender`,
@@ -206,8 +209,15 @@ sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js ne
 - `reader.spec.js` — text engine: extraction, Shadow render, pagination, flipping, Home/End, theme,
   font size, progress/resume, page-scroll sync on open/close, close/toggle, settings persistence,
   the double-injection guard, the picture viewer, long pictures cut into strips, collapsible
-  sections opened with their levels kept, the letter shortcuts, emphasis kept from inline styles, video and audio
+  sections opened with their levels kept, the letter shortcuts, the picker from the keyboard, emphasis kept from inline styles, video and audio
   under page turns (inert turn clones, pause on turn/close, fullscreen keys).
+- `epub.spec.js` — ⤓ EPUB end to end, reading the saved file back with `unzip` and an XML parser: files,
+  metadata and contents list, what the text keeps, every picture format out as a plain JPEG or PNG within
+  the size cap, refused and broken pictures counted, a picture host that refuses the worker (and the
+  limits on asking it from the page), inline drawings that hold pictures from elsewhere, a book under
+  way when the reader closes, right-to-left articles, a page opened from a file, a picked block, the
+  file name. It does not run EPUBCheck, which needs Java; do that by hand on a saved file
+  after changing `epub.js` (`docs/reader.md`, "Save as EPUB").
 - `gallery.spec.js` — image engine: collection + tiny-image filter, masonry, lightbox, download/ZIP
   (stubbed SW), plain-source videos (still tiles, the in-grid player and what starting one does to the others, big-view playback, Space, slideshow, ZIP skip), mode switching, full screen across both modes (the Fullscreen API stood in for — headless refuses it), page-scroll sync on open/close and the open cue, the shipped auto-mode defaults, and `_buildZip`'s bytes read back
   by real archive parsers.
@@ -260,7 +270,7 @@ sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js ne
   the production origin with the unpacked build's extension id swapped in, since
   `externally_connectable` answers only that origin and only the store id is in the file.
 - **The suite shells out to `unzip`** (`packaging.spec.js` for `dist.zip`, `gallery.spec.js` for
-  `OBR._buildZip`'s bytes). **Extracting and listing are different oracles — the ZIP test needs
+  `OBR._buildZip`'s bytes, `epub.spec.js` for a saved book). **Extracting and listing are different oracles — the ZIP test needs
   both.** A STORE entry extracts from its LOCAL header, so `unzip -t`/`-p`/`-x` are clean on an
   archive whose CENTRAL-directory sizes are wrong; `unzip -Z` lists FROM the central directory and
   shows them. Neither half is redundant, and no second tool is needed — the difference is which
@@ -370,9 +380,9 @@ These are the CROSS-CUTTING ones — the rules you can break without ever openin
 belong to. Feature-local gotchas live with their feature in `docs/` (see the table above).
 
 - **Host grants: everything is per-origin, and NEVER trust `permissions.remove`.** Auto-open
-  requests a per-site PAIR (`originsForRule` → `*://host/*` + `*://www.host/*`); a ZIP download
+  requests a per-site PAIR (`originsForRule` → `*://host/*` + `*://www.host/*`); a ZIP or an EPUB
   requests the origins its images actually live on (`permsFor(msg)` off `msg.urls`). `<all_urls>`
-  is reachable ONLY through two explicit asks: the ZIP popup's "Allow all sites instead", and the
+  is reachable ONLY through two explicit asks: the ZIP or EPUB popup's "Allow all sites instead", and the
   share landing page's opt-in "Always open shared links in reading mode" (`reason=shared-links`;
   holding the grant IS the opt-in, so revoking it turns that off) — it used to be what every ZIP
   silently asked for, which is the bug this design replaced. It still matters because a
@@ -399,8 +409,8 @@ belong to. Feature-local gotchas live with their feature in `docs/` (see the tab
   why: `OBR.storeAutoRule` only ever turns auto-open ON (nothing to give back), and
   `_stopAutoHere`'s local fallback runs in a content script with no messaging, where no
   permissions API exists. `permissions.remove` needs
-  no user gesture, so the worker releases directly. A ZIP download asks for `*://host/*` per
-  image host, the same string as half a rule's pair, so any release also takes back a ZIP
+  no user gesture, so the worker releases directly. A ZIP or an EPUB asks for `*://host/*` per
+  image host, the same string as half a rule's pair, so any release also takes back such a
   grant for images on that host.
   A revoked auto rule KEEPS its `auto` flag on purpose — the sentinel re-arms if the grant returns,
   so the UI shows a paused line and never silently unchecks the box.

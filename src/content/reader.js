@@ -249,6 +249,7 @@
         </div>
         <div class="obr-pop" data-for="more" role="menu" hidden>
           ${FLEX_ACTS.map((a) => `<button class="obr-menuitem" role="menuitem" data-act="${a.act}" title="${OBR.t(a.title)}">${OBR.t(a.label)}</button>`).join('')}
+          <button class="obr-menuitem" role="menuitem" data-act="epub" title="${OBR.t('readerBtnEpubTitle')}">${OBR.t('readerBtnEpubLabel')}</button>
           <button class="obr-menuitem" role="menuitem" data-act="share">${OBR.t('shareArticle')}</button>
           <div class="obr-share-menu" hidden></div>
           <hr>
@@ -771,6 +772,7 @@
     if (act === 'pick') return startPicker();
     if (act === 'print') return printReader();
     if (act === 'markdown') return saveMarkdown();
+    if (act === 'epub') return saveEpub();
     if (act === 'text') return; // already in the text reader — active segment is a no-op
     if (act === 'images') { close({ suppress: false }); if (OBR.openGallery) OBR.openGallery(); return; } // mode switch — still reading, not dismissing
   }
@@ -1072,12 +1074,13 @@
 
   // A download name from the title: control and path/reserved characters out, whitespace
   // collapsed, no leading or trailing dots, capped by code point so an astral character is
-  // never split.
-  function mdFilename(title) {
+  // never split, and a name Windows keeps for a device (CON, NUL, COM1) marked as not one.
+  function fileBase(title, max) {
     const clean = String(title || '').replace(/[\u0000-\u001f\u007f\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ');
-    const base = Array.from(clean).slice(0, 100).join('').replace(/^[.\s]+|[.\s]+$/g, '');
-    return (base || 'article') + '.md';
+    const base = Array.from(clean).slice(0, max).join('').replace(/^[.\s]+|[.\s]+$/g, '');
+    return base.replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, '$1_') || 'article';
   }
+  const mdFilename = (title) => fileBase(title, 100) + '.md';
   OBR._mdFilename = mdFilename;
 
   // ⤓ Markdown: the article Print uses (lastArticle — set on every content path), saved as a
@@ -1095,6 +1098,93 @@
     } catch (e) { console.warn('[OpenBookReader] Markdown conversion failed:', e); return; }
     if (!md) { console.warn('[OpenBookReader] Markdown export unavailable: turndown.js not loaded'); return; }
     OBR.saveBlob(new Blob([md], { type: 'text/markdown;charset=utf-8' }), mdFilename(a.title || document.title));
+  }
+
+  /* ---------------------------------------------------------------- save as EPUB */
+  // Android keeps a file name to 255 BYTES, and a Chinese character takes three.
+  function epubFilename(title) {
+    let n = 100;
+    while (new TextEncoder().encode(fileBase(title, n)).length > 200) n--;
+    return fileBase(title, n) + '.epub';
+  }
+  OBR._epubFilename = epubFilename;
+
+  // The language the book declares, which picks its font and its line breaking on an e-reader. A
+  // page's own tag is often left at its template's "en" over a Chinese article; the text decides.
+  function bookLang(a) {
+    const said = (a.lang || document.documentElement.lang || '').trim().replace(/_/g, '-'); // en_US is a common slip
+    if (!cjkArticle || /^(zh|ja|yue|ko)\b/i.test(said)) return said;
+    // Japanese has far more than one kana to four Han characters; a Chinese text may quote a word
+    // of it, or put the Japanese middle dot in a foreign name.
+    const count = (re) => (a.textContent.match(re) || []).length;
+    return count(/[\u3041-\u30fa]/g) * 4 > count(/[\u4e00-\u9fff]/g) ? 'ja' : 'zh';
+  }
+
+  // ⤓ EPUB: the article Print and Markdown use, as an e-book with its pictures inside (epub.js).
+  // The pictures are the one part that can go wrong, and none of it stops the book: a "no" to the
+  // access prompt, a site that refuses, a broken file each leave the picture's words in its place,
+  // and the pill says how many. After a "no" every picture is still asked for: the worker answers
+  // for each site by itself, so one that already had access gives its pictures anyway.
+  //
+  // One book at a time. Closing the reader lets go of the one being made, so the button works at
+  // the next open: that book is still saved when it is ready, unless another was started by then.
+  let savingEpub = null; // the book the button waits for
+  let lastEpub = null;   // the newest one started
+  async function saveEpub() {
+    const a = lastArticle;
+    if (!a || !a.content || savingEpub) return;
+    const run = savingEpub = lastEpub = {};
+    const say = (text) => { if (savingEpub === run) showStatus(text, []); };
+    // Read now: the page and the reader may move on meanwhile.
+    const url = location.href, lang = bookLang(a);
+    // Read from the right when most of the text is, not for one quoted line. An article with no
+    // paragraphs, a list say, goes by its own direction.
+    const sides = { ltr: 0, rtl: 0 }, side = (el) => getComputedStyle(el).direction;
+    pagesEl.querySelectorAll('.obr-content p').forEach((p) => { sides[side(p)] += p.textContent.length; });
+    if (!sides.ltr && !sides.rtl) sides[side(pagesEl.querySelector('.obr-content'))]++;
+    const rtl = sides.rtl > sides.ltr;
+    try {
+      const doc = new DOMParser().parseFromString(a.content, 'text/html'); // inert: nothing loads
+      renumberHeadings(doc.body);
+      doc.querySelectorAll('img').forEach((img) => { if (placeholderOnly(img)) img.remove(); }); // as on screen
+      const pics = OBR._epubPictures(doc.body);
+      const urls = Array.from(new Set(pics.flatMap((p) => p.outside || p.url))).filter(Boolean);
+      const alone = new Set(pics.map((p) => p.url)), layers = new Set(pics.flatMap((p) => p.outside || []));
+      const remote = urls.filter((u) => /^https?:/i.test(u)); // the rest (data:, blob:) are already here
+      const files = new Map(), got = new Map();
+      let tried = 0;
+      const progress = () => say(OBR.t('readerEpubProgress', [String(tried), String(urls.length)]));
+      const use = async (bytes, url) => {
+        try {
+          if (layers.has(url)) got.set(url, bytes); // as it came: only the finished drawing is encoded
+          if (alone.has(url)) files.set(url, await OBR._epubImage(bytes));
+        } finally { tried++; progress(); }
+      };
+      if (remote.length) {
+        progress();
+        await OBR.askForPictures(remote, () => say(OBR.t('galleryWaitingPermission')));
+        await OBR.fetchPictures(remote, use);
+      }
+      for (const u of urls.filter((v) => remote.indexOf(v) < 0)) {
+        try { await use(await OBR.readFromPage(u), u); } catch (e) { /* missing, below */ }
+      }
+      const pictures = new Map(pics.map((p) => [p.el, files.get(p.url) || null]));
+      for (const p of pics) {
+        if (p.draw && p.outside.every((u) => got.has(u))) try { pictures.set(p.el, await p.draw(got)); } catch (e) { /* missing */ }
+      }
+      if (lastEpub !== run) return;
+      const shown = pics.filter((p) => p.el.isConnected); // without the drawings that only held a space open
+      const missing = shown.filter((p) => !pictures.get(p.el)).length;
+      const title = a.headingTitle || a.title || document.title;
+      const book = OBR._buildEpub({
+        title, byline: a.byline, url, lang, rtl, body: doc.body, pictures, missing: OBR.t('readerEpubNoPicture'),
+      });
+      OBR.saveBlob(new Blob([book], { type: 'application/epub+zip' }), epubFilename(title));
+      flashStatus(missing ? OBR.t('readerEpubMissing', [String(missing), String(shown.length)]) : OBR.t('readerEpubSaved'));
+    } catch (e) {
+      console.warn('[OpenBookReader] EPUB export failed:', e);
+      if (lastEpub === run) flashStatus(OBR.t('readerEpubFailed'));
+    } finally { if (savingEpub === run) savingEpub = null; }
   }
 
   /* ---------------------------------------------------------------- extract */
@@ -1886,8 +1976,8 @@
     return `
     :host { all: initial; }
     .obr-pickbar {
-      position: fixed; top: 0; left: 0; right: 0; z-index: 2147483647; height: 40px;
-      display: flex; align-items: center; justify-content: center; gap: 14px;
+      position: fixed; top: 0; left: 0; right: 0; z-index: 2147483647; min-height: 40px;
+      box-sizing: border-box; padding: 5px 12px; display: flex; align-items: center; justify-content: center; gap: 14px;
       background: rgba(20,21,26,.95); color: #f0ece0;
       font: 13px/1.4 system-ui, -apple-system, sans-serif; box-shadow: 0 2px 12px rgba(0,0,0,.45);
     }
@@ -1937,7 +2027,7 @@
     pickLabel.hidden = false;
     pickLabel.textContent = tag + id + (txt ? ' · ' + txt : '');
     pickLabel.style.left = Math.max(2, r.left) + 'px';
-    pickLabel.style.top = Math.max(44, r.top - 20) + 'px'; // clear the 40px instruction bar
+    pickLabel.style.top = Math.max(pickTop(), r.top - 20) + 'px';
   }
 
   // elementFromPoint returns our own (open) shadow host retargeted to pickHost when the
@@ -1952,9 +2042,77 @@
 
   function onPickMove(e) {
     const el = pickTargetAt(e.clientX, e.clientY);
-    if (!el) return;
+    if (el) showPick(el);
+  }
+
+  function showPick(el) {
     pickHoverNode = el;
     positionPickBox(el);
+  }
+
+  // What ← and → step through: every box that lays out text of its own, and every picture, in page
+  // order. A table that fits the window, a code listing and a figure are one block each. Of two
+  // boxes one inside the other only the inner stays, or a wrapper with a stray line in it would
+  // take the whole page; ↑ reaches it. Menus and buttons are left out, and so is what floats over
+  // the page (a cookie bar, a sticky header).
+  const PICK_SKIP = 'nav, button, select, textarea, script, style, noscript, template, svg, [role="navigation"], [role="menu"], [role="button"]';
+  const pickTop = () => pickRoot.querySelector('.obr-pickbar').offsetHeight + 8; // the instruction bar covers the window's top
+  function pickStops() {
+    const stops = new Set();
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (n) => (
+      n.nodeType === 1 && (n === pickHost || n === host || n.matches(PICK_SKIP)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT));
+    while (walk.nextNode()) {
+      const n = walk.currentNode;
+      let el = null;
+      if (n.nodeType === 3) {
+        if (!n.data.trim()) continue;
+        el = n.parentElement;
+        while (el && INLINE_TAGS.has(el.tagName)) el = el.parentElement;
+      } else if (/^(IMG|VIDEO|CANVAS)$/.test(n.tagName) && n.offsetWidth >= 100 && n.offsetHeight >= 60) el = n;
+      if (!el || el === document.body) continue;
+      const table = el.closest('table');
+      stops.add(el.closest('pre, figure') || (table && table.offsetHeight < window.innerHeight ? table : el));
+    }
+    for (const el of Array.from(stops)) {
+      for (let a = el.parentElement; a; a = a.parentElement) stops.delete(a);
+    }
+    return Array.from(stops);
+  }
+  const pickable = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' && !OBR._clipped(el) && !OBR._pinned(el);
+  };
+
+  // Where the keyboard starts: the first paragraph (20 words, as for an article's prose) that
+  // begins in view, else one that runs through it, else whatever is in view.
+  function firstPick() {
+    const top = pickTop();
+    const seen = pickStops().filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.bottom > top && r.top < window.innerHeight && pickable(el);
+    });
+    const prose = seen.filter((el) => OBR._countWords(el.textContent) >= 20);
+    return prose.find((el) => el.getBoundingClientRect().top >= top) || prose[0] || seen[0] || null;
+  }
+
+  // The block after (1) or before (-1) the one shown, which may be a widened box or whatever the
+  // mouse was on; with none shown, the nearest one below or above the top of the window.
+  function stepPick(dir) {
+    const from = pickHoverNode, top = pickTop();
+    const beyond = (el) => {
+      if (!from) return (el.getBoundingClientRect().top >= top) === (dir > 0);
+      const at = from.compareDocumentPosition(el);
+      return dir > 0 ? (at & Node.DOCUMENT_POSITION_FOLLOWING) && !(at & Node.DOCUMENT_POSITION_CONTAINED_BY)
+        : (at & Node.DOCUMENT_POSITION_PRECEDING) && !(at & Node.DOCUMENT_POSITION_CONTAINS);
+    };
+    const stops = pickStops();
+    if (dir < 0) stops.reverse();
+    const el = stops.find((s) => beyond(s) && pickable(s));
+    if (!el) return;
+    const r = el.getBoundingClientRect(), vh = window.innerHeight;
+    // Out of view, or partly: to the middle of the window, or just under the bar when it is taller.
+    if (r.top < top || r.bottom > vh) OBR._revealOnPage(el, -Math.max(top + 12, (vh - r.height) / 2));
+    showPick(el);
   }
 
   function onPickClick(e) {
@@ -1969,20 +2127,33 @@
     if (pickHoverNode) positionPickBox(pickHoverNode);
   }
 
-  function onPickKey(e) {
-    if (!pickerActive) return;
-    if (e.key === 'Escape') {
-      e.preventDefault(); e.stopPropagation(); endPicker(null);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault(); e.stopPropagation();
+  // The picker's keys, taken before the page can act on them: on `window`, ahead of the page's own
+  // document listeners, with the keyup that follows. With Ctrl, Alt or Cmd they are the browser's.
+  const PICK_KEYS = {
+    ArrowLeft: () => stepPick(-1),
+    ArrowRight: () => stepPick(1),
+    ArrowUp: () => {
       const p = pickHoverNode && pickHoverNode.parentElement;
-      if (p && p !== document.documentElement && p !== document.body) { pickHoverNode = p; positionPickBox(p); }
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault(); e.stopPropagation();
+      if (p && p !== document.documentElement && p !== document.body) showPick(p);
+    },
+    ArrowDown: () => {
       const c = pickHoverNode && pickHoverNode.firstElementChild;
-      if (c) { pickHoverNode = c; positionPickBox(c); }
-    }
+      if (c) showPick(c);
+    },
+    Enter: () => { if (pickHoverNode) endPicker(pickHoverNode); },
+    Escape: () => endPicker(null),
+  };
+  const pickKeysDown = new Set(); // outlives the picker: Enter and Esc are let go after it has closed
+  function onPickKey(e) {
+    const act = !e.ctrlKey && !e.altKey && !e.metaKey && PICK_KEYS[e.key];
+    if (!act || (e.key === 'Enter' && e.target === pickHost)) return; // Enter on the bar's Cancel button is a press of it
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    pickKeysDown.add(e.key);
+    if (e.key === 'Enter' && e.repeat) return; // still held from the press on ⌖ Pick that opened this
+    act();
   }
+  window.addEventListener('keyup', (e) => { if (pickKeysDown.delete(e.key)) e.stopImmediatePropagation(); }, true);
 
   function startPicker() {
     if (pickerActive || !active) return;
@@ -2000,15 +2171,17 @@
     document.documentElement.style.overflow = '';
     document.addEventListener('mousemove', onPickMove, true);
     document.addEventListener('click', onPickClick, true);
-    document.addEventListener('keydown', onPickKey, true);
+    window.addEventListener('keydown', onPickKey, true);
     window.addEventListener('scroll', onPickScroll, true);
+    const first = firstPick();
+    if (first) showPick(first);
   }
 
   function disposePicker() {
     pickerActive = false;
     document.removeEventListener('mousemove', onPickMove, true);
     document.removeEventListener('click', onPickClick, true);
-    document.removeEventListener('keydown', onPickKey, true);
+    window.removeEventListener('keydown', onPickKey, true);
     window.removeEventListener('scroll', onPickScroll, true);
     if (pickHost) pickHost.style.display = 'none';
     pickHoverNode = null;
@@ -2052,7 +2225,6 @@
   // and a confident whole-page read, add nothing.
   function renderStatus() {
     if (!statusEl) return;
-    clearTimeout(statusFlashTimer);
     const segs = [];
     const items = [];
     if (contentSource === 'whole') {
@@ -2089,6 +2261,7 @@
   // Rewrites the label and the menu items only: the pill button and both click listeners are
   // built once, and replacing the button would leave it without its togglePop listener.
   function showStatus(label, items) {
+    clearTimeout(statusFlashTimer); // the last message's: it would wipe this one
     statusLabelEl.textContent = label;
     statusMenuEl.innerHTML = items.map((it) => (it.lab
       ? `<div class="obr-pop-lab">${escapeHTML(OBR.t(it.lab))}</div>`
@@ -2114,7 +2287,6 @@
   // A one-line message in the pill (a save error, "auto-open turned off"), then back to state.
   function flashStatus(msg) {
     if (!statusEl) return;
-    clearTimeout(statusFlashTimer); // the last message's: it would cut this one short
     showStatus(msg, []);
     statusFlashTimer = setTimeout(renderStatus, STATUS_FLASH_MS);
   }
@@ -5067,6 +5239,7 @@
       reattached = true;
       try { document.documentElement.appendChild(host); } catch (e) { return void verdict('host-removed', 'nothing'); }
     }
+    if (pickerActive) return void schedulePaintCheck(); // hidden on purpose: look again once it is back
     const el = document.elementFromPoint(Math.round(innerWidth / 2), Math.round(innerHeight / 2));
     if (el === host || (el && host.contains(el))) return void verdict('ok', '');
     verdict('covered', describeEl(el));
@@ -5097,6 +5270,7 @@
   function close(opts) {
     openGen++; // invalidate any in-flight open() (e.g. the gallery taking over mid-open)
     if (!active) return;
+    savingEpub = null; // the next open's button does not wait for this one's book
     closePop();
     closeZoom();
     if (!(opts && opts.suppress === false)) {

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>The bell ringer</title>
+  <!-- What the picker's keys step through: a menu, a sticky header and a cookie bar to leave out,
+       then text in <p>, in <div>, in list items, a listing, a small table, a figure and a picture. -->
+  <style>
+    body { margin: 0; font: 18px/1.5 serif; }
+    header { position: sticky; top: 0; background: #fff; }
+    #cookies { position: fixed; bottom: 0; left: 0; right: 0; background: #eee; }
+    main { width: 640px; margin: 0 auto; }
+    .gap { height: 700px; }
+    #tall { height: 1500px; }
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+<header id="bar"><p>This header follows you down the page and says the name of the paper, the date, the weather and the price of a single copy at the door.</p></header>
+<nav><ul><li><a href="#a">Front page</a></li><li><a href="#b">Bells</a></li><li><button>Search</button></li></ul></nav>
+<main id="story">
+  <h1 id="title">The bell ringer</h1>
+  <p id="short">By a neighbour.</p>
+  <p id="one">Every Sunday the bell ringer walks past our window with a <b>coil of rope</b> over one shoulder, and every Sunday the dog barks at the rope and never at the ringer.</p>
+  <div id="two">The bells are older than the church, which burned down twice, and the ringer likes to say so <i>slowly</i>, once for each fire, while tying the knot.</div>
+  <ul><li id="li1">The first bell is called Anna.<ul><li id="li2">She is cracked.</li></ul></li><li id="li3">The second has no name.</li></ul>
+  <p id="hiddenpara" hidden>Nobody sees this line, so nobody should be able to pick it, however long it goes on about ropes and bells and Sundays.</p>
+  <pre id="code">ding();
+dong();</pre>
+  <table id="table"><tr><td>Anna</td><td>1702</td></tr><tr><td>No name</td><td>1711</td></tr></table>
+  <figure id="fig"><img src="mid-figure.svg" width="300" height="200" alt=""><figcaption>The tower in spring</figcaption></figure>
+  <div class="gap"></div>
+  <p id="far">Far below, past an empty stretch of page that a hand on the mouse would have to scroll through, the story goes on with the winter the rope froze.</p>
+  <p id="tall">This paragraph is taller than the window.</p>
+  <p id="last">The last line of the story.</p>
+</main>
+<div id="cookies"><p>We use cookies to remember that you do not like cookies, and we will keep asking about them on every page until you say yes to at least one.</p></div>
+<script>
+  // Whatever the page hears of the keyboard.
+  window.heard = [];
+  for (const t of ['keydown', 'keypress', 'keyup']) {
+    document.addEventListener(t, (e) => heard.push(t + ' ' + e.key), true);
+    document.body.addEventListener(t, (e) => heard.push(t + ' ' + e.key));
+  }
+</script>
+</body>
+</html>

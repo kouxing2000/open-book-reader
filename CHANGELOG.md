@@ -25,6 +25,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   style that covers most of the article or a whole heading is the page's own look and is left out.
   Emphasis that comes only from a site's stylesheet, colours and highlights are still left out,
   and links keep the reader's own style.
+- **Save an article as an EPUB, pictures included.** ⤓ EPUB in the reader's ⋯ menu saves what the
+  reader shows, the whole article or the block you picked, as an e-book for an e-reader or a reading
+  app. Headings become its table of contents; lists, tables, quotes, code, links and captions are
+  kept, and an article read from right to left makes a book that is too. Pictures are packed in as
+  JPEG or PNG at a size e-readers can draw, and a very long one is cut into page-size pieces. It asks
+  for access to the sites the pictures are on, the first time it needs them. If a picture can't be
+  fetched, the book is saved anyway with its description in its place, and the reader says how many
+  are missing. (GitHub issue 11)
+- **Pick the content with the keyboard.** The picker opens with the first paragraph in view already
+  marked. ← and → move to the previous and next block, ↑ and ↓ widen and narrow, Enter reads it and
+  Esc cancels. The mouse works as before. The hint at the top names the keys, and in a narrow window
+  it no longer spills over the page.
+- **Gallery ZIPs get pictures some sites used to refuse.** A few picture hosts only answer a request
+  that comes from the page itself. When one turns the extension away, the page now asks instead.
+- **The gallery keeps saying what a download is doing.** When the gallery was still looking for more
+  pictures as you started a download, finishing that search wiped "Waiting for permission…" or
+  "Zipping…" off the status line. The download's message now stays until it is done.
+- **No false "something on this page is covering it" when you pick right after opening.** Starting the
+  picker within half a second of opening the reader could bring up that message by mistake.
 
 ## [1.21.1] - 2026-12-23
 

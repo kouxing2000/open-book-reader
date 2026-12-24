@@ -283,7 +283,7 @@ user-visible gain.
 ## 5. Architecture & permissions
 
 ### 5.1 Permission model — no manifest change
-`optional_host_permissions: ["<all_urls>"]` is already declared (ZIP downloads), and
+`optional_host_permissions: ["<all_urls>"]` is already declared (ZIP and EPUB pictures), and
 `chrome.permissions.request` may request any origin subset of it. Auto-open requests only
 the enabled site's origins at rule-creation time. Install-time permissions are untouched;
 the privacy story becomes "runs only when you invoke it — or on sites where you explicitly
@@ -311,7 +311,7 @@ script cannot call `permissions.remove` and clearing in-page would drop the flag
 the grant. Left direct: `OBR.storeAutoRule`, which only turns auto-open on, and the content
 script's local fallback in `_stopAutoHere` (no messaging, no permissions API). `releasableOrigins` returns `[]` (keep the grant) when another auto rule still
 needs it: a sibling on the same host, or a narrower rule running under a `*://*.host/*` grant
-(it asked for nothing of its own, since `contains()` already said yes). A ZIP download asks for
+(it asked for nothing of its own, since `contains()` already said yes). A ZIP or an EPUB asks for
 `*://host/*` per image host, the same string as half a rule's pair, so a release also takes
 back a ZIP grant for images on that host; whether it should is undecided. Origins are HOST-scoped, so
 `host/blog/*` and `host/forum/*` share ONE grant; releasing for one would silently pause the

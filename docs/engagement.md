@@ -121,8 +121,8 @@ window) would otherwise spill into a column the spread count never sees and push
 anything but http(s), and talks to the extension — `externally_connectable` admits only
 `https://openbook.peach-studio.com/*`, and `onMessageExternal` in `background.js` answers four
 messages from that origin: `obr-ping` with the article's URL → `{ok, autoRead}` (autoRead = a grant
-covers THAT article: the all-sites grant or any grant for that site (auto-open, or a ZIP
-download's) — the same origin `openShared` tests,
+covers THAT article: the all-sites grant or any grant for that site (auto-open, or a ZIP's
+or EPUB's) — the same origin `openShared` tests,
 read from permission state, never stored), `obr-allow-shared-links` → the permission page asks for
 all sites (`reason=shared-links`), `obr-auto-open-site` → auto-open turned on for the article's site
 through the context menu's own flow (`enableAutoOpen`: the permission page asks for that site only,

@@ -11,7 +11,7 @@ const CONTENT = path.resolve(__dirname, '..', 'src', 'content');
 // The default-locale message catalog, injected into the page so OBR.t (chrome.i18n)
 // resolves to real English text in the test's MAIN world — which, unlike a real
 // content-script world, has no chrome.i18n. Same reason the storage shim exists.
-const EN_MESSAGES = JSON.parse(
+export const EN_MESSAGES = JSON.parse(
   readFileSync(path.resolve(__dirname, '..', '_locales', 'en', 'messages.json'), 'utf8')
 );
 
@@ -27,6 +27,8 @@ export const CONTENT_FILES = [
   path.join(CONTENT, 'qrcode.js'),   // vendored QR encoder (print branding); loads before reader.js
   path.join(CONTENT, 'turndown.js'), // vendored HTML-to-Markdown converter (⤓ Markdown export)
   READER_JS,
+  path.join(CONTENT, 'zip.js'),    // the EPUB is a ZIP
+  path.join(CONTENT, 'epub.js'),   // the ⤓ EPUB export
   path.join(CONTENT, 'notice.js'), // OBR._notice — the page-level banner reader.js falls back to
 ];
 
@@ -38,7 +40,7 @@ export const GALLERY_FILES = [
 ];
 
 // All modes together (for cross-mode switching tests).
-export const ALL_FILES = [...CONTENT_FILES, path.join(CONTENT, 'zip.js'), GALLERY_JS];
+export const ALL_FILES = [...CONTENT_FILES, GALLERY_JS];
 
 // The auto-open sentinel loads with ONLY settings.js beside it (mirrors the SW's
 // registered-script list and the enable-time injection).
@@ -300,7 +302,7 @@ export async function clickInGallery(page, selector) {
  */
 export function downloadShim() {
   window.__obrMsgs = [];
-  // Two switches that let a test drive the permission-retry path (gallery.js
+  // Two switches that let a test drive the permission-retry path (settings.js
   // retryUntilAnswered) without a real worker:
   //   __obrDeadChannel  — answer with undefined, the way a channel closed by a worker that
   //                       idled out mid-prompt does. Flip it back off to "restart" the worker.

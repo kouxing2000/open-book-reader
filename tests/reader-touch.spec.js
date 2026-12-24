@@ -228,7 +228,7 @@ test('the phone toolbar is one row with every action reachable, and the footer s
     expect(s.barH).toBeLessThan(70);
     expect(s.overflow).toBe(false);
     expect(s.closeRight).toBeLessThanOrEqual(s.vw);
-    expect(s.inMenu.sort()).toEqual(['markdown', 'pick', 'print', 'report', 'settings', 'share']);
+    expect(s.inMenu.sort()).toEqual(['epub', 'markdown', 'pick', 'print', 'report', 'settings', 'share']);
     expect(s.justify).toBe('space-between');
     expect(s.hintOrder).toBe('-1');   // hint left, page count right
   });

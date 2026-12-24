@@ -111,46 +111,8 @@
     });
   }
 
-  function b64ToBytes(b64) {
-    const bin = atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
-
   // The background service worker has the downloads permission + host access for cross-origin fetches.
   const sendSW = (msg) => OBR.sendSW(msg);
-
-  /* Retrying across the worker's death.
-   *
-   * A permission prompt is a human pause; an MV3 worker idles out at ~30s and takes the
-   * sendResponse channel of the request that opened the prompt down with it, so sendSW
-   * resolves null while the prompt is still on screen. A null there means "ask again",
-   * NOT "failed" — the grant, if the user gives one, outlives every worker.
-   *
-   * So re-send the same request with `noPrompt`, which tells the worker to answer from
-   * permission state and never open a second popup: it replies {pending:true} until the
-   * grant lands, then runs the download and answers down that live channel. The page is
-   * the only thing that has to remember the request, and it was never at risk. */
-
-  // Bounded because the gallery is `busy` (buttons disabled) while this runs — long enough
-  // to read a prompt and decide, short enough not to strand someone who walked away.
-  const PERM_WAIT_MS = 120000;
-  const PERM_POLL_MS = 2000;
-
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-  // Resolves the SW's real answer, or null if the wait ran out. `msg` is re-sent verbatim,
-  // so each caller carries its own payload — parallel single-image downloads can't collide.
-  async function retryUntilAnswered(msg) {
-    const deadline = Date.now() + PERM_WAIT_MS;
-    while (Date.now() < deadline) {
-      await sleep(PERM_POLL_MS);
-      const resp = await sendSW(Object.assign({}, msg, { noPrompt: true }));
-      if (resp && !resp.pending) return resp;   // granted and finished, or a real denial
-    }
-    return null;
-  }
 
   /* -------------------------------------------------- state */
   let settings = Object.assign({}, OBR.DEFAULTS);
@@ -1087,40 +1049,13 @@
     return sendSW(msg).then(async (resp) => {
       if (!resp) {
         setStatus(OBR.t('galleryWaitingPermission'));
-        resp = await retryUntilAnswered(msg);
+        resp = await OBR.retryUntilAnswered(msg);
         if (resp && !resp.denied) setStatus(''); // answered: the wait message is done
         else if (!resp) clearStatusIn(6000);     // gave up waiting: let the message go
       }
       if (resp && resp.denied) { setStatus(OBR.t('galleryDownloadsPermissionNeeded')); clearStatusIn(6000); }
       return resp;
     });
-  }
-
-  // A ZIP's pictures, each in its own message, FETCH_LANES at a time: Chrome refuses an extension
-  // message over 64 MiB, so a selection sent back as one reply never arrives past about 48 MB.
-  // Resolves {url, bytes} per picture in order, or null for one that failed. These sends follow
-  // the permission ask and never prompt, so a send with no answer is that picture failing, never
-  // a wait. Resolves null outright once the pictures pass OBR.ZIP_MAX_BYTES: the archive is
-  // built in this page's memory, about three copies of the selection at once, and zip.js is not
-  // ZIP64, so a far larger selection would crash the tab or wrap past 4 GiB into a broken file.
-  const FETCH_LANES = 5;
-  OBR.ZIP_MAX_BYTES = 500 * 1024 * 1024;
-  async function fetchEach(urls) {
-    const out = new Array(urls.length).fill(null);
-    let next = 0, total = 0;
-    const lane = async () => {
-      while (next < urls.length && total <= OBR.ZIP_MAX_BYTES) {
-        const i = next++;
-        const resp = await sendSW({ type: 'obr-fetch-bytes', urls: [urls[i]], noPrompt: true });
-        const r = resp && resp.results && resp.results[0];
-        if (r && r.ok && r.b64) {
-          out[i] = { url: urls[i], bytes: b64ToBytes(r.b64) };
-          total += out[i].bytes.length;
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(FETCH_LANES, urls.length) }, lane));
-    return total > OBR.ZIP_MAX_BYTES ? null : out;
   }
 
   async function batchDownload(asZip) {
@@ -1150,23 +1085,12 @@
         const ok = sent.filter((r) => r && r.ok).length;
         setStatus(ok ? OBR.t('gallerySentCount', [String(ok)]) : OBR.t('galleryDownloadsPermissionNeeded'));
       } else {
-        // The SW fetches the bytes (its host permission gets past CORS) and returns base64. The
-        // first message only asks for the permission, over every picture, and fetches nothing:
-        // it is the one send that can open the prompt, so the only one whose silence can mean a
-        // human is still deciding.
-        const ask = { type: 'obr-fetch-bytes', urls, askOnly: true };
-        let resp = await sendSW(ask);
-        // A null answer means the CHANNEL died, not that the download failed — normally the
-        // worker idling out while the permission prompt waits on a human. Saying "Download
-        // failed" here (as this did) was a lie the user then acted on.
-        if (!resp) {
-          setStatus(OBR.t('galleryWaitingPermission'));
-          resp = await retryUntilAnswered(ask);
-          if (resp && !resp.denied) setStatus(OBR.t('galleryZipping'));
-        }
+        // The SW fetches the bytes (its host permission gets past CORS) and returns base64.
+        const resp = await OBR.askForPictures(urls, () => setStatus(OBR.t('galleryWaitingPermission')));
+        if (resp && !resp.denied) setStatus(OBR.t('galleryZipping'));
         if (resp && resp.denied) { setStatus(withSkipped(OBR.t('galleryImageFetchPermissionNeeded'))); return; }
-        const got = resp ? await fetchEach(urls) : [];
-        if (!got) {
+        const got = resp ? await OBR.fetchPictures(urls, (bytes, url) => ({ url, bytes })) : [];
+        if (got.tooLarge) {
           const mb = String(Math.round(OBR.ZIP_MAX_BYTES / 1048576));
           setStatus(withSkipped(OBR.t('galleryZipTooLarge', [mb])));
           return;
@@ -2118,8 +2042,10 @@
       // auto-scroll's one bottom-retry) clear it too.
       if (!toBottom && active && added === 0) softDone = true;
       if (btn) btn.disabled = false;
-      setStatus(added ? OBR.t('galleryAddedImages', [String(added)]) : (fullyHydrated ? OBR.t('galleryAllImagesLoaded') : ''));
-      clearStatusIn(2500);
+      if (!busy) { // a download that started meanwhile has the status line
+        setStatus(added ? OBR.t('galleryAddedImages', [String(added)]) : (fullyHydrated ? OBR.t('galleryAllImagesLoaded') : ''));
+        clearStatusIn(2500);
+      }
     }
     // The chunk may not have filled the screen, or may have found nothing with the grid's end in view.
     if (!toBottom && active && !allWanted) setTimeout(fillAhead, 0);

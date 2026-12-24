@@ -52,6 +52,7 @@ const REQUIRED_FILES = [
   'src/content/turndown.js', // vendored HTML-to-Markdown converter; missing = ⤓ Markdown does nothing
   'src/content/reader.js',
   'src/content/zip.js',
+  'src/content/epub.js',
   'src/content/gallery.js',
   'src/content/sentinel.js', // auto-open: registered by the SW; missing = silent dead feature
   // Vendored third-party licenses must ship BESIDE their code (Apache-2.0 / MIT both require
@@ -210,7 +211,7 @@ function buildChecklist(manifest, zipFileName, displayName) {
   ].join('\n');
 
   const hostLines = (manifest.optional_host_permissions || manifest.host_permissions || [])
-    .map((h) => `  - **${h}:** Fetch image bytes cross-origin to bundle a user-requested ZIP download (image-gallery mode). Requested on first ZIP download, not at install. No data is sent anywhere.`)
+    .map((h) => `  - **${h}:** Fetch image bytes cross-origin for a file the user asks to save: a ZIP of gallery images, or an article as an EPUB with its pictures. Requested when one first needs it, not at install. No data is sent anywhere.`)
     .join('\n');
 
   return `# Chrome Web Store Submission Checklist
@@ -241,11 +242,11 @@ function buildChecklist(manifest, zipFileName, displayName) {
 ### Privacy & Permissions
 - [ ] Privacy policy URL hosted publicly — https://openbook.peach-studio.com/privacy.html (source: site/privacy.html)
 - [ ] Data-disclosure: no data collected. Network requests happen ONLY on a user action: an image
-      download (chrome.downloads + cross-origin fetch for ZIP), or a problem report sent through the
-      Report page's web form. Disclose accordingly.
+      download (chrome.downloads + cross-origin fetch for ZIP), an article saved as an EPUB
+      (cross-origin fetch for its pictures), or a problem report sent through the Report page's web form. Disclose accordingly.
 - [ ] Permission justifications:
 ${permLines}
-- [ ] Optional host permission justification (requested on first download — install asks for none):
+- [ ] Optional host permission justification (requested when a ZIP or EPUB first needs it — install asks for none):
 ${hostLines}
 
 ### Final Checks

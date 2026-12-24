@@ -39,7 +39,6 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONTENT = path.resolve(HERE, '..', 'src', 'content');
 // background.js's FILES, read from the file so the order (settings defines OBR; reader.style
 // defines OBR._readerCSS; reader needs DEFAULTS + Readability before it runs) cannot drift.
-// zip.js is left out: the proxy has no ZIP-download path.
 const FILES = (() => {
   const src = readFileSync(path.resolve(HERE, '..', 'src', 'background.js'), 'utf8');
   const block = src.match(/const FILES = \[([\s\S]*?)\];/);
@@ -47,7 +46,7 @@ const FILES = (() => {
   if (!files.includes('settings.js') || !files.includes('reader.js')) {
     throw new Error('manual-site-proxy: could not read the engine file list from src/background.js');
   }
-  return files.filter((f) => f !== 'zip.js');
+  return files;
 })();
 
 // A real page has no `chrome.storage`, so without this the engine's settings,

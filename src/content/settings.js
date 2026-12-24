@@ -677,6 +677,137 @@
     });
   };
 
+  /* Retrying across the worker's death.
+   *
+   * A permission prompt is a human pause; an MV3 worker idles out at ~30s and takes the
+   * sendResponse channel of the request that opened the prompt down with it, so sendSW
+   * resolves null while the prompt is still on screen. A null there means "ask again",
+   * NOT "failed" — the grant, if the user gives one, outlives every worker.
+   *
+   * So re-send the same request with `noPrompt`, which tells the worker to answer from
+   * permission state and never open a second popup: it replies {pending:true} until the
+   * grant lands, then runs the download and answers down that live channel. The page is
+   * the only thing that has to remember the request, and it was never at risk. */
+
+  // Bounded because the caller is busy (its buttons do nothing) while this runs — long enough
+  // to read a prompt and decide, short enough not to strand someone who walked away.
+  const PERM_WAIT_MS = 120000;
+  const PERM_POLL_MS = 2000;
+
+  // Resolves the SW's real answer, or null if the wait ran out. `msg` is re-sent verbatim,
+  // so each caller carries its own payload — parallel single-image downloads can't collide.
+  OBR.retryUntilAnswered = async function (msg) {
+    const deadline = Date.now() + PERM_WAIT_MS;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, PERM_POLL_MS));
+      const resp = await OBR.sendSW(Object.assign({}, msg, { noPrompt: true }));
+      if (resp && !resp.pending) return resp;   // granted and finished, or a real denial
+    }
+    return null;
+  };
+
+  /* Pictures packed into a file, by the gallery's ZIP and the reader's EPUB, in two steps.
+   *
+   * First the permission, over every picture at once and fetching nothing: it is the one send
+   * that can open the prompt, so the only one whose silence can mean a human is still deciding.
+   * `onWait` runs when that happens. Resolves the worker's answer ({ok} or {denied}), or null
+   * when the wait ran out. */
+  OBR.askForPictures = async function (urls, onWait) {
+    const ask = { type: 'obr-fetch-bytes', urls, askOnly: true };
+    const resp = await OBR.sendSW(ask);
+    if (resp) return resp;
+    onWait();
+    return OBR.retryUntilAnswered(ask);
+  };
+
+  // Then the pictures, each in its own message, FETCH_LANES at a time: Chrome refuses an extension
+  // message over 64 MiB, so a selection sent back as one reply never arrives past about 48 MB.
+  // Resolves what `use(bytes, url)` made of each picture, in order, or null for one that did not
+  // arrive or that `use` threw on. These sends never prompt, so one with no answer is that picture
+  // failing, never a wait. Past OBR.ZIP_MAX_BYTES it stops and marks the list `tooLarge`: an
+  // archive is built in this page's memory, about three copies of the selection at once, and
+  // zip.js is not ZIP64, so a far larger one would crash the tab or wrap past 4 GiB into a broken
+  // file.
+  function fromBase64(b64) {
+    const bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  // The second try, for a picture its site refused the worker: some picture hosts turn away a
+  // request that names no page (no Referer), and a worker's never does. A fetch from here names
+  // the page, as its <img> did, and needs the host to let any page read the file (CORS). Only when
+  // the site itself said no: a "no" to the prompt, or an address the worker will not touch, is not
+  // gone around, so a reply that a redirect brought from another host is thrown away. It gives up
+  // when nothing has arrived for PAGE_FETCH_MS, the body included: the caller's button is dead
+  // until the last picture has an answer. A slow line that keeps moving is waited for.
+  OBR.PAGE_FETCH_MS = 30000;
+  const NO_REPLY = new Error('no reply');
+  OBR.readFromPage = async function (url) {
+    const stop = new AbortController();
+    let timer;
+    const wait = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), OBR.PAGE_FETCH_MS); };
+    wait();
+    try {
+      const res = await fetch(url, { credentials: 'omit', signal: stop.signal })
+        .catch((e) => { throw stop.signal.aborted ? NO_REPLY : e; });
+      if (!res.ok || /^text\/html/i.test(res.headers.get('content-type') || '')) throw new Error('refused: ' + res.status);
+      if (hostOf(res.url) !== hostOf(url)) throw new Error('answered by another host');
+      const body = res.body.getReader(), parts = [];
+      for (;;) {
+        wait();
+        const { done, value } = await body.read();
+        if (done) break;
+        parts.push(value);
+      }
+      return new Uint8Array(await new Blob(parts).arrayBuffer());
+    } finally { clearTimeout(timer); }
+  };
+  const hostOf = (url) => { try { return new URL(url, document.baseURI).hostname; } catch (e) { return ''; } };
+  // The sites this page keeps its own address from, by a referrer policy on the page or on one of
+  // their pictures. A request from here would give it away, in its Origin header if not in its
+  // Referer, so they get no second try. Returns whether `host` is one.
+  function sitesKeptFrom() {
+    const hides = (policy, host) => /^(no-referrer|never)$/i.test(policy.trim())
+      || (/^same-origin$/i.test(policy.trim()) && host !== location.hostname);
+    const page = Array.from(document.querySelectorAll('meta[name="referrer" i]'), (m) => m.content).pop() || '';
+    const hosts = new Set();
+    document.querySelectorAll('img[referrerpolicy]').forEach((img) => {
+      for (const url of [img.currentSrc || img.src, ...OBR.lazyImageUrls(img)].filter(Boolean)) {
+        if (hides(img.referrerPolicy, hostOf(url))) hosts.add(hostOf(url));
+      }
+    });
+    return (host) => hides(page, host) || hosts.has(host);
+  }
+  const FETCH_LANES = 5;
+  OBR.ZIP_MAX_BYTES = 500 * 1024 * 1024;
+  OBR.fetchPictures = async function (urls, use) {
+    const out = new Array(urls.length).fill(null);
+    const keptFrom = sitesKeptFrom();
+    const silent = new Set(); // sites that sent a request from here no reply at all: asked once, not once per picture
+    let next = 0, total = 0;
+    const lane = async () => {
+      while (next < urls.length && total <= OBR.ZIP_MAX_BYTES) {
+        const i = next++;
+        const resp = await OBR.sendSW({ type: 'obr-fetch-bytes', urls: [urls[i]], noPrompt: true });
+        const r = resp && resp.results && resp.results[0];
+        const host = hostOf(urls[i]);
+        const again = r && r.refused && !keptFrom(host) && !silent.has(host);
+        if (!r || !(r.ok || again)) continue; // no access to that site, no answer, or no picture
+        try {
+          const bytes = r.ok ? fromBase64(r.b64 || '') : await OBR.readFromPage(urls[i]);
+          if (!bytes.length) continue; // an empty file is no picture
+          total += bytes.length;
+          out[i] = await use(bytes, urls[i]);
+        } catch (e) { // refused, out of time, or no picture in it: null
+          if (e === NO_REPLY) silent.add(host);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(FETCH_LANES, urls.length) }, lane));
+    out.tooLarge = total > OBR.ZIP_MAX_BYTES;
+    return out;
+  };
+
   // Full screen for both reading overlays (each toolbar's button; F in the reader). The PAGE goes
   // full screen, never an overlay host: both hosts sit under <html>, so the Text ⇄ Images switch
   // keeps it, and the page-level banner and chips stay on screen. Each engine's video checks read

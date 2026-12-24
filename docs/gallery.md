@@ -6,8 +6,8 @@
 
 Everything specific to image mode: how images are collected from a lazy page, the two
 layouts and why each exists, the lightbox, plain-source videos, the avatar/noise filter, and
-the ZIP download path (one of the extension's two network features; the other is the Report
-page's web form).
+the ZIP download path (saving pictures, here or into an EPUB, is one of the extension's two
+network features; the other is the Report page's web form).
 
 ## Lazy / progressive images
 
@@ -281,7 +281,8 @@ gallery is filtered; the reader is untouched.
 
 ## Gallery downloads
 
-**Gallery downloads** (one of two network features; the other is the Report page's web form): content scripts can't call `chrome.downloads` or
+**Gallery downloads** (with the reader's EPUB, whose pictures take the same path, one of two network
+features; the other is the Report page's web form): content scripts can't call `chrome.downloads` or
 fetch cross-origin, so `gallery.js` messages `background.js` — `obr-download-one` →
 `chrome.downloads.download` (no host perm needed); `obr-fetch-bytes` → SW `fetch` (needs
 `host_permissions`, sent with `credentials:'omit'` so no logged-in content is captured; an image
@@ -303,10 +304,32 @@ every per-site row, so silently escalating to it made the card useless.
 past about 48 MB of pictures, and the page read the silent channel as a permission wait. The ZIP
 first sends `{ askOnly: true }` over every URL: the permission ask, which fetches nothing and is
 the only send that can open the prompt, so the only one whose `null` waits (`retryUntilAnswered`).
-Then `fetchEach` asks for each picture with `noPrompt`, `FETCH_LANES` at a time, and turns its
+The two steps are `OBR.askForPictures` and `OBR.fetchPictures` in `settings.js`, shared with the EPUB.
+The second asks for each picture with `noPrompt`, `FETCH_LANES` at a time, and turns its
 bytes into a `Uint8Array` as it lands; a `null` there is that picture failing. The worker's
 `fitReply` fails any picture that would push a reply past `REPLY_MAX` (background.js), so a
 picture too big to travel alone lands in the failed count instead of breaking the reply. The
 archive is built in the page's memory and `zip.js` is not ZIP64, so a selection past
 `OBR.ZIP_MAX_BYTES` stops with `galleryZipTooLarge` and saves nothing.
+
+**A picture its site refuses the worker is fetched from the page** (`readFromPage`). Some picture
+hosts turn away a request that names no page (no `Referer`), and a worker's never does; the page's
+own request names it, as its `<img>` did, and is readable where the host allows any page to read the
+file (CORS). The worker marks such an answer `refused`, and only that one is tried again: a "no" to
+the prompt, or an address the worker will not touch (`isBlockedTarget`), stays a failure. So does an
+answer with no bytes in it, from either side. The second try has its own limits:
+
+- **30 seconds with nothing arriving, body included** (`PAGE_FETCH_MS`): the page's request has nothing
+  like the worker's own lifetime to end it, and the ZIP button waits for the last picture. A slow
+  picture that keeps coming is waited for. A site that sent no reply at all is not asked again in that
+  download.
+- **The answer must come from the site that was asked.** A redirect is followed by the browser before
+  a script can see it, so an answer from another host is thrown away: it may be one the worker would
+  not touch, or a site the user gave no access to.
+- **Not where the page keeps its address from the site** (`sitesKeptFrom`): a `no-referrer` or
+  `same-origin` policy in the page's `<meta name="referrer">`, or on an `<img>` of that site
+  (`same-origin` does not keep it from the page's own site, so a picture there is tried). Even
+  without a `Referer` the request would name the page's site in its `Origin` header. A policy the
+  page's server sends as an HTTP header is not readable from a script; there the second try goes out
+  without a `Referer` and with that `Origin`.
 

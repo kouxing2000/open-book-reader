@@ -839,6 +839,22 @@ test.describe('gallery downloads', () => {
     expect(seen.slice(seen.lastIndexOf('Waiting for permission…') + 1)).toContain('Zipping…');
   });
 
+  test('a page sweep that ends during a download leaves the download\'s message up', async ({ page }) => {
+    await page.evaluate(async () => {
+      window.__obrDeadChannel = true;
+      const $ = (sel) => document.getElementById('obr-gallery-host').shadowRoot.querySelector(sel);
+      $('.selall-cb').click();
+      // Load all, disabled while its sweep runs. In one go: on a page this short the sweep is over
+      // before a second click could come from the test.
+      while (!$('.rescan').disabled) { $('.rescan').click(); await new Promise((r) => setTimeout(r, 0)); }
+      $('.dl-zip').click();
+    });
+    await expect.poll(() => galleryState(page).then((s) => s.status)).toContain('Waiting');
+    const sweeping = () => page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.rescan').disabled);
+    await expect.poll(sweeping, { timeout: 20000 }).toBe(false);
+    expect((await galleryState(page)).status).toContain('Waiting');
+  });
+
   test('a pending answer keeps waiting — only a real answer ends the wait', async ({ page }) => {
     // The worker replies {pending:true} while the prompt is still on screen. Without the
     // pending check that reads as a successful response carrying no results, i.e. a failure.
@@ -868,6 +884,33 @@ test.describe('gallery downloads', () => {
     expect(await page.evaluate(() => window.__obrStatuses)).not.toContain('Waiting for permission…');
     const fetches = (await sentMessages(page)).filter((m) => m.type === 'obr-fetch-bytes' && !m.askOnly);
     expect(fetches.flatMap((m) => m.urls)).toHaveLength(6); // each picture asked for once
+  });
+
+  test('a picture that arrives empty, or not at all, is counted as failed and the ZIP is still saved', async ({ page }) => {
+    // The first answer has no bytes in it. The second site refuses the worker, then starts to
+    // answer the page's own request and never ends.
+    await page.evaluate(() => {
+      OBR.PAGE_FETCH_MS = 400; // 30 seconds for real
+      const real = chrome.runtime.sendMessage, urls = [];
+      chrome.runtime.sendMessage = (msg, cb) => {
+        if (msg.type !== 'obr-fetch-bytes' || msg.askOnly) return real(msg, cb);
+        const url = msg.urls[0];
+        if (urls.indexOf(url) < 0) urls.push(url);
+        const n = urls.indexOf(url);
+        if (n > 1) return real(msg, cb);
+        setTimeout(() => cb({ results: [n ? { url, ok: false, refused: true } : { url, ok: true, b64: '' }] }), 0);
+      };
+      const fetched = window.__obrFetched = [], net = globalThis.fetch;
+      globalThis.fetch = async (u, o) => {
+        fetched.push(u);
+        return Object.defineProperty(await net('/epub/wide.jpg?stall', o), 'url', { value: u });
+      };
+    });
+    await clickInGallery(page, '.selall-cb');
+    await clickInGallery(page, '.dl-zip');
+    await expect.poll(() => galleryState(page).then((s) => s.status)).toBe('Done — 4 saved, 2 failed');
+    expect(await page.evaluate(() => window.__obrFetched.length)).toBe(1); // an empty answer is no refusal: not tried again
+    expect(await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.dl-zip').disabled)).toBe(false);
   });
 
   test('a selection past the ZIP cap stops with a plain "too large", and saves nothing', async ({ page }) => {
@@ -3199,6 +3242,33 @@ test.describe('ZIP download SSRF hardening (service-worker fetchBytesBase64)', (
       finally { self.fetch = realFetch; }
     });
     expect(verdict).toBe('rejected');
+  });
+
+  test('says a site refused only for the site\'s own answer, never for an address the worker will not touch', async ({ serviceWorker }) => {
+    // `refused` is what lets the page try the picture itself (settings.js fetchPictures).
+    const out = await serviceWorker.evaluate(async () => {
+      const realFetch = self.fetch;
+      const ask = (url, status, landed) => {
+        self.fetch = () => {
+          const r = new Response('no', { status });
+          Object.defineProperty(r, 'url', { value: landed || url });
+          return Promise.resolve(r);
+        };
+        return new Promise((ok) => runDownload({ type: 'obr-fetch-bytes', urls: [url] }, (resp) => ok(resp.results[0]), null));
+      };
+      try {
+        return [
+          await ask('https://example.test/pic.png', 403),
+          await ask('http://192.168.1.1/pic.png', 403),
+          await ask('https://example.test/moved.png', 404, 'http://127.0.0.1:8080/admin'),
+        ];
+      } finally { self.fetch = realFetch; }
+    });
+    expect(out).toEqual([
+      { url: 'https://example.test/pic.png', ok: false, refused: true },
+      { url: 'http://192.168.1.1/pic.png', ok: false, refused: false },
+      { url: 'https://example.test/moved.png', ok: false, refused: false },
+    ]);
   });
 
   test('rejects an HTML body so a document cannot be archived as an image', async ({ serviceWorker }) => {

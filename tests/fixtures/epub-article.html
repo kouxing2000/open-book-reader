@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <!-- The article the EPUB export is checked on: every shape an e-book checker is strict about and a
+       browser is not (a block inside <b>, a list straight inside a list, a level gap, a repeated
+       id), and one picture of each format, one that is refused and one that is broken. -->
+  <title>Lamps: "why" a/b\c &lt;how&gt; d|e? *now*</title>
+  <meta name="author" content="Mara &amp; Finn Holt">
+</head>
+<body>
+<article>
+  <h1>Lamps: "why" a/b\c &lt;how&gt; d|e? *now*</h1>
+  <p class="byline" rel="author">Mara &amp; Finn Holt</p>
+  <p>The lamp room sits at the top of the tower, and every evening the keeper climbs the stairs with a can of oil, a <b>bold</b> temper and an <em>even</em> hand. <u>Nobody</u> hurries on those stairs, and nobody has fallen down them either.<sup id="ref1"><a href="#fn1">1</a></sup></p>
+  <p>A link <a href="http://example.test/find me?q=oil lamp&amp;p=2">with a space</a>, a link <a href="notes/keeper.html">to the notes</a>, a link <a href="#nowhere">to a place outside this story</a>, and a control&#1; character that a book may not hold.</p>
+  <h2 id="oil">Oil &amp; wick</h2>
+  <p>The oil comes by boat in spring, twelve cans at a time, and the wick is trimmed with the same pair of scissors that has hung beside the door for forty years.</p>
+  <h4>Trimming, step by step</h4>
+  <ol start="3">
+    <li>Wait until the glass is cold.
+      <ul>
+        <li>Cold to the hand, that is.</li>
+        <ul><li>Not merely cool.</li></ul>
+      </ul>
+    </li>
+    <li><p>Cut the wick straight across.</p><p>Then cut it once more.</p></li>
+  </ol>
+  <h3>What the boat brings</h3>
+  <table>
+    <caption>Spring deliveries</caption>
+    <thead><tr><th>Item</th><th>Cans</th></tr></thead>
+    <tbody>
+      <tr><td>Oil</td><td>12</td></tr>
+      <tr><td colspan="2"><p>Wicks come in a paper bag.</p><p>Matches come in a tin.</p></td></tr>
+    </tbody>
+  </table>
+  <blockquote>“A lamp is a promise,” the keeper says, “and a dark one is a broken promise.”</blockquote>
+  <pre><code>light(lamp);
+if (lamp.dark &amp;&amp; !storm) {
+  climb();
+}</code></pre>
+  <b><p>This whole line is bold because the page put the paragraph inside the mark, not the other way round.</p></b>
+  <a href="/story/two"><div>A card that is one big link</div><div>and has two lines in it</div></a>
+  <p><font color="#333">An old tag</font> and <span id="twice">a repeated</span> <span id="twice">id</span>.</p>
+  <h2>Pictures from the gallery rail</h2>
+  <figure><img src="epub/lake.webp" alt="The lake at dusk"><figcaption>The lake, seen from the rail</figcaption></figure>
+  <p>The first picture is the lake. The next ones were taken over the same week, each with a different camera, which is why no two of them are in the same format.</p>
+  <p><img src="epub/lake.avif" alt="The lake again"></p>
+  <p><img src="epub/lake-progressive.jpg" alt="The lake, a third time"></p>
+  <p><img src="epub/blink.gif" alt="The signal lamp blinking"></p>
+  <p><img src="epub/peak.svg" alt="The hill behind the tower"></p>
+  <p><img src="epub/wide.jpg" alt="The whole bay"></p>
+  <p>The same lake once more, so the book should hold it only once: <img src="epub/lake.webp" alt="The lake, repeated"></p>
+  <p>This one was drawn by hand, straight into the page: <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" role="img" aria-label="A small sun"><circle cx="24" cy="24" r="20" fill="#e2a020"/></svg></p>
+  <p><img src="long-picture.svg" alt="The stairs, top to bottom"></p>
+  <p><img src="epub/lake.webp?hotlink" alt="The lake, from a host that asks who sent you"></p>
+  <p>Two pictures never arrive. One is broken on the server, and one lives on a site that says no to visitors.</p>
+  <p><img src="epub/broken.png" alt="A lamp nobody could draw"></p>
+  <figure><img src="//REFUSED/epub/wide.jpg"><figcaption>The bay, from a site that says no</figcaption></figure>
+  <details><summary>How long a can lasts</summary><p>A full can lasts nine nights in summer and five in winter, when the lamp is lit before supper.</p></details>
+  <dl><dt>Gallery</dt><dd>The walkway around the lamp room.</dd><dt>Lantern</dt><dd>The glass case that keeps the wind off.</dd></dl>
+  <hr>
+  <p>That is the whole of the work, and it is done again every evening, with the same scissors and the same can, by whoever holds the key to the tower that year.</p>
+  <ol><li id="fn1">Not since the rope was put in, at least. <a href="#ref1">Back</a></li></ol>
+</article>
+<script>
+  // The refused picture lives on another host: the same server under its other name.
+  for (const i of document.querySelectorAll('img[src*="REFUSED"]')) i.src = location.protocol + '//127.0.0.1:' + (location.port || 80) + '/epub/wide.jpg';
+</script>
+</body>
+</html>

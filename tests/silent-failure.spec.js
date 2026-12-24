@@ -100,6 +100,20 @@ test('z-fight, late widget: the one ordering z-index cannot win is DETECTED and 
   expect(meta.failure).toEqual({ state: 'covered', by: 'div#late-chat-widget z=2147483647' });
 });
 
+test('a block picked right after opening: the reader is hidden on purpose, and nothing is reported', async ({ page }) => {
+  await gotoFixture(page, 'hostile-page.html');
+  await injectReader(page);
+  await openText(page);
+  await page.keyboard.press('i'); // before the paint check, 400ms after opening, has run
+  expect((await observe(page)).readerShown).toBe(false); // the picker is up, over the page itself
+  await page.waitForTimeout(600);
+  expect(await noticeText(page)).toBe('');
+  await page.keyboard.press('Escape');
+  // The check was put off, not dropped: it runs once the reader is back.
+  await expect.poll(() => page.evaluate(() => globalThis.OBR._paintCheck)).toEqual({ state: 'ok', by: '' });
+  expect(await noticeText(page)).toBe('');
+});
+
 test('wipe: a re-render of <html> deletes the reader host — and it puts itself back', async ({ page }) => {
   await gotoFixture(page, 'hostile-page.html?mode=wipe');
   await injectReader(page);

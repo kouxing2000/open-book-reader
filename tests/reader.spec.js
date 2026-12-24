@@ -5961,3 +5961,178 @@ test.describe('emphasis set with inline styles', () => {
     expect(out.printed).toMatch(/<u>.*write the date on every one.*<\/u>/);
   });
 });
+
+/* The picker from the keyboard: the page it runs on is what the keys must never reach. */
+test.describe('picking a block with the keyboard', () => {
+  // The id of the block shown, read from the box itself: the element whose edges it is drawn on.
+  const shown = (page) => page.evaluate(() => {
+    const sr = document.getElementById('obr-pick-host').shadowRoot, box = sr.querySelector('.obr-pickbox');
+    if (box.hidden) return null;
+    const near = (a, b) => Math.abs(parseFloat(a) - b) < 1;
+    const el = Array.from(document.querySelectorAll('main, main *, header *, nav *, #cookies *')).find((e) => {
+      const r = e.getBoundingClientRect();
+      return near(box.style.top, r.top) && near(box.style.left, r.left) && near(box.style.height, r.height) && near(box.style.width, r.width);
+    });
+    return el ? el.id || el.localName : 'no element';
+  });
+  const start = async (page) => {
+    await openReader(page);
+    await page.keyboard.press('i');
+    await expect.poll(() => page.evaluate(() => {
+      const h = document.getElementById('obr-pick-host');
+      return !!h && getComputedStyle(h).display !== 'none';
+    })).toBe(true);
+    await page.evaluate(() => { heard.length = 0; }); // the I that opened the picker is not under test
+  };
+  const press = async (page, key, times = 1) => { for (let i = 0; i < times; i++) await page.keyboard.press(key); };
+
+  test.beforeEach(async ({ page }) => {
+    await gotoFixture(page, 'picker-keys.html');
+    await injectReader(page);
+  });
+
+  test('it opens on the first paragraph in view, not on a menu, a sticky header or a cookie bar', async ({ page }) => {
+    await start(page);
+    expect(await shown(page)).toBe('one');
+  });
+
+  test('further down the page it opens on the paragraph that is there', async ({ page }) => {
+    await page.evaluate(() => window.scrollTo(0, document.getElementById('far').offsetTop - 300));
+    await start(page);
+    expect(await shown(page)).toBe('far');
+  });
+
+  test('→ and ← walk the blocks in page order and back, each scrolled into view', async ({ page }) => {
+    await start(page);
+    const walk = async (key, n) => {
+      const seen = [];
+      for (let i = 0; i < n; i++) {
+        await page.keyboard.press(key);
+        const id = await shown(page);
+        const r = await page.evaluate((x) => { const b = document.getElementById(x).getBoundingClientRect(); return { top: b.top, bottom: b.bottom, vh: innerHeight }; }, id);
+        expect(r.top, id + ' starts below the bar').toBeGreaterThanOrEqual(40);
+        expect(id === 'tall' || r.bottom <= r.vh, id + ' ends in view').toBe(true);
+        seen.push(id);
+      }
+      return seen;
+    };
+    expect(await walk('ArrowRight', 9)).toEqual(['two', 'li2', 'li3', 'code', 'table', 'fig', 'far', 'tall', 'last']);
+    await press(page, 'ArrowRight');
+    expect(await shown(page)).toBe('last');                      // the end: it stays
+    expect(await walk('ArrowLeft', 11)).toEqual(['tall', 'far', 'fig', 'table', 'code', 'li3', 'li2', 'two', 'one', 'short', 'title']);
+  });
+
+  test('↑ widens, → from the wide box goes past all of it, ↓ narrows', async ({ page }) => {
+    await start(page);
+    await press(page, 'ArrowRight', 2);
+    expect(await shown(page)).toBe('li2');
+    await press(page, 'ArrowUp', 2);
+    expect(await shown(page)).toBe('li1');
+    await press(page, 'ArrowRight');
+    expect(await shown(page)).toBe('li3');
+    await press(page, 'ArrowUp', 2);
+    expect(await shown(page)).toBe('story');
+    await press(page, 'ArrowDown');
+    expect(await shown(page)).toBe('title');
+  });
+
+  test('in a narrow window the hint takes the lines it needs, and no block hides under it', async ({ page }) => {
+    await page.setViewportSize({ width: 412, height: 700 });
+    await start(page);
+    const bar = await page.evaluate(() => {
+      const b = document.getElementById('obr-pick-host').shadowRoot.querySelector('.obr-pickbar'), t = b.querySelector('span').getBoundingClientRect();
+      return { bottom: b.getBoundingClientRect().bottom, textTop: t.top, textBottom: t.bottom };
+    });
+    expect(bar.textTop).toBeGreaterThanOrEqual(0);
+    expect(bar.textBottom).toBeLessThanOrEqual(bar.bottom);
+    expect(bar.bottom).toBeGreaterThan(48); // it did wrap
+    await press(page, 'ArrowRight', 8);
+    for (let i = 0; i < 8; i++) {
+      const id = await shown(page);
+      expect(await page.evaluate((x) => document.getElementById(x).getBoundingClientRect().top, id), id).toBeGreaterThanOrEqual(bar.bottom);
+      await press(page, 'ArrowLeft');
+    }
+  });
+
+  test('in a narrow window the block\'s name stays clear of the hint too', async ({ page }) => {
+    await page.setViewportSize({ width: 412, height: 700 });
+    await start(page);
+    const at = await page.evaluate(() => { // a block that runs up under the bar
+      const tall = document.getElementById('tall');
+      window.scrollTo(0, tall.getBoundingClientRect().top + scrollY + 100);
+      const r = tall.getBoundingClientRect();
+      return { x: r.left + 40, y: 300 };
+    });
+    await page.mouse.move(at.x, at.y);
+    expect(await shown(page)).toBe('tall');
+    const box = await page.evaluate(() => {
+      const sr = document.getElementById('obr-pick-host').shadowRoot;
+      return { bar: sr.querySelector('.obr-pickbar').getBoundingClientRect().bottom, name: sr.querySelector('.obr-picklabel').getBoundingClientRect().top };
+    });
+    expect(box.bar).toBeGreaterThan(48); // the hint did wrap
+    expect(box.name).toBeGreaterThanOrEqual(box.bar);
+  });
+
+  test('Enter held down on ⌖ Pick opens the picker and picks nothing', async ({ page }) => {
+    await openReader(page);
+    await page.locator('#obr-host >> .obr-controls [data-act="pick"]').focus();
+    for (let i = 0; i < 4; i++) await page.keyboard.down('Enter'); // the first press, then its repeats
+    expect(await shown(page)).toBe('one');
+    expect((await readState(page)).hostDisplay).toBe('none');
+    await page.keyboard.up('Enter');
+    await press(page, 'Enter'); // a press of its own reads the block
+    await expect.poll(() => readState(page).then((s) => s.hostDisplay)).not.toBe('none');
+    expect((await readState(page)).contentText).not.toContain('The bells are older');
+  });
+
+  test('Enter reads the block shown', async ({ page }) => {
+    await start(page);
+    await press(page, 'ArrowRight');
+    await press(page, 'Enter');
+    await expect.poll(() => readState(page).then((s) => s.contentText)).toContain('The bells are older');
+    const s = await readState(page);
+    expect(s.contentText).not.toContain('Every Sunday');
+    expect(s.hostDisplay).not.toBe('none');
+  });
+
+  test('Esc brings the reader back unchanged', async ({ page }) => {
+    await start(page);
+    await press(page, 'ArrowRight');
+    await press(page, 'Escape');
+    await expect.poll(() => readState(page).then((s) => s.hostDisplay)).not.toBe('none');
+    expect((await readState(page)).contentText).toContain('Every Sunday');
+  });
+
+  test('the page hears none of the keys, down, pressed or up', async ({ page }) => {
+    await start(page);
+    // A landmark: the listeners do hear a key the picker has no use for.
+    await press(page, 'x');
+    expect(await page.evaluate(() => heard.splice(0))).toContain('keydown x');
+    for (const key of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'Escape']) await press(page, key);
+    expect(await page.evaluate(() => heard)).toEqual([]);
+    await start(page);
+    await press(page, 'Enter');
+    expect(await page.evaluate(() => heard)).toEqual([]);
+  });
+
+  test('moving the mouse takes over, and the keys go on from there', async ({ page }) => {
+    await start(page);
+    const at = await page.evaluate(() => { const r = document.getElementById('li3').getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; });
+    await page.mouse.move(at.x, at.y);
+    expect(await shown(page)).toBe('li3');
+    await press(page, 'ArrowRight');
+    expect(await shown(page)).toBe('code');
+  });
+
+  test('with Alt, Ctrl or Cmd held the keys stay the browser\'s, and Enter on Cancel cancels', async ({ page }) => {
+    await start(page);
+    // Dispatched, not pressed: the browser itself would go back a page on Alt+←.
+    expect(await page.evaluate(() => ['altKey', 'ctrlKey', 'metaKey'].map((mod) => document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowLeft', [mod]: true, bubbles: true, cancelable: true, composed: true }))))).toEqual([true, true, true]);
+    expect(await shown(page)).toBe('one');
+    await page.evaluate(() => document.getElementById('obr-pick-host').shadowRoot.querySelector('.obr-pickcancel').focus());
+    await press(page, 'Enter');
+    await expect.poll(() => readState(page).then((s) => s.hostDisplay)).not.toBe('none');
+    expect((await readStatus(page)).label).toBe(''); // cancelled: nothing was picked
+  });
+});

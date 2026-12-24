@@ -24,7 +24,8 @@ const FILES = [
   'src/content/qrcode.js',       // vendored qrcode-generator (MIT); the print branding QR
   'src/content/turndown.js',     // vendored Turndown (MIT); the ⤓ Markdown export
   'src/content/reader.js',       // text engine; exposes OBR.toggle()
-  'src/content/zip.js',          // OBR._buildZip (used by gallery's ZIP download)
+  'src/content/zip.js',          // OBR._buildZip (the gallery's ZIP download and the EPUB)
+  'src/content/epub.js',         // the ⤓ EPUB export's book and pictures (OBR._buildEpub)
   'src/content/gallery.js',      // image-gallery mode; exposes OBR.toggleGallery()
   'src/content/notice.js'        // OBR._notice — the page-level banner (reader.js paint check)
 ];
@@ -1024,7 +1025,7 @@ function senderHost(sender) {
 
 async function fetchBytesBase64(url, ownHost) {
   // These URLs are page-supplied <img> src values, so a hostile/compromised page can
-  // seed them. The ZIP "download all" fetches each in the service worker after the
+  // seed them. A ZIP or an EPUB fetches each in the service worker after the
   // on-demand host grant, so harden against SSRF:
   //   1. Protocol allowlist — only http(s). Blocks file:/blob:/data:/chrome:/ftp:, so
   //      a crafted <img src="file:///etc/passwd"> can't route a local file into the ZIP.
@@ -1052,10 +1053,10 @@ async function fetchBytesBase64(url, ownHost) {
   if (isBlockedTarget(parsed.hostname, ownHost)) throw new Error('blocked host: ' + parsed.hostname);
 
   const res = await fetch(url, { credentials: 'omit' });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
   let landed;
   try { landed = new URL(res.url); } catch (e) { landed = parsed; }
   if (isBlockedTarget(landed.hostname, ownHost)) throw new Error('blocked host after redirect: ' + landed.hostname);
+  if (!res.ok) throw Object.assign(new Error('HTTP ' + res.status), { refused: true });
   const ctype = (res.headers.get('content-type') || '').toLowerCase();
   if (ctype.startsWith('text/html')) throw new Error('not an image: ' + ctype);
 
@@ -1118,18 +1119,18 @@ function runDownload(msg, sendResponse, sender) {
       () => { void chrome.runtime.lastError; sendResponse({ ok: true }); }
     );
   } else if (msg.type === 'obr-fetch-bytes') {
-    // The gallery's first message only asks for the permission, over every picture at once.
+    // The first message only asks for the permission, over every picture at once.
     if (msg.askOnly) return sendResponse({ ok: true });
     runPool(msg.urls, FETCH_CONCURRENCY, async (url) => {
       try { return { url, ok: true, b64: await fetchBytesBase64(url, ownHost) }; }
-      catch (e) { return { url, ok: false }; }
+      catch (e) { return { url, ok: false, refused: !!e.refused }; } // refused: the site itself said no
     }).then((results) => sendResponse({ results: fitReply(results) }), () => sendResponse({ results: [] }));
   }
 }
 
 // Chrome refuses an extension message over 64 MiB (measured in tests/gallery.spec.js), and a
 // reply that size never reaches the page at all. So a picture that would push a reply past
-// REPLY_MAX comes back as failed instead. The gallery asks for one picture per message, so in
+// REPLY_MAX comes back as failed instead. The page asks for one picture per message, so in
 // practice this turns away only a picture too big to travel alone (over 36 MiB).
 const REPLY_MAX = 48 * 1024 * 1024; // characters of base64, with room left for the URLs and JSON
 function fitReply(results) {
@@ -1148,7 +1149,7 @@ function fitReply(results) {
  * download needs a permission we don't yet hold, we open a tiny extension page
  * (src/permission.html) where the user's click IS a genuine gesture that can call
  * permissions.request. Each action asks only for what it needs: a single download
- * needs `downloads`; a ZIP needs cross-origin `<all_urls>` to fetch the bytes. */
+ * needs `downloads`; a ZIP or an EPUB needs host access to fetch the bytes. */
 function permsFor(msg, ownHost) {
   const type = msg && msg.type;
   if (type === 'obr-download-one') return { permissions: ['downloads'] };
@@ -1306,7 +1307,7 @@ chrome.windows.onRemoved.addListener((id) => {
 // here. It can ask four things, and nothing else:
 // - obr-ping: "installed?", plus whether a grant already covers the shared article (autoRead):
 //   the all-sites grant (the "every shared link" opt-in) or any grant for that site (auto-open
-//   there, or one given for a ZIP download). It is read from permission state, never stored:
+//   there, or one given for a ZIP or an EPUB). It is read from permission state, never stored:
 //   revoking the grant in Options turns it off.
 // - obr-allow-shared-links: show the permission page asking for all sites.
 // - obr-auto-open-site: turn on auto-open for the shared article's site, the same flow as the

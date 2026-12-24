@@ -76,7 +76,7 @@
    * Grant state lives in CHROME, not in our settings, so it changes behind this page's back
    * (chrome://extensions, or the list below). Two different SCOPES reach us:
    *   auto-open      -> OBR.originsForRule(match)  e.g. *://site.com/* + *://www.site.com/*
-   *   ZIP download   -> the image origins themselves   (background.js permsFor(msg))
+   *   ZIP or EPUB    -> the image origins themselves   (background.js permsFor(msg))
    * Neither is broad by default, but `<all_urls>` is still reachable via the permission popup's
    * explicit "Allow all sites instead", and it COVERS every per-site pattern — once held, a
    * per-rule contains() reports "granted" for EVERY site. That's why this card lists what
@@ -617,8 +617,8 @@
 
   // The per-row Auto-open checkbox. Checking asks for the site permission first (a
   // denied prompt reverts the box); unchecking clears the flag, and persistRules hands the site
-  // permission back. A ZIP download asks for `*://host/*` per image host, the same string as
-  // half of this pair, and `remove` is pattern-exact, so the release also takes back a ZIP
+  // permission back. A ZIP or an EPUB asks for `*://host/*` per image host, the same string as
+  // half of this pair, and `remove` is pattern-exact, so the release also takes back such a
   // grant for images on this host. The revoke is VERIFIED before it's reported: under a broad
   // <all_urls> grant the per-site removal is a no-op, and claiming "removed" then would lie.
   // Rules whose host part can't form a Chrome match pattern (a mid-host `*`) can't auto-open:
@@ -645,7 +645,7 @@
           (saved) => { if (onCommit) onCommit(on); if (after) after(saved); }
         );
         if (!cb.checked) { commit(false); return; } // persistRules releases once the write lands
-        // Don't ask for access we already have. A broad all-sites grant (from a ZIP download)
+        // Don't ask for access we already have. A broad all-sites grant (from a picture prompt)
         // already covers this site, and requesting anyway makes Chrome record a REDUNDANT
         // per-site entry that then shows up as its own Site access row beside "All sites" —
         // which is exactly what it looked like before this check.
@@ -1070,7 +1070,7 @@
     // the only thing referencing them: an orphaned grant that nothing in the UI explains. The
     // rules are taken BEFORE the wipe (`rules` is emptied below) and their access handed back
     // after, through the same OBR.releaseRuleChange as every rule edit. Rule-derived only —
-    // a broad <all_urls> grant belongs to the gallery's ZIP download and to the opt-in to open
+    // a broad <all_urls> grant belongs to the ZIP and EPUB pictures and to the opt-in to open
     // shared links in reading mode, not to any rule, so a settings reset is not the place to
     // revoke it.
     // The settings write goes first and must be confirmed: until it is, the rules are still
