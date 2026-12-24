@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-12-24
+
 - **Quotation marks turn with vertical text.** In vertical Chinese and Japanese text, a pair of
   curly quotes now shows as the corner brackets a vertical book uses: “ ” as ﹃ ﹄ and ‘ ’ as ﹁ ﹂.
   Apostrophes and unpaired quotes stay as they are, and Copy, find and the Markdown export still
@@ -787,7 +789,8 @@ First public release on the Chrome Web Store.
 
 _Earlier 0.1.x builds were internal and never released._
 
-[Unreleased]: https://github.com/kouxing2000/open-book-reader/compare/v1.21.1...HEAD
+[Unreleased]: https://github.com/kouxing2000/open-book-reader/compare/v1.22.0...HEAD
+[1.22.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.22.0
 [1.21.1]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.21.1
 [1.21.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.21.0
 [1.20.2]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.20.2
