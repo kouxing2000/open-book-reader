@@ -228,7 +228,7 @@ test('pictures: every format becomes a plain JPEG or PNG within the size cap', a
   // A drawing: made at twice its size so it stays sharp, shown at its own.
   expect(file('The hill behind the tower')).toMatchObject({ kind: 'png', w: 240, h: 160 });
   expect(by('The hill behind the tower')[0].width).toBe('120');
-  expect(file('A small sun')).toMatchObject({ kind: 'png', w: 96, h: 96 });   // inline <svg>
+  expect(file('A small sun')).toMatchObject({ w: 96, h: 96 }); // inline <svg>, too small to say which kind wins (see near)
   // One file for a picture used twice.
   expect(by('The lake, repeated')[0].src).toBe(by('The lake at dusk')[0].src);
   // A 750x4600 picture was made to scroll: pieces with a page's shape, all its pixels kept.
@@ -514,6 +514,10 @@ for (const [how, inner, head] of [
 
 /* ---------------------------------------------------------------- drawings */
 
+// A colour, give or take 5. A drawing is saved as whichever of PNG and JPEG is smaller; for a small
+// one that differs between platforms, and a JPEG comes back a shade off.
+const near = (rgb) => rgb.map((v) => expect.closeTo(v, -1));
+
 test('an inline drawing keeps the pictures it takes from elsewhere', async ({ page }, info) => {
   const lake = '/epub/lake.webp', wide = '/epub/wide.jpg';
   const line = (n, svg) => `<section><p>Drawing number ${n} hangs in the hall, and people stop in front of it on the way up.</p>${svg}</section>`;
@@ -549,7 +553,7 @@ test('an inline drawing keeps the pictures it takes from elsewhere', async ({ pa
   expect(corner[0]).toBeGreaterThan(230);
   expect(corner[1] + corner[2]).toBeLessThan(40);
   for (const p of [middle, inset]) expect(Math.min(...p), 'the photo, not white paper').toBeLessThan(200);
-  expect((await pixels('clickable', [[0.5, 0.5]]))[0]).toEqual([0, 0x77, 0]);
+  expect((await pixels('clickable', [[0.5, 0.5]]))[0]).toEqual(near([0, 0x77, 0]));
 
   const gaps = await inBook(page, book.article, (doc) => Array.from(doc.querySelectorAll('.missing'), (s) => s.textContent));
   expect(gaps).toEqual(['[one part gone]', '[not yet shown]']); // the spacer is no picture, so it leaves no gap
@@ -631,8 +635,8 @@ test('a drawing keeps the colours it takes from the page, and a nearer one wins'
   const book = await saveBook(page, info.outputPath());
   const shown = await shownIn(page, book);
   const look = (words) => colours(page, book.bytes('OEBPS/' + shown[words]), [[0.5, 0.25], [0.5, 0.75]]);
-  expect(await look('the page')).toEqual([[255, 0xcc, 0], [0, 0x77, 0]]);
-  expect(await look('its own')).toEqual([[255, 0xcc, 0], [0, 0, 255]]);
+  expect(await look('the page')).toEqual([near([255, 0xcc, 0]), near([0, 0x77, 0])]);
+  expect(await look('its own')).toEqual([near([255, 0xcc, 0]), near([0, 0, 255])]);
 });
 
 test('a drawing with no size of its own fills the page, unless it is small on both sides', async ({ page }, info) => {
@@ -658,7 +662,7 @@ test('an icon or a formula letter kept elsewhere on the page comes along, and on
   const book = await saveBook(page, info.outputPath());
   const shown = await shownIn(page, book);
   expect(Object.keys(shown)).toEqual(['icon', 'formula']);
-  for (const src of Object.values(shown)) expect(await colours(page, book.bytes('OEBPS/' + src), [[0.5, 0.5]])).toEqual([[0, 0x77, 0]]);
+  for (const src of Object.values(shown)) expect(await colours(page, book.bytes('OEBPS/' + src), [[0.5, 0.5]])).toEqual([near([0, 0x77, 0])]);
   expect(book.article).not.toContain('class="missing"');
   expect((await readStatus(page)).label).toBe('EPUB saved');
 });
