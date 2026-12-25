@@ -54,11 +54,13 @@ function geometry(page) {
     // A text range's rect is the font's content area (ascent + descent), which overhangs the
     // line box when line-height is smaller: a heading set in a font with tall metrics, such as
     // Noto CJK, reaches a few px past its line. The line box is what must stay on the page.
-    // Vertical lines only: across a horizontal line, width is the line's length.
+    // [across the page, down it]: a vertical line is trimmed at its sides, a horizontal one at
+    // its top and bottom.
     const lineBoxTrim = (el) => {
       const cs = getComputedStyle(el);
-      const lh = cs.writingMode.startsWith('vertical') ? parseFloat(cs.lineHeight) : 0;
-      return (r) => (lh > 0 && r.width > lh ? (r.width - lh) / 2 : 0);
+      const lh = parseFloat(cs.lineHeight), upright = cs.writingMode.startsWith('vertical');
+      const over = (size) => (lh > 0 && size > lh ? (size - lh) / 2 : 0);
+      return (r) => (upright ? [over(r.width), 0] : [0, over(r.height)]);
     };
     const content = root.querySelector('.obr-content');
     const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
@@ -71,10 +73,11 @@ function geometry(page) {
       const trim = lineBoxTrim(host);
       for (const rr of range.getClientRects()) {
         if (rr.width < 1 || rr.height < 1) continue;
-        const r = { left: rr.left + trim(rr), right: rr.right - trim(rr) };
+        const [x, y] = trim(rr);
+        const r = { left: rr.left + x, right: rr.right - x, top: rr.top + y, bottom: rr.bottom - y };
         const k = pageOf(r);
         const b = bounds(k);
-        lines.push({ page: k, left: r.left, right: r.right, inside: r.left >= b.left - 1 && r.right <= b.right + 1,
+        lines.push({ page: k, ...r, inside: r.left >= b.left - 1 && r.right <= b.right + 1,
           text: n.nodeValue.trim().slice(0, 12) });
       }
     }
@@ -277,6 +280,79 @@ test('an English article stays horizontal with vertical text on, and its Aa menu
   const hint = await page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-hint').textContent);
   expect(hint).toBe(EN.readerFooterHint.message);
 });
+
+/* -------------------------------------------------- which articles count as Chinese */
+
+// An article made of one paragraph many times over, so its share of Chinese is that paragraph's.
+async function openMade(page, paragraph, settings, lang = 'zh') {
+  await page.route('**/made.html', (route) => route.fulfill({ contentType: 'text/html; charset=utf-8',
+    body: `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>Made</title></head><body><article>${
+      Array.from({ length: 16 }, (_, i) => `<p id="p${i + 1}">${paragraph}</p>`).join('')}</article></body></html>` }));
+  await gotoFixture(page, 'made.html');
+  if (settings) await seedSettings(page, settings);
+  await injectReader(page);
+  await openReader(page);
+}
+const switchShown = (page) => page.evaluate(() => !document.getElementById('obr-host').shadowRoot.querySelector('.obr-vert-row').hidden);
+
+test('a Chinese article full of English names has the vertical switch, and V sets it vertically', async ({ page }) => {
+  // 25 Chinese characters among 5 names, whose 88 letters outnumber them.
+  await openMade(page, '先打开 LighthouseController 的 Preferences，再把 KeyboardShortcuts 换成 CommandOptionShift，然后重启 BackgroundServices，灯塔就会自己亮起来。');
+  expect(await switchShown(page)).toBe(true);
+  expect(await page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-hint').textContent))
+    .toContain(EN.readerFooterHintToVertical.message);
+  await page.keyboard.press('v');
+  const g = await geometry(page);
+  expect(g.vertical).toBe(true);
+  expect(g.lines.filter((l) => !l.inside)).toEqual([]);
+});
+
+// Counted by hand: an English word weighs as much as two Chinese characters.
+for (const [what, paragraph, shown] of [
+  ['an English article quoting a Chinese line now and then', 'The keeper wrote four words above the door, 灯不可灭, and told every visitor what they meant, whether the visitor had asked or not.', false],
+  ['an English lesson about Chinese, 12 words to 19 characters', 'To give a reason, put 因为 before the cause and 所以 before the result: 因为今天下雨，所以我们没有去公园。', false],
+  ['an article in both languages, 12 words to 23 characters', 'The keeper wrote it all down again before the boat came back: 守灯人在船回来以前又把这件事从头到尾再写了一遍', false],
+  ['the same with two more characters', 'The keeper wrote it all down again before the boat came back: 守灯人在船回来以前又把这件事从头到尾再写了一遍才睡', true],
+  // All Chinese but for the listing, whose words outweigh it.
+  ['a Chinese tutorial that is mostly listings', '先把下面的内容存成一个文件，然后启动灯塔。</p><pre>services:\n  lamp:\n    image: harbour/lamp\n    restart: always\n    ports:\n      - lamp:http\n    volumes:\n      - oil:/var/lib/oil\n    environment:\n      LAMP_MODE: night\n      LAMP_COLOUR: white\n  bell:\n    image: harbour/bell\n    depends_on:\n      - lamp</pre><p>再看一次日志。', true],
+  ['a Chinese text set as a listing under an English line, as in a list archive', '</p><p>Posted on Sat Jan 5 2019, part 3 of 10</p><pre>守灯人在船回来以前又把这件事从头到尾再写了一遍，然后才去睡。\n第二天早上没有雾，他听见了海鸥。</pre><p>', true],
+  ['a Chinese text that is all one listing, as a plain-text page is', '</p><pre>守灯人在船回来以前又把这件事从头到尾再写了一遍，然后才去睡。</pre><p>', true],
+  // By the syllable 7 Han characters to 11 Hangul; by the word they would be 7 to 6.
+  ['a Korean article with its Chinese characters written out', '燈臺守(등대수)는 每日(매일) 夕陽(석양)을 본다.', false],
+]) {
+  test(`${what}: ${shown ? 'the switch shows' : 'no switch, and it stays horizontal'}`, async ({ page }) => {
+    await openMade(page, paragraph, { verticalText: true }, 'en');
+    expect(await switchShown(page)).toBe(shown);
+    expect((await diag(page)).vertical).toBe(shown);
+  });
+}
+
+/* --------------------------------------------------------------- the largest text */
+
+// Vertical and horizontal, on a laptop and on a large monitor. The word added to the article is
+// wider than a page of the smaller window at this size: it breaks across lines, or it is clipped.
+for (const [width, height] of [[1280, 800], [2560, 1440]]) {
+  for (const verticalText of [true, false]) {
+    test(`text at 40px stays on its pages, none of them empty: ${verticalText ? 'vertical' : 'horizontal'}, ${width}x${height}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await gotoFixture(page, 'vertical-zh.html');
+      await seedSettings(page, { verticalText, fontSize: 40, colophon: false });
+      await page.evaluate(() => { document.getElementById('p2').append(' com.example.lighthouse.controller.preferences '); });
+      await page.waitForFunction(() => Array.from(document.images).every((i) => i.complete));
+      await injectReader(page);
+      await openReader(page);
+      expect((await readState(page)).fontSize).toBe(40);
+      const g = await geometry(page);
+      expect(g.vertical).toBe(verticalText);
+      expect(g.lines.length).toBeGreaterThan(50);
+      expect(g.lines.filter((l) => !l.inside || l.top < g.pagesTop - 1 || l.bottom > g.pagesBottom + 1)).toEqual([]);
+      const used = new Set([...g.lines, g.figBox, g.wideBox, g.tableBox, ...g.strips].map((b) => b.page));
+      const last = Math.max(...used);
+      expect(Array.from({ length: last + 1 }, (_, i) => i).filter((i) => !used.has(i))).toEqual([]);
+      expect((await readState(page)).totalColumns).toBe(last + 1);
+    });
+  }
+}
 
 /* ------------------------------------------------------------ toggling keeps place */
 

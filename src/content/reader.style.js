@@ -266,7 +266,9 @@
     .obr-progress-fill { height: 100%; width: 0;
       background: currentColor; opacity: .32; transition: width .25s ease; }
 
-    .obr-pages .obr-content { line-height: ${settings.lineHeight}; }
+    /* A word longer than its line (an address, a command, a long name at a large size) breaks:
+       the page clips whatever runs past its edge. */
+    .obr-pages .obr-content { line-height: ${settings.lineHeight}; overflow-wrap: break-word; }
     .obr-pages h1 { font-size: 1.5em; line-height: 1.25; margin: 0 0 .6em; }
     .obr-pages h2 { font-size: 1.25em; margin: 1.2em 0 .5em; }
     .obr-pages h3 { font-size: 1.1em; margin: 1em 0 .4em; }

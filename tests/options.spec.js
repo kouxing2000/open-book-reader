@@ -2,7 +2,7 @@
  * Uses the REAL unpacked extension (options runs in a genuine extension context
  * with real chrome.storage / chrome.runtime — no shim needed). */
 import { test, expect } from './fixtures.js';
-import { openReaderInExtension, openReader, clickInReader } from './helpers.js';
+import { openReaderInExtension, openReader, clickInReader, readState } from './helpers.js';
 
 const optionsUrl = (id) => `chrome-extension://${id}/src/options/options.html`;
 
@@ -1232,6 +1232,24 @@ test('Spine shadow: ticked for settings saved before it existed, and the open re
 
   await box.check();
   await expect.poll(() => readerSpine(reader)).toEqual({ shown: true, gap: '100px' });
+});
+
+test('Font size has the same limits on the Options slider and in the open reader', async ({ page, context, extensionId }) => {
+  const reader = page;
+  await openReaderInExtension(reader, extensionId);
+  const options = await context.newPage();
+  await options.goto(optionsUrl(extensionId));
+  await expect(options.locator('#fontSize')).toHaveValue('19'); // the default
+  const size = async () => (await readState(reader)).fontSize;
+  // At each end the slider takes the reader there, one more press goes no further, and one back works.
+  for (const [end, px, past, back, step] of [['top', 40, '+', '-', 39], [0, 14, '-', '+', 15]]) {
+    await setSlider(options, 'fontSize', end); // below the range, a slider stops at its lowest
+    await expect.poll(size).toBe(px);
+    await reader.keyboard.press(past);
+    expect(await size()).toBe(px);
+    await reader.keyboard.press(back);
+    expect(await size()).toBe(step);
+  }
 });
 
 test('Max book width is one setting: set in Aa it shows in Options, set in Options it shows in the open reader', async ({ page, context, extensionId }) => {

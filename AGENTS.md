@@ -133,7 +133,7 @@ while editing a feature belongs beside that feature.
 
 | area | doc |
 | --- | --- |
-| Text reader — pagination, vertical right-to-left text (`column-wrap`), page-turn animation, print/PDF, Markdown export, EPUB export (its pictures, its limits, what e-readers can draw), collapsible sections (`<details>`), heading chrome, emphasis kept from inline styles, progress fractions, page-scroll sync on open/close and the open spotlight, content override (selection / picker / saved pick), split article bodies, tall-figure fitting, long pictures cut into page-height strips, image sizing, the picture viewer (click a picture to enlarge it), why there is no text-wrap-around-image | `docs/reader.md` |
+| Text reader — pagination, vertical right-to-left text (`column-wrap`), page-turn animation, print/PDF, Markdown export, EPUB export (its pictures, its limits, what e-readers can draw), collapsible sections (`<details>`), heading chrome, emphasis and left-bar quotes kept from inline styles, progress fractions, page-scroll sync on open/close and the open spotlight, content override (selection / picker / saved pick), split article bodies, tall-figure fitting, long pictures cut into page-height strips, image sizing, the picture viewer (click a picture to enlarge it), why there is no text-wrap-around-image | `docs/reader.md` |
 | Image gallery — lazy hydration, Wall + Ordered layouts, lightbox, plain-source videos (why `blob:` streams are out), page-scroll sync on open/close and the open cue, avatar/noise filter, ZIP downloads | `docs/gallery.md` |
 | Auto-open — the sentinel's decision ladder, permission model, registration | `docs/auto-open-spec.md` |
 | Service worker — context-menu + sentinel-registration serialization, debug timing and trigger tracing | `docs/background-worker.md` |
@@ -209,7 +209,7 @@ sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js ne
 - `reader.spec.js` — text engine: extraction, Shadow render, pagination, flipping, Home/End, theme,
   font size, progress/resume, page-scroll sync on open/close, close/toggle, settings persistence,
   the double-injection guard, the picture viewer, long pictures cut into strips, collapsible
-  sections opened with their levels kept, the letter shortcuts, the picker from the keyboard, emphasis kept from inline styles, video and audio
+  sections opened with their levels kept, the letter shortcuts, the picker from the keyboard, emphasis and left-bar quotes kept from inline styles, video and audio
   under page turns (inert turn clones, pause on turn/close, fullscreen keys).
 - `epub.spec.js` — ⤓ EPUB end to end, reading the saved file back with `unzip` and an XML parser: files,
   metadata and contents list, what the text keeps, every picture format out as a plain JPEG or PNG within
@@ -235,6 +235,7 @@ sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js ne
   Chrome on a real Hong Kong browser (it launches its own, with `AppleLanguages` set for that
   launch on macOS).
 - `vertical.spec.js` — vertical right-to-left text on a synthetic Chinese article: off by default,
+  which mixed articles count as Chinese, text at the largest size in both directions,
   the swapped keys and edge bands, no line box across a page edge, captioned / wide pictures
   standing upright in the flow and shrinking into the room left on a page (never under 35% of its
   width, else the next page at full size), tables on horizontal pages of their own, long-picture

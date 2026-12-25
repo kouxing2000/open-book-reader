@@ -1110,6 +1110,23 @@ test('the A+ / A- buttons change font size within bounds', async ({ page }) => {
   expect((await readState(page)).fontSize).toBe(base - 1);
 });
 
+test('a held + key grows the text to 40px and stops there, keeping the place', async ({ page }) => {
+  await gotoFixture(page, 'long-article.html');
+  await injectReader(page);
+  await openReader(page);
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  const before = await readState(page);
+  expect(progress(before)).toBeGreaterThan(0.15); // far enough in to lose
+  for (let i = 0; i < 30; i++) await page.keyboard.down('+'); // no key up between them: auto-repeat
+  await page.keyboard.up('+');
+  const s = await readState(page);
+  expect(s.fontSize).toBe(40);
+  expect(s.totalColumns).toBeGreaterThan(before.totalColumns * 3);
+  expect(Math.abs(progress(s) - progress(before))).toBeLessThan(0.03); // one spread of rounding, not twenty-one
+  expect(await page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-font-size').textContent)).toBe('40 px');
+});
+
 // Reading position is held as a fraction (left page / total pages), so a re-paginate
 // from a font or column change lands you near where you were — not back on page 1.
 const progress = (s) => {
@@ -6253,6 +6270,235 @@ test.describe('emphasis set with inline styles', () => {
     expect(out.printed).toMatch(/<strong>.*feed the soil.*<\/strong>/);
     expect(out.printed).toMatch(/<em>.*comfrey tea.*<\/em>/);
     expect(out.printed).toMatch(/<u>.*write the date on every one.*<\/u>/);
+  });
+});
+
+/* ------------------------------------------------- quotes a page draws with a left bar */
+
+test.describe('a quote drawn only with a left bar', () => {
+  const openBars = async (page, change) => {
+    await gotoFixture(page, 'bar-quotes.html');
+    if (change) await page.evaluate(change);
+    await injectReader(page);
+    await openReader(page);
+  };
+  // How many quotes each element of the fixture stands in (or is), by id; null when the reader
+  // does not show it at all.
+  const depths = (page, prefix) => page.evaluate((pre) => {
+    const content = document.getElementById('obr-host').shadowRoot.querySelector('.obr-content');
+    return Object.fromEntries([...document.querySelectorAll(`[id^="${pre}"]`)].map(({ id }) => {
+      let n = 0;
+      const el = content.querySelector('#' + id);
+      for (let q = el && el.closest('blockquote'); q; q = q.parentElement.closest('blockquote')) n++;
+      return [id, el ? n + el.querySelectorAll('blockquote').length : null];
+    }));
+  }, prefix);
+
+  test('becomes one quote, with the reader\'s own bar beside it', async ({ page }) => {
+    await openBars(page);
+    expect(await depths(page, 'q-')).toEqual({
+      'q-two': 1,   // paragraphs in a <section>
+      'q-lines': 1, // short lines, none ending in a full stop
+      'q-one': 1,   // one short sentence, in a <div> Readability drops
+      'q-para': 1,  // the bar on the paragraph itself, in the longhand properties
+      'q-text': 1,  // a <div> with bare text and inline tags
+      'q-run': 1, 'q-run-2': 1, 'q-run-3': 1, 'q-run-4': 1, // a bar on each line and no box round them
+      'q-outer': 1, 'q-inner': 1, // a bar inside a quote adds no second one
+    });
+    const look = await page.evaluate(() => {
+      const content = document.getElementById('obr-host').shadowRoot.querySelector('.obr-content');
+      const cs = getComputedStyle(content.querySelector('#q-two blockquote'));
+      return { bar: cs.borderLeftStyle + ' ' + cs.borderLeftWidth, top: cs.borderTopWidth,
+        run: content.querySelector('#q-run').closest('blockquote').textContent.trim().split(/\s*\n\s*/).length,
+        inLine: content.querySelectorAll('p blockquote').length };
+    });
+    expect(look).toEqual({ bar: 'solid 3px', top: '0px', run: 4, inLine: 0 }); // never part of a line
+  });
+
+  test('anything else with a bar stays what it is', async ({ page }) => {
+    await openBars(page);
+    expect(await depths(page, 'no-')).toEqual({
+      'no-heading': 0,    // a heading
+      'no-title': 0,      // a short title line
+      'no-long-title': 0, // a title of more than thirty characters
+      'no-stack': 0,      // a number, a title and its translation
+      'no-chapter': 0,    // a part of the article, heading and all
+      'no-card': 0,       // a border on every side
+      'no-accent': 0,     // the same, thicker on the left
+      'no-both': 0,       // a bar on both sides
+      'no-pre': 0, 'no-listing': 0, 'no-code': 0, // code
+      'no-table': 0, 'no-cell': 0, 'no-in-cell': 0,
+      'no-in-quote': 1,   // the page's own <blockquote>, and no other
+      'no-links': 0,      // a menu of links
+      'no-clear': 0, 'no-alpha': 0, // a transparent bar
+      'no-width': 0, 'no-line': 0,  // no bar at all
+    });
+  });
+
+  test('a box round most of the article is a column, not a quote, and a quote inside it is still one', async ({ page }) => {
+    await openBars(page, () => {
+      const story = document.getElementById('story'), column = document.createElement('section');
+      column.id = 'no-column';
+      column.style.borderLeft = '2px solid #ccc';
+      // No heading or table in it: only its size says what it is.
+      story.querySelectorAll('h2, h3, table, pre, blockquote, [id^="no-"]').forEach((n) => n.remove());
+      column.append(...[...story.children].slice(1));
+      story.append(column);
+    });
+    const d = await depths(page, 'q-');
+    expect(d['q-two']).toBe(1);
+    expect(d['q-one']).toBe(1);
+    const outside = await page.evaluate(() => [...document.getElementById('obr-host').shadowRoot.querySelectorAll('.obr-content p')]
+      .filter((p) => !p.closest('blockquote')).length);
+    expect(outside).toBeGreaterThan(5);
+  });
+
+  // The article with `html` in the middle of it (or nothing else in it), and `after` below it on the
+  // page, read whole: the quotes, and all the words.
+  const readMade = async (page, html, alone, after = '') => {
+    await page.route('**/made.html', (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Made</title></head><body><article><h1>The Lamp Room</h1>${
+        alone ? html : FILLER.repeat(3) + html + FILLER.repeat(3)}</article>${after}</body></html>` }));
+    await gotoFixture(page, 'made.html');
+    await injectReader(page);
+    await openReader(page);
+    await page.unroute('**/made.html');
+    return page.evaluate(() => {
+      const content = document.getElementById('obr-host').shadowRoot.querySelector('.obr-content');
+      const words = (el) => el.textContent.replace(/\s+/g, ' ').trim();
+      return { quotes: [...content.querySelectorAll('blockquote')].map(words), text: words(content).replace(/ /g, '') };
+    });
+  };
+  const FILLER = '<p>The boat comes on the first dry day of the month, and the keeper counts every crate twice before signing for it, because the board has never once believed him about the oil.</p>';
+  const BAR = 'style="border-left: 3px solid #999"';
+
+  const LINK = '<a href="/crane">Read also: why the harbour sold its old crane for scrap</a>';
+  const SAID = 'The board never answered, and the keeper did not ask twice.';
+  for (const [what, html, alone] of [
+    ['a link beside a paragraph', `<div><div ${BAR}>${LINK}</div><p>${SAID}</p></div>`],
+    ['a link beside bare text', `<div><div ${BAR}>${LINK}</div>${SAID}</div>`],
+    ['a link after its label', `<div><div ${BAR}><strong>Read also:</strong> ${LINK}</div><p>${SAID}</p></div>`],
+    // Read only when the page has little else, so this one is the whole article.
+    ['a class Readability holds against a box', `<div class="post-comment" ${BAR}><span>The board met.<br><br>${SAID}</span> ${FILLER.slice(3, -4)} ${FILLER.slice(3, -4)}</div><blockquote><div>So it was, before the crane.</div></blockquote>`, true],
+    ['a class it takes for share buttons', `<div class="share" ${BAR}>${SAID}</div>`],
+  ]) {
+    test(`a bar costs the article no words: ${what}`, async ({ page }) => {
+      const plain = await readMade(page, html.replace(BAR, ''), alone);
+      expect(plain.text).toContain(SAID.replace(/ /g, '')); // the words are there to lose
+      expect((await readMade(page, html, alone)).text).toBe(plain.text);
+    });
+  }
+
+  test('bars down most of an article are its look: no quotes, on many boxes as on one', async ({ page }) => {
+    const barred = (tag, inside) => `<${tag} ${BAR}>${inside}</${tag}>`, prose = FILLER.slice(3, -4);
+    for (const html of [
+      ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map((n) => barred('p', `${n}. ${prose}`)).join(''),
+      barred('section', FILLER.repeat(2)).repeat(3),
+      ['One', 'Two', 'Three'].map((h) => `<h2>${h}</h2>` + barred('div', FILLER.repeat(2))).join(''),
+    ]) expect((await readMade(page, html, true)).quotes).toEqual([]);
+  });
+
+  test('a quote is whole or not there: line breaks in a <span>, a picture in the line, a bar on every line', async ({ page }) => {
+    const all = 'We had fog for eleven days, and the bell. On the twelfth I heard a gull.';
+    const halves = '<span>We had fog for eleven days, and the bell.<br><br> On the twelfth I heard a gull.</span>';
+    for (const [html, quote] of [
+      [`<div ${BAR}>${halves}</div>`, all],
+      [`<p ${BAR}>${halves}</p>`, all],
+      [`<div ${BAR}>We had fog for eleven days, <img src="/icons/icon16.png" width="16" height="16" alt="">and the bell.</div>`, 'We had fog for eleven days, and the bell.'],
+      [`<div ${BAR}><p>We had fog for eleven days.</p><!-- second half --><p>On the twelfth I heard a gull.</p></div>`,
+        'We had fog for eleven days.On the twelfth I heard a gull.'],
+      [`<p ${BAR}>We had fog for eleven days.</p><!-- second half --><p ${BAR}>On the twelfth I heard a gull.</p>`,
+        'We had fog for eleven days.On the twelfth I heard a gull.'],
+      [['We had fog for eleven days.', 'Why?', 'Nobody ever told us.', '— The keeper'].map((t) => `<div ${BAR}>${t}</div>`).join('\n'),
+        'We had fog for eleven days. Why? Nobody ever told us. — The keeper'],
+    ]) expect((await readMade(page, html)).quotes).toEqual([quote]);
+  });
+
+  test('a sentence is told by its full stop in any script, and a section number is not one', async ({ page }) => {
+    const lines = {
+      '등대는 아무 말도 하지 않는다.': 1, 'لا أحد يخبرك أن الضوء صاخب.': 1, 'The harbour light was last lit in 1987.': 1,
+      'They heard it first at the BBC.': 1, 'Nobody tells you that the light is loud.<sup>[1]</sup>': 1, 'Nobody.': 1,
+      '3.': 0, 'IV.': 0, 'A.': 0, 'Chapter 3.': 0, 'To be continued...': 0,
+    };
+    const got = {};
+    for (const line of Object.keys(lines)) got[line] = (await readMade(page, `<div ${BAR}><p>${line}</p></div>`)).quotes.length;
+    expect(got).toEqual(lines);
+  });
+
+  test('a paragraph with the same words as a barred one is not made a quote', async ({ page }) => {
+    expect((await readMade(page, `<p>${SAID}</p>${FILLER}<div ${BAR}><p>${SAID}</p></div>`)).quotes).toEqual([]);
+    expect((await readMade(page, `<div ${BAR}><p>${SAID}</p></div>${FILLER}<p>And so it went. ${SAID}</p>`)).quotes).toEqual([SAID]);
+  });
+
+  const COPY = `<div ${BAR}>${SAID}</div>`;
+  for (const [where, after] of [
+    ['a reader comment', `<div class="comments"><div class="comment">${COPY}<p>So true.</p></div></div>`],
+    ['an <aside>', `<aside>${COPY}</aside>`],
+    ['a <footer>', `<footer>${COPY}</footer>`],
+    ['a hidden box', `<div style="display: none">${COPY}</div>`],
+  ]) {
+    test(`the author's own paragraph is not made a quote by a barred copy of it in ${where}`, async ({ page }) => {
+      const read = await readMade(page, `<p>${SAID}</p>`, false, after);
+      expect(read.text.split(SAID.replace(/ /g, '')).length - 1).toBe(1); // only the author's is read
+      expect(read.quotes).toEqual([]);
+    });
+  }
+
+  // The quotes, and what the section's label and the picture's caption stand in.
+  const shape = (page) => page.evaluate(() => {
+    const content = document.getElementById('obr-host').shadowRoot.querySelector('.obr-content');
+    const label = content.querySelector('summary'), caption = content.querySelector('figcaption');
+    return { quotes: content.querySelectorAll('blockquote').length,
+      label: label && label.parentElement.localName + ' in ' + label.parentElement.parentElement.localName, caption: caption && caption.parentElement.localName };
+  });
+  const PICTURE = '<img src="/icons/icon128.png" width="400" height="300" alt="">';
+
+  test('a barred section keeps its label, and a barred picture its caption', async ({ page }) => {
+    await readMade(page, `<div ${BAR}><details><summary>What the board said</summary><p>${SAID}</p></details></div>`);
+    expect(await shape(page)).toEqual({ quotes: 1, label: 'details in blockquote', caption: null });
+    await readMade(page, `<div ${BAR}><figure>${PICTURE}<figcaption>${SAID}</figcaption></figure></div>`);
+    expect(await shape(page)).toEqual({ quotes: 0, label: null, caption: 'figure' });
+  });
+
+  test('a bar inside a caption is the caption\'s look, not a quote', async ({ page }) => {
+    await readMade(page, `<figure>${PICTURE}<figcaption>${COPY}</figcaption></figure>`);
+    expect(await shape(page)).toEqual({ quotes: 0, label: null, caption: 'figure' });
+  });
+
+  test('a pick or a selection keeps the quotes in it, and a quote picked by itself is only its text', async ({ page }) => {
+    await openBars(page);
+    const quotes = await page.evaluate(() => {
+      const count = (article) => {
+        const box = document.createElement('div');
+        box.innerHTML = article.content;
+        return { quotes: [...box.querySelectorAll('blockquote')].map((q) => q.textContent.trim().slice(0, 11)), text: box.textContent.includes('fog for eleven days') };
+      };
+      const range = document.createRange();
+      range.setStartBefore(document.querySelector('#story p'));
+      range.setEndAfter(document.getElementById('q-lines'));
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      return { picked: count(OBR._extractFromNode(document.getElementById('story'))).quotes.length,
+        selected: count(OBR._extractFromSelection(getSelection())), alone: count(OBR._extractFromNode(document.getElementById('q-two'))) };
+    });
+    expect(quotes.picked).toBe(8); // the seven above and the page's own
+    expect(quotes.selected).toEqual({ quotes: ['We had fog ', 'Hello!Alive'], text: true });
+    expect(quotes.alone).toEqual({ quotes: [], text: true });
+  });
+
+  test('print and the Markdown export carry the quote', async ({ page }) => {
+    await openBars(page);
+    const out = await page.evaluate(async () => {
+      let blob = null;
+      OBR.saveBlob = (b) => { blob = b; };
+      document.getElementById('obr-host').shadowRoot.querySelector('[data-act="markdown"]').click();
+      const printed = document.createElement('div');
+      printed.innerHTML = OBR._buildPrintDoc(OBR._extractFromNode(document.getElementById('story')));
+      return { md: await blob.text(), printed: [...printed.querySelectorAll('blockquote')].map((q) => q.textContent.trim().slice(0, 11)) };
+    });
+    expect(out.md).toMatch(/^> We had fog for eleven days, and the bell for all of them\.\n>\s*\n> On the twelfth/m);
+    expect(out.md).toMatch(/^\*{0,2}What the board wrote back/m);
+    expect(out.printed).toContain('We had fog ');
   });
 });
 

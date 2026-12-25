@@ -19,7 +19,7 @@
     { act: 'markdown', label: 'readerBtnMarkdownLabel', title: 'readerBtnMarkdownTitle', setting: 'markdownExport' },
   ];
   const FONT_STACKS = OBR.FONT_STACKS;
-  const FONT_MIN = 14, FONT_MAX = 26;
+  const FONT_MIN = 14, FONT_MAX = 40; // px, the range of the Options slider (options.html #fontSize)
   // Max book width's range and step, as on the Options slider (options.html #maxBookWidth).
   const WIDTH_MIN = 800, WIDTH_MAX = 2560, WIDTH_STEP = 20;
   const RANGE_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'];
@@ -1343,7 +1343,7 @@
   // rawFallback) runs through this, making the "no live handlers" trust model actually true.
   // innerHTML never executes <script> or fires handlers on insertion; we remove on* before any
   // later event (e.g. an <img onerror> after hydrateLazyImages rewrites its src) can fire.
-  function sanitizeContentHTML(html) {
+  function sanitizeContentHTML(html, barred = []) {
     try {
       const doc = new DOMParser().parseFromString(html || '', 'text/html');
       doc.querySelectorAll('script, style, noscript, iframe, form').forEach((n) => n.remove());
@@ -1390,6 +1390,7 @@
       doc.querySelectorAll('details').forEach((d) => d.setAttribute('open', ''));
       // Its own try: the catch below hands back the html as it came, unsanitized.
       try { settleEmphasis(doc); } catch (e) { console.warn('[OpenBookReader] emphasis not kept:', e); }
+      try { settleBars(doc, barred); } catch (e) { console.warn('[OpenBookReader] barred quotes not kept:', e); }
       return doc.body.innerHTML;
     } catch (e) { return html; }
   }
@@ -1547,11 +1548,141 @@
     wrapRuns(doc.body);
   }
 
+  /* A quote that a page draws only as a bar down the left of some paragraphs, with an inline style
+   * on a plain box and no <blockquote>. Readability removes the style, and it renames, splits and
+   * unwraps boxes as it goes. Nothing is changed or noted for it beforehand, because a box in another
+   * shape can cost the article the text around it: barredQuotes only reads, before the parse, the
+   * text of the barred boxes that look like quotes, and settleBars finds that text in the finished
+   * article and puts a <blockquote> round the blocks that hold it. */
+  function sideDrawn(style, side) {
+    const line = style[`border${side}Style`], colour = style[`border${side}Color`];
+    return /^(solid|dashed|dotted|double|groove|ridge|inset|outset)$/.test(line)
+      && parseFloat(style[`border${side}Width`]) !== 0 // 'medium', the width of a bare `solid`, is drawn
+      && !/^transparent$|^rgba\(.*, 0\)$|\/ 0\)$/.test(colour);
+  }
+  const bareText = (text) => text.replace(/\s+/g, '');
+  // The element right beside this one, or null when words stand between them.
+  function beside(el, way) {
+    let n = el[way];
+    while (n && (n.nodeType === 8 || n.nodeName === 'BR' || (n.nodeType === 3 && !n.data.trim()))) n = n[way];
+    return n;
+  }
+  /** The text, without white space, of each quote in `scope` that only a left bar marks. Boxes one
+   *  after the other with the same bar are one quote, on a page that draws it line by line; with
+   *  another bar the first may be the title over a quote. */
+  function barredQuotes(scope) {
+    const bars = new Map(); // barred box -> how its bar looks
+    scope.querySelectorAll('[style*="border" i]').forEach((el) => {
+      const { style } = el;
+      if (!el.matches('div, section, p') || !sideDrawn(style, 'Left')
+        || ['Top', 'Right', 'Bottom'].some((side) => sideDrawn(style, side))) return;
+      bars.set(el, [style.borderLeftWidth, style.borderLeftStyle, style.borderLeftColor].join(' '));
+    });
+    const quotes = [];
+    for (const [first, bar] of bars) {
+      if (bars.get(beside(first, 'previousSibling')) === bar) continue;
+      const run = [];
+      for (let el = first; bars.get(el) === bar; el = beside(el, 'nextSibling')) run.push(el);
+      const text = quoteText(run);
+      if (text) quotes.push(text);
+    }
+    if (!quotes.length) return quotes; // nearly every page
+    // Counted on the whole page: the barred copy may be in what the parse drops (a reader comment).
+    const places = placesOf(scope.nodeType === 9 ? scope.body : scope, quotes);
+    return quotes.filter((text) => places.has(text));
+  }
+
+  // Pages draw the same bar beside a section title, a listing and a menu of links, so boxes are a
+  // quote only when lines of prose are most of what they hold. A title is told from a short quote by
+  // its lines: it takes three at most (a number, the title, its translation) and none of them is a
+  // sentence. A full stop alone does not make one: "3.", "IV." and "Chapter 3." have it too, so after
+  // anything but a small letter it takes three words.
+  const BAR_NEVER = 'h1, h2, h3, h4, h5, h6, pre, table, blockquote'; // not around it, not inside
+  const BAR_NOT_PROSE = 'code, kbd, samp, ul, ol, dl, a[href], sup, figcaption';
+  const BAR_LINES = 4, BAR_WORDS = 40; // either is more than a title has; a Chinese character is a word
+  const SENTENCE = /(。|\p{Ll}\.|\S\s+\S+\s+\S*[^\s.]\.)["'”’」』）)]*$/u;
+  function quoteText(run) {
+    if (run[0].closest(BAR_NEVER + ', summary, figcaption') || run.some((el) => el.querySelector(BAR_NEVER))) return '';
+    const box = run[0].ownerDocument.createElement('div');
+    box.append(...run.map((el) => el.cloneNode(true)));
+    box.querySelectorAll('script, style, noscript, template').forEach((n) => n.remove()); // never in the article
+    const text = bareText(box.textContent);
+    box.querySelectorAll(BAR_NOT_PROSE).forEach((n) => n.remove());
+    box.querySelectorAll('br').forEach((n) => n.replaceWith('\0'));
+    box.querySelectorAll('p, div, section').forEach((n) => { n.before('\0'); n.after('\0'); });
+    const lines = box.textContent.split('\0').map((t) => t.trim()).filter(Boolean);
+    if (inkOf(lines.join('')) * 2 < text.length) return '';
+    return lines.length >= BAR_LINES || countWords(lines.join(' ')) >= BAR_WORDS || lines.some((t) => SENTENCE.test(t)) ? text : '';
+  }
+
+  const QUOTE_HOLDERS = 'body, div, section, article, main, details, figure, li, dd';
+  /** The blocks in `root`, side by side, that hold `text` and no other word, given its first and last
+   *  text nodes. The innermost ones: a box further out may hold a picture that is not the quote's. But
+   *  never a label or a caption without the section or figure it belongs to. */
+  function blocksHolding(root, first, last, text) {
+    for (let a = first, b = last; a && b && a !== root; a = b = a.parentNode) {
+      while (!a.parentNode.contains(b)) a = a.parentNode;
+      while (b.parentNode !== a.parentNode) b = b.parentNode;
+      const run = [a];
+      for (let n = a; n !== b;) if ((n = n.nextSibling).nodeType !== 8) run.push(n); // no comments: they have text too
+      if (bareText(run.map((n) => n.textContent).join('')) !== text) return null;
+      if (a.parentNode.matches(QUOTE_HOLDERS)
+        && run.every((n) => (n.nodeType === 1 ? !INLINE_TAGS.has(n.tagName) && !n.matches('summary, figcaption') : !n.data.trim()))) {
+        return a.parentNode.closest(BAR_NEVER) || run.some((n) => n.nodeType === 1 && (n.matches(BAR_NEVER) || n.querySelector(BAR_NEVER))) ? null : run;
+      }
+    }
+    return null;
+  }
+  /** For each of `texts`, the runs of blocks in `root` that hold it. A text in more places than the page
+   *  has bars for is left out: one of them is the author's own paragraph. */
+  function placesOf(root, texts) {
+    const starts = new Map(), ends = new Map(); // place in the article's text -> the text node there
+    let all = '';
+    for (let walk = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT), n; (n = walk.nextNode());) {
+      const text = bareText(n.data);
+      if (!text) continue;
+      starts.set(all.length, n);
+      all += text;
+      ends.set(all.length, n);
+    }
+    const places = new Map();
+    for (const text of new Set(texts)) {
+      const runs = [];
+      for (let at = all.indexOf(text); at >= 0; at = all.indexOf(text, at + 1)) {
+        const run = blocksHolding(root, starts.get(at), ends.get(at + text.length), text);
+        if (run) runs.push(run);
+      }
+      if (runs.length <= texts.filter((t) => t === text).length) places.set(text, runs);
+    }
+    return places;
+  }
+  function settleBars(doc, quotes) {
+    if (!quotes.length) return;
+    const all = inkOf(doc.body.textContent), found = [];
+    placesOf(doc.body, quotes).forEach((runs, text) => {
+      if (text.length * 2 > all) return; // a column of the article, or the box the user picked
+      found.push(...runs.map((run) => ({ run, size: text.length })));
+    });
+    // The longest first, so that a bar inside a quote adds no second one.
+    const kept = [];
+    for (const q of found.sort((a, b) => b.size - a.size)) {
+      if (!kept.some((k) => k.run.some((n) => n.contains(q.run[0])))) kept.push(q);
+    }
+    // Bars down most of the article are how the page looks, whether on one box or on many.
+    if (kept.reduce((sum, q) => sum + q.size, 0) * 2 > all) return;
+    for (const { run } of kept) {
+      const quote = doc.createElement('blockquote');
+      run[0].before(quote);
+      quote.append(...run);
+    }
+  }
+
   function parseBaseDoc(base) {
     hydrateLazyImages(base);
     stripHeadingChrome(base);
     stripShareModifiers(base);
     markEmphasis(base);
+    const barred = barredQuotes(base);
     // parse() mutates the document it's given, so hand each pass its own copy.
     let article = new Readability(base.cloneNode(true)).parse();
     if (!article || !article.content) return article || null;
@@ -1578,7 +1709,7 @@
         article = alt;
       }
     }
-    article.content = sanitizeContentHTML(article.content); // make the trust model real
+    article.content = sanitizeContentHTML(article.content, barred); // make the trust model real
     return article;
   }
 
@@ -1752,7 +1883,7 @@
   // Readability rejects a small/odd picked root (a bare <div>).
   // This path bypasses Readability, so it relies on the same sanitizeContentHTML pass
   // the Readability path uses. Guarantees the user sees exactly what they picked/selected.
-  function rawFallback(el) {
+  function rawFallback(el, barred) {
     const clone = el.cloneNode(true);
     hydrateLazyImages(clone);
     stripHeadingChrome(clone);
@@ -1761,7 +1892,7 @@
     return {
       title: document.title || '',
       byline: '',
-      content: sanitizeContentHTML(clone.innerHTML),
+      content: sanitizeContentHTML(clone.innerHTML, barred || barredQuotes(clone)),
       textContent: clone.textContent || '',
     };
   }
@@ -2066,14 +2197,15 @@
       }
       // Nothing but what the copy leaves out (a page aria-hidden behind a dialog, a menu): then as it is.
       if (!wrapper.textContent.trim()) wrapper = asIs();
-      markEmphasis(wrapper); // before the styles it reads go
+      markEmphasis(wrapper); // these two before the styles they read go
+      const barred = barredQuotes(wrapper);
       Readability.prototype._cleanStyles(wrapper); // the page's colours and sizes are not the reader's
       wrapper.querySelectorAll('img[data-obr-width]').forEach((img) => {
         img.style.cssText = `width: ${img.dataset.obrWidth}px; display: inline-block; vertical-align: middle; margin: 0`;
         img.removeAttribute('data-obr-width');
       });
       stripHeadingChrome(wrapper); // before a heading's text is read for the title
-      const article = rawFallback(wrapper);
+      const article = rawFallback(wrapper, barred);
       const page = new Readability(document.cloneNode(true)), meta = page._getArticleMetadata(page._getJSONLD(page._doc));
       Object.assign(article, { title: meta.title || article.title, byline: meta.byline || '', lang: document.documentElement.lang });
       // The heading the selection opens with is its title: in a feed the page is named after the site.
@@ -2716,7 +2848,7 @@
       box.appendChild(t);
     });
     articleLang = (article && article.lang) || '';
-    cjkArticle = !!article && cjkShare(article.textContent) >= CJK_MIN_SHARE;
+    cjkArticle = !!article && cjkShare(proseOf(article)) >= CJK_MIN_SHARE;
     syncVertRow();
     applyFooterHint();
     // The empty state's buttons speak handlePickHint's vocabulary ('start' / 'report'), so they
@@ -3703,17 +3835,29 @@
    * helper measures from the strip's right edge. A picture too big for the line is set upright in
    * the flow (fitVerticalFigures); a table, a strip of a long picture and the back cover each take
    * a page of their own, set horizontally. */
-  const CJK_MIN_SHARE = 0.5; // Han and kana among the letters: a Chinese or Japanese article
+  const CJK_MIN_SHARE = 0.5; // Han and kana among the words: a Chinese or Japanese article
   const CJK_SAMPLE = 20000;  // characters read; the share settles long before
 
-  /** The share of Han, hiragana and katakana among the letters of `text`, from 0 to 1. Hangul is
-   *  not counted: the setting is for Chinese and Japanese. */
+  /** The article's text without its listings, whose commands say nothing about the language it is in.
+   *  A <pre> that is itself Chinese or Japanese is no listing: an archived message, a plain-text novel. */
+  function proseOf(article) {
+    const { body } = new DOMParser().parseFromString(article.content || '', 'text/html');
+    body.querySelectorAll('pre').forEach((n) => { if (cjkShare(n.textContent) < CJK_MIN_SHARE) n.remove(); });
+    return body.textContent;
+  }
+
+  /** The share of Han, hiragana and katakana in `text`, from 0 to 1, against everything else there
+   *  is to read. A run of other letters counts as two characters, however long: about what an English
+   *  word takes to say in Chinese, so a Chinese article full of product names is still Chinese and an
+   *  English lesson full of Chinese examples is not. Hangul counts by the syllable and on the other
+   *  side, because the setting is for Chinese and Japanese and a Korean text may be full of Han
+   *  characters. */
   function cjkShare(text) {
     const s = String(text || '').slice(0, CJK_SAMPLE);
-    const letters = s.match(/\p{L}/gu);
-    if (!letters) return 0;
-    const cjk = s.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu);
-    return (cjk ? cjk.length : 0) / letters.length;
+    const count = (re) => (s.match(re) || []).length;
+    const cjk = count(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu);
+    const words = count(/(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])\p{L})+/gu);
+    return cjk ? cjk / (cjk + words * 2 + count(/\p{Script=Hangul}/gu)) : 0;
   }
 
   function verticalOn() {
@@ -4982,7 +5126,7 @@
     return totalColumns > 0 ? (currentSpread * pagesPerSpread) / totalColumns : 0;
   }
   // Re-paginate after the page count changed with no page turn: a resize (full screen
-  // included), a cancelled pick that skipped one, an Options-page font or column change. Kept,
+  // included), a cancelled pick that skipped one, a font, size or column change. Kept,
   // the index lands far into unread text. A resume anchor still pending wins inside layout().
   // Back-to-back calls carry the fraction the first one read, not one re-read off the spread
   // it rounded to: re-read, each rounding adds to the last, so full screen and back could land
@@ -5037,18 +5181,18 @@
     return siteFontCache;
   }
 
-  // Apply a setting that re-paginates (size, font, columns) and stay on the same text.
-  // Capture reading position as a fraction BEFORE the change reflows the content (the
-  // column count changes, so the spread index isn't portable — the progress fraction is).
-  // Without this, re-paginating would snap back to p.1.
+  // Apply a setting that re-paginates (size, font, columns) and stay on the same text: at
+  // `anchor` when given, else at the same fraction of the article, held across a run of changes
+  // (relayoutKeepingPlace), or a held size key would walk the reader back to the opening pages.
   // `save` stands in for the plain merge when the write must be read-modify-write.
-  function relayoutWith(patch, save, anchor = readingFraction()) {
+  function relayoutWith(patch, save, anchor) {
     restoreAnchor = null; // live anchor supersedes any pending resume
     Object.assign(settings, patch);
     if (save) save(); else OBR.saveSettings(patch);
     pagesEl.style.fontFamily = fontStack(settings);
     syncTypePop();
-    layout(true, anchor);
+    if (anchor) layout(true, anchor);
+    else relayoutKeepingPlace();
     showChrome();
   }
 

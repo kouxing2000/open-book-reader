@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Vertical text on Chinese articles with many English words.** The switch was missing when product
+  names and commands made up most of the letters. An English word now weighs as much as two Chinese
+  characters, whatever its length, and code listings are left out, so these articles can be set
+  vertically too. (GitHub issue 22)
+- **Text size goes up to 40 px**, from 26, for large monitors. A word too long for its line now breaks
+  instead of running off the page, and holding + or − keeps your place. (GitHub issue 22)
+- **Quotes drawn only with a bar on the left are kept.** Some pages, many WeChat articles among them,
+  mark a quote with nothing but that bar, and the reader used to drop it. It now shows as a quote in
+  the reader, in print, in Markdown and in an EPUB. (GitHub issue 11)
+
 ## [1.22.1] - 2026-12-25
 
 - **Selected text is kept whole.** Reading or saving a selection could drop parts of it, such as the

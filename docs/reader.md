@@ -24,9 +24,20 @@ of 60px and that, so a narrow Spine width cannot lay the shadow over the text.
 ## Vertical right-to-left text (`verticalText`)
 
 Off by default. When on, an article whose extracted text is mostly Chinese or Japanese
-(`cjkShare` >= `CJK_MIN_SHARE`: Han + Kana over all letters, first 20k characters) lays out in
-vertical columns that run right to left; anything else stays horizontal, setting or not
-(`verticalOn()`). The Aa row shows only on such an article; the Options row always shows.
+(`cjkShare` >= `CJK_MIN_SHARE`, first 20k characters) lays out in vertical columns that run right to
+left; anything else stays horizontal, setting or not (`verticalOn()`). The Aa row shows only on such
+an article; the Options row always shows.
+
+`cjkShare` weighs Han + Kana characters against everything else there is to read, where **a run of
+other letters counts as two characters**, however long: by the letter, one product name outweighs a
+sentence, and a Chinese article full of them would read as English. Two is about what an English word
+takes to say in Chinese, so a page that gives every sentence in both languages comes out near the line
+and usually stays horizontal, and so does an English lesson full of Chinese examples. Hangul counts by
+the syllable, so a Korean text that writes out its Chinese characters stays out. A listing is left out
+(`proseOf`), because its commands say nothing about the language of the article. A `<pre>` that is
+itself mostly Chinese or Japanese counts: archived messages and plain-text novels are set in one. The
+same answer (`cjkArticle`) decides the footer's V hint, the V and H keys, and the language an EPUB
+declares when the page's own tag names some other one (`bookLang`).
 
 - **Mechanism: `column-wrap`, gated on `OBR.verticalSupported()`** (`CSS.supports('column-wrap',
   'wrap')`, Chrome 145+). `.obr-vertical .obr-pages` is `writing-mode: vertical-rl` with
@@ -280,6 +291,12 @@ positioned box only the room left of its `right` offset, so nudging it after it 
 it: `togglePop` measures its natural width (`width: max-content`, capped at the window by the CSS)
 and moves `right` in until that width fits with an 8px margin. The font list and the site line
 don't count toward that width (see Reading font), so a long font or host name can't push it out.
+
+**Text size** has its range in two places, `FONT_MIN` / `FONT_MAX` in `reader.js` and the slider in
+`options.html`; `options.spec.js` fails when they disagree. The top is set for a large monitor, so on
+a small window or with four columns a page can be narrower than one long word (an address, a
+command). `overflow-wrap: break-word` on `.obr-content` breaks such a word across lines; without it
+the word runs past the page edge, where the page clips it.
 
 ⋯ always holds **⤓ EPUB**, Share, Settings and Report. EPUB has no inline button at any width: the bar
 is full, and a saved book is an occasional act.
@@ -663,13 +680,13 @@ refuses a book says nothing about why.
 
 **Reading progress is a FRACTION, never a spread index** (`reader.js` + `settings.js`). Re-pagination
 (font / columns / width) changes how many columns an article splits into, so position is stored as
-`(currentSpread * pagesPerSpread) / totalColumns` (`readingFraction`) and `layout()` re-anchors it:
-font/column changes pass an explicit `anchorFraction`, and so does every other re-pagination that
-changes the page count with no page turn (`relayoutKeepingPlace`: a window resize, full screen
-included; a pick cancelled after a skipped resize; an Options-page change). Back-to-back calls
+`(currentSpread * pagesPerSpread) / totalColumns` (`readingFraction`) and `layout()` re-anchors it
+after every re-pagination that changes the page count with no page turn (`relayoutKeepingPlace`: a
+size, font, width or column change, in the reader or in Options; a window resize, full screen
+included; a pick cancelled after a skipped resize). Back-to-back calls
 reuse the fraction the first one read while the spread, page count and pages per spread are
 unchanged (it still maps to the spread on screen then), so full screen and back returns to the
-same spread rather than adding one rounding to the next.
+same spread, and a held `+` key keeps the place, rather than adding one rounding to the next.
 Late-media relayouts (a picture loading, a section folding, a web font) keep the spread index
 instead: a fold or a picture after the reader leaves the text before it in place, and a picture
 above it or a font swap mostly lands in the open's settle window, where the resume anchor
@@ -902,6 +919,55 @@ still lost, since the clone has no computed styles. The page's own tags are neve
 Markdown export, bold that ends in punctuation with a character straight after it
 (`**“知识”**是`, common in Chinese) shows its asterisks in a CommonMark viewer; a page's own
 `<strong>` exports the same way.
+
+## A quote drawn only with a left bar is kept
+
+Some pages, WeChat articles most of all, have no `<blockquote>`: a quote is a plain `<section>` or
+`<div>` whose inline style draws a bar down its left side. The parse removes the style, and the quote
+would read as the author's own words. Two halves around the parse keep it:
+
+- **`barredQuotes`** runs on the clone right after `markEmphasis`. It takes each `div`, `section` or
+  `p` with a left border that shows (a line style, a width, a colour that is not transparent) and none
+  on the other three sides, and returns the text of those that read as a quote (`quoteText`). Boxes one
+  after the other with the same bar are one quote: some pages draw the bar line by line.
+- **`settleBars`** runs after `settleEmphasis`, on the finished article. It looks for each text there,
+  as whole blocks side by side with no other word in them (`blocksHolding`), and puts a real
+  `<blockquote>` round them, taking a `<details>` or a `<figure>` whole rather than its label or its
+  caption alone. The reader, print, Markdown and the EPUB draw it as any other quote. The longest text
+  goes first: a bar inside a quote adds no second one.
+
+**Nothing on the clone changes before the parse, so a bar can never cost the article a word.** Turning
+a barred `<div>` into a `<p>` early, or carrying its class along, changes what Readability scores and
+cleans, and it then drops the box and sometimes the paragraphs around it. Finding the text again
+afterwards also survives what it does to boxes (unwraps, renames, splits at `<br><br>`), and a text it
+cut into or moved apart is simply not found and stays plain.
+
+**The same bar decorates titles, listings and whole columns.** Not a quote: a box in, or holding, a
+heading, a `<pre>`, a table or a `<blockquote>`; a picture's caption; a box that is mostly code,
+list items or links; and a title. A title is told by its lines: at most three (a number, the title,
+its translation), under 40 words (`countWords`, so 40 Chinese characters), and none of them a
+sentence. A sentence ends in `。`, or in a full stop after a small letter or after at least three
+words, so `3.`, `IV.` and `Chapter 3.` are not sentences. A box with more than half of the article's
+text is a column. When the quotes add up to more than half, the bars are how the page looks and none
+of them is one.
+
+**Known limits.** Every word is kept in each of these, and all but one read as plain text:
+
+- A bar from a class in the page's stylesheet, or drawn with `border-inline-start`: only inline styles
+  are read, as for emphasis. A colour given as `var(--accent, #c66)` in the `border-left` shorthand reads
+  back empty, so that bar is not seen either.
+- One to three short lines of which none is a sentence by the rule above. That is a quote ending in
+  `！`, `？`, `...` or nothing, and one of a word or two in a script without small letters. It looks the
+  same as a title.
+- A quote part of which Readability removes (a hidden icon, a share button, a `<footer>` with the name).
+- A quote whose words are also a paragraph of their own elsewhere on the page: which of the two had the
+  bar is not known afterwards. `placesOf` counts them before the parse as well, because the barred copy
+  may be the one that goes (a reader comment quoting the article). That count sees blocks only: when the
+  author's line becomes one in the parse (a paragraph set off by `<br><br>`, a one-cell table) and the
+  barred copy goes, the author's line is drawn as the quote.
+- A quote picked or selected by itself, which is the whole article then.
+
+A picture at the edge of a quote, before its first word or after its last, stands outside it.
 
 ## A heading that repeats the title is dropped at render
 

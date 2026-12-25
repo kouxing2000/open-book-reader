@@ -402,6 +402,29 @@ test('the book says it is Chinese when the text is, whatever the page template c
   expect(book.text('package.opf')).toContain('<dc:language>zh</dc:language>');
 });
 
+test('a book is Chinese when its article is, English names and all, and English when it only quotes Chinese', async ({ page }, info) => {
+  for (const [prose, want] of [
+    ['先打开 LighthouseController 的 Preferences，再把 KeyboardShortcuts 换成 CommandOptionShift，灯塔就会自己亮起来。', 'zh'],
+    ['The keeper wrote four words above the door, 灯不可灭, and told every visitor what they meant. ', 'en'],
+  ]) {
+    await gotoMade(page, '', { prose });
+    await openReader(page);
+    const book = await saveBook(page, info.outputPath());
+    expect(book.text('package.opf')).toContain(`<dc:language>${want}</dc:language>`);
+    await page.unroute('**/made.html');
+  }
+});
+
+test('a quote the page draws only with a left bar is a quote in the book, and a barred title is not', async ({ page }, info) => {
+  await gotoMade(page, '<section style="border-left: 4px solid #c66"><p>After the crane</p></section>'
+    + '<section style="border-left: 3px solid rgba(180, 90, 60, 0.4); border-top: 0px solid #555"><p>Never touch the brass.</p><p>Not with the same cloth.</p></section>');
+  await openReader(page);
+  const book = await saveBook(page, info.outputPath());
+  expect(await inBook(page, book.article, (doc) => Array.from(doc.querySelectorAll('blockquote'), (q) => Array.from(q.querySelectorAll('p'), (p) => p.textContent))))
+    .toEqual([['Never touch the brass.', 'Not with the same cloth.']]);
+  expect(book.article).toContain('After the crane');
+});
+
 test('a borrowed kana does not make a Chinese book Japanese', async ({ page }, info) => {
   for (const [prose, want] of [
     ['守灯人约翰・史密斯每天傍晚提着一小罐油走上塔顶，把灯点亮，然后坐下来看の海。', 'zh'],
