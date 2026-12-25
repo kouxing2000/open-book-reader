@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.23.0] - 2026-12-25
+
 - **Vertical text on Chinese articles with many English words.** The switch was missing when product
   names and commands made up most of the letters. An English word now weighs as much as two Chinese
   characters, whatever its length, and code listings are left out, so these articles can be set
@@ -813,7 +815,8 @@ First public release on the Chrome Web Store.
 
 _Earlier 0.1.x builds were internal and never released._
 
-[Unreleased]: https://github.com/kouxing2000/open-book-reader/compare/v1.22.1...HEAD
+[Unreleased]: https://github.com/kouxing2000/open-book-reader/compare/v1.23.0...HEAD
+[1.23.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.23.0
 [1.22.1]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.22.1
 [1.22.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.22.0
 [1.21.1]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.21.1
