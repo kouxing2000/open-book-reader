@@ -137,8 +137,8 @@ async function main() {
   // ---- 3. the flips — the pitch, and the GIF's window ----------------------------
   const spreads = await totalSpreads(page, COLUMNS);
   const flips = Math.min(3, Math.max(1, spreads - 1));
-  // Nudge the mouse each beat so the controls stay awake and visible.
-  const nudge = async (i) => { await page.mouse.move(620 + (i % 2) * 40, 380 + (i % 2) * 20); };
+  // Nudge the mouse along the top edge each beat, where it keeps the controls awake and visible.
+  const nudge = async (i) => { await page.mouse.move(620 + (i % 2) * 40, 8 + (i % 2) * 4); };
   await nudge(0);
   await wait(page, 500);            // hold on page 1 — the GIF's loop entry point
   const flipStart = Date.now();

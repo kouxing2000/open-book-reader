@@ -276,6 +276,17 @@
        The theme ink comes in by variable: inside a highlight, currentColor is not the text's. */
     ::highlight(obr-dim) { color: color-mix(in srgb, var(--obr-ink) var(--obr-dim), transparent); }
     .obr-pages img, .obr-pages figure, .obr-pages video, .obr-pages svg, .obr-pages iframe, .obr-pages table { max-width: 100%; height: auto; break-inside: avoid; }
+    /* The plain greys are for a Chrome the manifest allows that has no color-mix(). They only take
+       over while its line names no var(): one with a var() is dropped too late to fall back. */
+    .obr-pages .obr-grid { border-collapse: collapse; margin-bottom: 1em; }
+    .obr-pages .obr-grid > * > tr > * {
+      padding: .3em .6em; border: 1px solid rgba(128, 128, 128, .5);
+      border-color: color-mix(in srgb, currentColor 30%, transparent);
+    }
+    .obr-pages .obr-grid > * > tr > th { background: rgba(128, 128, 128, .12); background: color-mix(in srgb, currentColor 7%, transparent); }
+    .obr-pages .obr-grid > * > tr > * > :last-child { margin-bottom: 0; }
+    .obr-pages .obr-tight .obr-grid > * > tr > * { padding-inline: .15em; }
+    .obr-pages .obr-wide { overflow: auto; overscroll-behavior-x: contain; max-height: var(--obr-colh); break-inside: avoid; }
     .obr-pages figure { margin: 1em 0; }
     /* Wrappers that hold a picture and no words (reader.js marks them): between two of them
        the paragraph margin is a gap with nothing in it, and on a short window those few pixels

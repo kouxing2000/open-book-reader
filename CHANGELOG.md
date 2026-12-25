@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Selected text is kept whole.** Reading or saving a selection could drop parts of it, such as the
+  question above an answer, the author's name and picture, or the date. The text and pictures you
+  highlighted are now kept. Left out are parts the reader never shows, such as the site's navigation
+  menus and embedded players. A selection that starts with a heading takes its title from it, so an
+  EPUB is named after the piece and not after the browser tab. (GitHub issue 11)
+- **Quotes in an EPUB have a bar beside them**, as they do in the reader. (GitHub issue 11)
+- **Tables with a header have thin lines and a tinted header** in the reader, so rows and columns are
+  easy to tell apart. (GitHub issue 25)
+- **A table wider than the page scrolls sideways** in the reader, so its last columns can be read.
+- **The bars stay out of the way.** They now appear when the mouse reaches the top or bottom edge of
+  the window, not on every move. (GitHub issue 24)
+
 ## [1.22.0] - 2026-12-24
 
 - **Quotation marks turn with vertical text.** In vertical Chinese and Japanese text, a pair of

@@ -70,12 +70,16 @@ test('a tap latches touch mode, which swaps the footer hint to the gesture map',
 test('a centre tap SHOWS the auto-hidden toolbar', async ({ page }) => {
   // Regression guard for the compatibility-mouse-event ordering bug. A tap emits a synthesized
   // mousemove BEFORE the click; if the mousemove reveal were not gated on !touchMode it would
-  // show the chrome first, so the click's toggle could only ever find it visible and hide it --
-  // and the centre tap would look as dead as the band it replaced.
+  // show the chrome first, so the click's toggle could only ever find it visible and hide it.
+  // The reveal acts near the top and bottom edges, so the tap at the top is the one that proves it.
   await page.touchscreen.tap(CENTRE_X, MID_Y); // latch touch mode
   await waitForChromeHidden(page);
 
   await page.touchscreen.tap(CENTRE_X, MID_Y);
+  expect((await diag(page)).chromeHidden).toBe(false);
+
+  await waitForChromeHidden(page);
+  await page.touchscreen.tap(CENTRE_X, 12);
   expect((await diag(page)).chromeHidden).toBe(false);
 });
 

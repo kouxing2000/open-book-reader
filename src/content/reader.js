@@ -48,7 +48,7 @@
   let statusFlashTimer = null;
   const STATUS_FLASH_MS = 6000;
   // How long the floating chrome stays up before auto-hiding. Touch gets longer: a mouse
-  // re-reveals itself with a twitch (the mousemove listener), a finger has no hover and pays
+  // can reveal the bars at either edge, a finger has no hover and pays
   // a whole extra tap for every dismissal it did not mean.
   const CHROME_HIDE_MS = 2200, CHROME_HIDE_TOUCH_MS = 5000;
   // Width fraction of the left/right page-turn bands. The remainder is the middle band, which
@@ -357,7 +357,7 @@
       if (e.clientX < w * EDGE_FRAC) flip(-ahead);
       else if (e.clientX > w * (1 - EDGE_FRAC)) flip(ahead);
       // The middle band is the only touch route to the auto-hidden chrome. Inert with a mouse,
-      // which already reveals on mousemove and would otherwise flicker on every stray click.
+      // which reveals the bars at the top or bottom edge.
       else if (touchMode) toggleChrome();
     });
     overlay.querySelectorAll('[data-act]').forEach((b) =>
@@ -377,14 +377,20 @@
     // session is already in the right mode by the time its click handler runs.
     overlay.addEventListener('pointerdown', (e) => setTouchMode(e.pointerType === 'touch'), true);
 
-    // Auto-hide the floating chrome: reveal on mouse move, hide when idle,
+    // Reveal the floating chrome at the top or bottom edge, hide when idle,
     // and never hide while the pointer is over the controls themselves.
     // Every listener here is mouse-only. A tap synthesizes mousemove/mouseenter too, and taking
     // them would break both other fixes: the synthesized mousemove arrives BEFORE the click, so
-    // toggleChrome() would always find the chrome already shown and could only ever hide it; and
+    // for a tap near the top or bottom edge toggleChrome() would always find the chrome already
+    // shown and could only ever hide it; and
     // mouseleave does not reliably fire on touch, so overControls would latch true and the chrome
     // would never hide again.
-    overlay.addEventListener('mousemove', () => { if (!touchMode) showChrome(); });
+    overlay.addEventListener('mousemove', (e) => {
+      if (touchMode) return;
+      const edge = 24; // px, within the bars' footprint
+      if (e.clientY <= edge || e.clientY >= window.innerHeight - edge) showChrome();
+      else tickRead(); // reading activity, without restarting the bars' hide timer
+    });
     // The zoom-in cursor is decided on hover, not at layout: what the viewer adds depends on the
     // picture's drawn size, which every relayout, late image and figure fit can change. On every
     // move as well as on entry: the empty margin of a letterboxed picture is the same element as
@@ -1315,6 +1321,13 @@
     return imageUrlSet(new DOMParser().parseFromString(html, 'text/html'));
   }
 
+  /** Whether the children of a <details> hold nothing to read or look at besides its label. */
+  function labelAlone(children) {
+    const MEDIA = 'img, picture, video, audio, svg, canvas, table, math, object, embed';
+    return !children.some((n) => n.nodeName !== 'SUMMARY' && ((n.nodeType === 3 && n.textContent.trim())
+      || (n.nodeType === 1 && (n.textContent.trim() || n.matches(MEDIA) || n.querySelector(MEDIA)))));
+  }
+
   // Run the full extraction pipeline against a `base` DOCUMENT clone: hydrate lazy
   // images, parse with Readability, then the image-rescue re-parse. Shared by the
   // whole-page path (extractArticle) and the scoped paths (a picked node / a
@@ -1369,12 +1382,8 @@
       // A section that only held a widget (a notes box: its <form> is gone above) would open onto
       // nothing, a label over an empty space. Drop it; innermost first, so a section left holding
       // only empty ones goes too.
-      const MEDIA = 'img, picture, video, audio, svg, canvas, table, math, object, embed';
       Array.from(doc.querySelectorAll('details')).reverse().forEach((d) => {
-        const body = Array.from(d.childNodes).filter((n) => n.nodeName !== 'SUMMARY');
-        if (!body.some((n) => (n.nodeType === 3 && n.textContent.trim())
-          || (n.nodeType === 1 && (n.textContent.trim() || n.matches(MEDIA) || n.querySelector(MEDIA)))))
-          d.remove();
+        if (labelAlone(Array.from(d.childNodes))) d.remove();
       });
       // Then open them all: a book hides no text, a closed section would be flipped past unseen,
       // and print would leave it out. reader.style.js keeps each level labelled and indented.
@@ -1739,8 +1748,8 @@
     return base;
   }
 
-  // Last-resort article object built straight from a node's own HTML, used when
-  // Readability rejects a small/odd scoped root (a short selection, a bare <div>).
+  // An article object built straight from a node's own HTML: for a selection, and when
+  // Readability rejects a small/odd picked root (a bare <div>).
   // This path bypasses Readability, so it relies on the same sanitizeContentHTML pass
   // the Readability path uses. Guarantees the user sees exactly what they picked/selected.
   function rawFallback(el) {
@@ -1774,7 +1783,7 @@
     scope.querySelectorAll('img[src]').forEach((el) => fix(el, 'src'));
   }
 
-  // Extract from a single live element (a picked node or a selection wrapper):
+  // Extract from a single live element (a picked node):
   // scope Readability to just that subtree, falling back to the node's raw HTML
   // when Readability bails. Returns the article object or null.
   function extractFromNode(el) {
@@ -1942,18 +1951,143 @@
     return 'dropped by Readability scoring or cleanup (a low-text block, or outside the part it chose)' + (context ? ' in ' + context : '');
   }
 
-  // Extract from the user's current text selection — honoring the EXACT selected
-  // range (not its container), so "read the selection" means just what's
-  // highlighted. cloneContents() gives a fragment of the selection; we wrap it and
-  // run it through the scoped path.
+  // A picture the page shows small (a face, an emoji) can be a file ten times that size. The width
+  // travels as a data attribute, since extractFromSelection takes the page's inline styles off.
+  function noteSmallWidth(live, copy) {
+    if (!live || !live.naturalWidth || OBR.lazyImageUrls(live).length) return;
+    const width = Math.round(live.getBoundingClientRect().width);
+    if (width >= 8 && width <= 64) copy.dataset.obrWidth = width;
+  }
+
+  // The number the page shows beside `item`, for what is left of its list to count on from.
+  function listNumber(ol, item) {
+    const items = Array.from(ol.children).filter((el) => el.localName === 'li');
+    let n = ol.reversed && !ol.hasAttribute('start') ? items.length : ol.start;
+    for (const li of items) {
+      if (li.hasAttribute('value')) n = li.value;
+      if (li === item) break;
+      n += ol.reversed ? -1 : 1;
+    }
+    return n;
+  }
+
+  // A copy of `node` holding what `range` highlights in it (all of it when null), or null for
+  // nothing. Chrome highlights a button's label and passes over text that is hidden or cannot be
+  // selected (line numbers), so the copy does too. Out of aria-hidden (`mute`: an icon font's names, a
+  // formula's second copy) only pictures come along, and a navigation block stays out: a site's tabs
+  // often sit between its heading and its text.
+  function copySelected(node, range, mute) {
+    if (node.nodeType === 3) {
+      const look = getComputedStyle(node.parentElement);
+      if (mute || look.visibility !== 'visible' || look.userSelect === 'none') return null;
+      const text = range ? node.data.slice(node === range.startContainer ? range.startOffset : 0,
+        node === range.endContainer ? range.endOffset : undefined) : node.data;
+      return text ? document.createTextNode(text) : null;
+    }
+    if (node.nodeType !== 1 || node.matches('nav, [role="navigation"], input, select, textarea, object, embed')) return null;
+    const look = getComputedStyle(node), lazy = node.localName === 'img' && OBR.lazyImageUrls(node).length;
+    if (look.display === 'none' && !lazy && node.localName !== 'rp') return null;
+    if (look.position === 'absolute' && node.offsetWidth <= 1) { // clipped to a dot, for screen readers
+      // A heading there, or a part of one, is a signpost nobody saw, and a formula before its drawn
+      // twin would come twice. Any other such text stays: it can be the slash of a stacked fraction.
+      const twin = node.querySelector('math') && node.nextElementSibling;
+      const headings = 'h1, h2, h3, h4, h5, h6';
+      if (node.closest(headings) || node.querySelector(headings) || (twin && (twin.localName === 'img'
+        || Array.from(twin.querySelectorAll('svg')).some((s) => !s.closest('[aria-hidden="true"]'))))) return null;
+    }
+    mute = mute || node.getAttribute('aria-hidden') === 'true';
+    const inChart = range && node.localName === 'svg' && node.contains(range.commonAncestorContainer); // labels of a chart: only those
+    if (node.matches('svg, math, picture, video, audio') && !inChart) {
+      if (mute && node.localName !== 'picture') return null;
+      const whole = node.cloneNode(true), drawn = node.getBoundingClientRect();
+      // An icon sized by the page's stylesheet, or by the box it stands in, would fill the column.
+      if (node.localName === 'svg' && /^$|%$/.test(node.getAttribute('width') || '') && drawn.width) {
+        whole.setAttribute('width', drawn.width);
+        whole.setAttribute('height', drawn.height);
+      }
+      if (node.localName === 'picture') noteSmallWidth(node.querySelector('img'), whole.querySelector('img'));
+      return whole;
+    }
+    let kids = Array.from(node.childNodes);
+    if (range) { // only the children between its two ends, and only those holding an end are cut
+      const at = (end, offset, past) => (end === node ? offset : node.contains(end) ? kids.findIndex((k) => k.contains(end)) + past : -1);
+      const from = Math.max(0, at(range.startContainer, range.startOffset, 0)), to = at(range.endContainer, range.endOffset, 1);
+      kids = kids.slice(from, to < 0 ? undefined : to);
+    }
+    let parts = kids.map((k) => copySelected(k,
+      range && (k.contains(range.startContainer) || k.contains(range.endContainer)) ? range : null, mute));
+    const firstItem = node.localName === 'ol' && kids.find((k, i) => parts[i] && k.localName === 'li');
+    parts = parts.filter(Boolean);
+    // An empty cell keeps its place, or the rest of its row moves over one column.
+    if (!parts.length && !node.matches('td, th') && (mute ? node.localName !== 'img' : node.hasChildNodes())) return null;
+    // The label alone of a collapsible section: left in one, it would go as an empty section.
+    if (node.localName === 'details' && labelAlone(parts)) {
+      const label = document.createElement('p');
+      label.append(...parts.filter((p) => p.localName === 'summary').flatMap((p) => Array.from(p.childNodes)));
+      return label;
+    }
+    // Neither a control nor a form (sanitizeContentHTML removes one with all it holds) but its words.
+    let copy = node.localName === 'button' ? document.createElement('span')
+      : node.localName === 'form' ? document.createElement('div') : node.cloneNode(false);
+    copy.append(...parts);
+    if (node.localName === 'img') noteSmallWidth(node, copy);
+    if (firstItem) copy.start = listNumber(node, firstItem);
+    // A <div> that is one paragraph gets a paragraph's spacing, as Readability gives it.
+    if (copy.localName === 'div' && copy.textContent.trim()
+      && !Array.from(copy.querySelectorAll('*')).some((el) => !INLINE_TAGS.has(el.tagName) && el.tagName !== 'BR')) {
+      const p = document.createElement('p');
+      for (const a of copy.attributes) p.setAttributeNode(a.cloneNode()); // takes a name setAttribute refuses (@click)
+      p.append(...parts);
+      copy = p;
+    }
+    return copy;
+  }
+
+  // The user's current text selection, EXACTLY as highlighted. Readability has no say in it: it
+  // keeps the one block that reads like an article, and drops the heading, the author's picture and
+  // anything else around it that the user selected too.
   function extractFromSelection(sel) {
     try {
       if (!sel || !sel.rangeCount) return null;
-      const wrapper = document.createElement('div');
-      for (let i = 0; i < sel.rangeCount; i++) {
-        wrapper.appendChild(sel.getRangeAt(i).cloneContents());
+      const ranges = Array.from({ length: sel.rangeCount }, (_, i) => sel.getRangeAt(i));
+      const asIs = () => {
+        const box = document.createElement('div');
+        ranges.forEach((range) => box.append(range.cloneContents()));
+        return box;
+      };
+      let wrapper = document.createElement('div');
+      for (const range of ranges) {
+        let top = range.commonAncestorContainer;
+        while (top.nodeType !== 1 || INLINE_TAGS.has(top.tagName)) top = top.parentElement;
+        // Part of one paragraph, quote, code listing, list or table is still one.
+        top = top.closest('pre') || (top.matches('tr, thead, tbody, tfoot') && top.closest('table')) || top;
+        const copy = copySelected(top, range);
+        if (copy) wrapper.append(...(copy.matches('p, pre, blockquote, table, ul, ol, dl') ? [copy] : copy.childNodes));
       }
-      return extractFromNode(wrapper);
+      // Nothing but what the copy leaves out (a page aria-hidden behind a dialog, a menu): then as it is.
+      if (!wrapper.textContent.trim()) wrapper = asIs();
+      markEmphasis(wrapper); // before the styles it reads go
+      Readability.prototype._cleanStyles(wrapper); // the page's colours and sizes are not the reader's
+      wrapper.querySelectorAll('img[data-obr-width]').forEach((img) => {
+        img.style.cssText = `width: ${img.dataset.obrWidth}px; display: inline-block; vertical-align: middle; margin: 0`;
+        img.removeAttribute('data-obr-width');
+      });
+      stripHeadingChrome(wrapper); // before a heading's text is read for the title
+      const article = rawFallback(wrapper);
+      const page = new Readability(document.cloneNode(true)), meta = page._getArticleMetadata(page._getJSONLD(page._doc));
+      Object.assign(article, { title: meta.title || article.title, byline: meta.byline || '', lang: document.documentElement.lang });
+      // The heading the selection opens with is its title: in a feed the page is named after the site.
+      // Not where the page's own title (or a part of it, beside the site's name) is a heading further
+      // in, under the site's name in its banner.
+      const heading = openingHeading(wrapper);
+      const own = new Set([article.title, ...article.title.split(TITLE_SEPS)].map(titleKey).filter(Boolean));
+      if (heading && !Array.from(wrapper.querySelectorAll('h1, h2, h3')).some((h) => h !== heading && own.has(titleKey(h.textContent)))) {
+        heading.querySelectorAll('br').forEach((br) => br.replaceWith(' '));
+        const title = heading.textContent.replace(/\s+/g, ' ').trim();
+        if (titleKey(title).length >= 2) article.title = title;
+      }
+      if (OBR._debug) try { logPickImages(asIs(), article, 'raw block (a selection)'); } catch (e) { /* */ }
+      return article;
     } catch (e) {
       console.warn('[OpenBookReader] selection extraction failed:', e);
     }
@@ -2499,17 +2633,22 @@
    * substring, is what keeps a section heading that merely shares a word with the title. */
   const TITLE_SEPS = /\s+[-–—|:\/\\>»·•]\s+|[|｜_–—»【】]|(?<=[぀-鿿가-힯])\s*-\s*|\s*-\s*(?=[぀-鿿가-힯])/u;
   const titleKey = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  /** The heading `root` opens with, or null. With text before it, it is a section's, not the title. */
+  function openingHeading(root) {
+    const h = root.querySelector('h1, h2, h3');
+    if (!h) return null;
+    const before = root.ownerDocument.createRange();
+    before.setStart(root, 0);
+    before.setEndBefore(h);
+    return before.toString().trim() ? null : h;
+  }
   function dropTitleEcho(article) {
     if (!article || !article.content || !article.title) return article;
     const keys = new Set([article.title, ...article.title.split(TITLE_SEPS)].map(titleKey).filter((k) => k.length >= 2));
     if (!keys.size) return article;
     const doc = new DOMParser().parseFromString(article.content, 'text/html');
-    const h = doc.body.querySelector('h1, h2, h3');
+    const h = openingHeading(doc.body);
     if (!h || !keys.has(titleKey(h.textContent))) return article;
-    const before = doc.createRange();
-    before.setStart(doc.body, 0);
-    before.setEndBefore(h);
-    if (before.toString().trim()) return article; // text comes first: a section heading, not the title
     // A heading that matched the title's FIRST part, when no other part is longer, is the title
     // without the site name ("标题 - 站名"): print names the saved PDF after it. A later or
     // shorter part is as likely a channel or kicker ("读书频道", "Opinion"), so it is left alone.
@@ -2564,6 +2703,18 @@
          ${byline ? `<div class="obr-byline">${escapeHTML(byline)}</div>` : ''}
          ${body}
        </div>`;
+    // A box for each outer table, in the rendered copy only: layout() makes the box of one wider
+    // than its column scroll, and in vertical text each is a page of its own.
+    pagesEl.querySelectorAll('table').forEach((t) => {
+      // Lines only round a table with header cells and plain ones of its own: with one kind alone it
+      // is often just a layout (some boards set a whole post in header cells).
+      if (['th', 'td'].every((cell) => Array.from(t.rows).some((row) => row.querySelector(':scope > ' + cell)))) t.classList.add('obr-grid');
+      if (t.parentElement.closest('table')) return;
+      const box = document.createElement('div');
+      box.className = 'obr-vtable';
+      t.replaceWith(box);
+      box.appendChild(t);
+    });
     articleLang = (article && article.lang) || '';
     cjkArticle = !!article && cjkShare(article.textContent) >= CJK_MIN_SHARE;
     syncVertRow();
@@ -2591,7 +2742,7 @@
     // it. The stylesheet drops it only BETWEEN such wrappers: where a picture meets real prose
     // the margin is doing its job. Marked rather than unwrapped, so any styling the author put
     // on the wrapper survives, and so the plate rules below have a wrapper to bind to.
-    pagesEl.querySelectorAll('.obr-content p, .obr-content div').forEach((el) => {
+    pagesEl.querySelectorAll('.obr-content p, .obr-content div:not(.obr-vtable)').forEach((el) => {
       if (el.textContent.trim()) return;                        // has words: an ordinary block
       if (!el.querySelector('img, picture, video, svg')) return; // nothing visual: not ours
       el.classList.add('obr-media-only');
@@ -3570,21 +3721,13 @@
   }
 
   /** One pass per render, the first time the article is set vertically. Its changes are inert in
-   *  horizontal text, so they stay when the setting is turned off: a table gets a wrapper that
-   *  makes it a page of its own (a table box cannot centre itself or scroll), each run of one to
+   *  horizontal text, so they stay when the setting is turned off: each run of one to
    *  three digits a span that sets it upright in one character cell, each paired curly quote a
    *  span that draws it as a corner bracket, and a paragraph that already opens with an
    *  ideographic space a mark that drops the reader's own indent. */
   function prepareVertical(contentRoot) {
     if (contentRoot.dataset.obrVertical) return;
     contentRoot.dataset.obrVertical = '1';
-    contentRoot.querySelectorAll('table').forEach((t) => {
-      if (t.parentElement.closest('table')) return;
-      const box = document.createElement('div');
-      box.className = 'obr-vtable';
-      t.replaceWith(box);
-      box.appendChild(t);
-    });
     contentRoot.querySelectorAll('p').forEach((p) => {
       if (/^[ \t\r\n]*\u3000/.test(p.textContent)) p.classList.add('obr-vindent');
     });
@@ -3748,7 +3891,16 @@
     if (colophonEl && colophonEl.parentNode) colophonEl.remove();
     if (endMarkEl && endMarkEl.parentNode) endMarkEl.remove();
     if (vertical) prepareVertical(pagesEl.querySelector('.obr-content'));
+    // Only a table that cannot shrink to its column scrolls in its box. Any other flows from page
+    // to page: a scrolling box is never split, so a long one's rows would be hidden below its edge.
+    const tables = Array.from(pagesEl.querySelectorAll('.obr-vtable'));
+    tables.forEach((box) => box.classList.remove('obr-tight', 'obr-wide'));
     void pagesEl.offsetWidth; // force reflow before measuring
+    // scrollWidth: the offsetWidth of a table split over several pages spans them all.
+    const tooWide = () => tables.filter((box) => box.firstElementChild.scrollWidth > box.clientWidth + 1);
+    // A ruled table first gives up the room beside its words, which may be all that is too much.
+    tooWide().forEach((box) => box.classList.add('obr-tight'));
+    if (!vertical) tooWide().forEach((box) => box.classList.replace('obr-tight', 'obr-wide'));
     // Cut each long picture into page-height strips, give each picture in a run its own page,
     // then shrink any figure that bumped to a new column back into the slack it left behind —
     // so the column count below (and the colophon fit, and the anchor restore) all measure the
@@ -4371,7 +4523,12 @@
     });
     const boxes = measure(pagesEl.querySelectorAll('img, video'));
     const embedBoxes = measure(pagesEl.querySelectorAll('object, embed'));
+    const scrolled = Array.from(pagesEl.querySelectorAll('.obr-vtable'), (box) => [box.scrollLeft, box.scrollTop]);
     const snap = pagesEl.cloneNode(true);
+    // A copy starts unscrolled, so its table is moved to where the live one stands.
+    snap.querySelectorAll('.obr-vtable').forEach((box, i) => {
+      if (scrolled[i][0] || scrolled[i][1]) box.firstElementChild.style.transform = `translate(${-scrolled[i][0]}px, ${-scrolled[i][1]}px)`;
+    });
     snap.classList.add('obr-leaf-pages');      // keep .obr-pages too (it carries the styling)
     snap.style.transition = 'none';
     snap.style.willChange = 'auto';            // don't spawn a compositor layer per clone

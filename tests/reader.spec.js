@@ -2125,6 +2125,113 @@ const countNudges = (page) => page.evaluate(() => {
 const hideChrome = (page) => page.evaluate(() =>
   document.getElementById('obr-host').shadowRoot.querySelector('.obr-overlay').classList.add('obr-chrome-hidden'));
 
+test('a wide table scrolls to its final cell inside one page', async ({ page }) => {
+  await page.evaluate(() => {
+    const row = '<tr>' + '<td>123456789</td>'.repeat(12) + '</tr>';
+    document.querySelector('article p:last-of-type').insertAdjacentHTML('beforebegin',
+      '<table><tbody>' + row.repeat(3) + '</tbody></table>');
+  });
+  await openReader(page);
+  const result = await page.locator('#obr-host >> .obr-content table').evaluate((table) => {
+    const box = table.parentElement;
+    const col = parseFloat(getComputedStyle(table.closest('.obr-pages')).getPropertyValue('--obr-colw'));
+    const last = table.rows[2].cells[11];
+    const overhang = () => last.getBoundingClientRect().right - box.getBoundingClientRect().right;
+    const before = overhang();
+    box.scrollLeft = box.scrollWidth;
+    return { col, width: box.getBoundingClientRect().width, before, after: overhang() };
+  });
+  expect(result.width).toBeLessThanOrEqual(result.col + 1);
+  expect(result.before).toBeGreaterThan(1);
+  expect(result.after).toBeLessThanOrEqual(1);
+});
+
+test('a page turn still animates after a wide table was scrolled', async ({ page }) => {
+  await page.evaluate(() => {
+    globalThis.OBR.saveSettings({ pageTurn: 'curl' });
+    document.querySelector('article p').insertAdjacentHTML('afterend',
+      '<table><tbody>' + ('<tr>' + '<td>123456789</td>'.repeat(20) + '</tr>').repeat(30) + '</tbody></table>');
+  });
+  await openReader(page);
+  await page.locator('#obr-host >> .obr-content .obr-vtable').evaluate((box) => { box.scrollTo(box.scrollWidth, 40); });
+  await page.keyboard.press('ArrowRight');
+  const d = await page.evaluate(() => { const r = globalThis.OBR._diagReader(); return [r.flipDesyncs, r.lastFlipDesync]; });
+  expect(d).toEqual([0, null]);
+});
+
+test('a table with a header is ruled, one that only lays things out is not', async ({ page }) => {
+  await page.evaluate(() => {
+    document.querySelector('article p').insertAdjacentHTML('afterend',
+      '<table id="top"><thead><tr><th>Day</th><th>Boats</th></tr></thead><tbody><tr><td>Monday</td><td>4</td></tr></tbody></table>'
+      + '<table id="side"><tbody><tr><th>Length</th><td>31 m</td></tr></tbody></table>'
+      + '<table id="post"><tbody><tr><th>Post</th><th>A whole post, as some boards set one</th></tr></tbody></table>'
+      + '<table id="layout"><tbody><tr><td>Left<table id="inner"><tbody><tr><th>Inner</th><td>1</td></tr></tbody></table></td><td>Right</td></tr></tbody></table>');
+  });
+  await openReader(page);
+  const lines = await page.locator('#obr-host >> .obr-content').evaluate((c) => Object.fromEntries(Array.from(c.querySelectorAll('table'), (t) => {
+    const cells = Array.from(t.rows).flatMap((row) => Array.from(row.cells));
+    const tinted = cells.filter((el) => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)');
+    return [cells[0].firstChild.textContent, [cells.filter((el) => parseFloat(getComputedStyle(el).borderTopWidth) > 0).length, tinted.length]];
+  })));
+  // [cells with a line, cells with the header tint]
+  expect(lines).toEqual({ Day: [4, 2], Length: [2, 1], Post: [0, 0], Left: [0, 0], Inner: [2, 1] });
+});
+
+test('a ruled table gives up its side room before it scrolls', async ({ page }) => {
+  await page.evaluate(() => {
+    const row = (cell) => '<tr>' + ('<' + cell + '>4321</' + cell + '>').repeat(10) + '</tr>';
+    document.querySelector('article p').insertAdjacentHTML('afterend', '<table>' + row('th') + row('td').repeat(45) + '</table>');
+  });
+  await openReader(page);
+  const r = await page.locator('#obr-host >> .obr-content .obr-vtable').evaluate((box) => {
+    const view = box.closest('.obr-pages').getBoundingClientRect(), t = box.firstElementChild;
+    return { box: box.className, over: t.scrollWidth - box.clientWidth, below: Array.from(t.rows).filter((row) => row.getBoundingClientRect().bottom > view.bottom + 1).length };
+  });
+  expect(r.box).toBe('obr-vtable obr-tight');
+  expect(r.over).toBeLessThanOrEqual(1);
+  expect(r.below).toBe(0);
+});
+
+test('a long table that fits its column runs on from page to page, no row hidden', async ({ page }) => {
+  await page.evaluate(() => {
+    document.querySelector('article p').insertAdjacentHTML('afterend',
+      '<table><tbody>' + '<tr><td>One</td><td>Two</td><td>Three</td></tr>'.repeat(71) + '</tbody></table>');
+  });
+  await openReader(page);
+  const r = await page.locator('#obr-host >> .obr-content table').evaluate((table) => {
+    const view = table.closest('.obr-pages').getBoundingClientRect();
+    const rows = Array.from(table.rows, (row) => row.getBoundingClientRect());
+    return { below: rows.filter((b) => b.bottom > view.bottom + 1).length, columns: new Set(rows.map((b) => Math.round(b.left))).size };
+  });
+  expect(r.below).toBe(0);
+  expect(r.columns).toBeGreaterThan(2);
+});
+
+test('photos laid out in a table keep their size: the table is not a run of pictures', async ({ page }) => {
+  await page.evaluate(() => {
+    const cell = '<td><img src="/photo-400.png" width="400" height="400"></td>';
+    document.querySelector('article p').insertAdjacentHTML('afterend',
+      `<table summary="Photos"><tbody><tr>${cell}${cell}</tr><tr>${cell}${cell}</tr></tbody></table>`);
+  });
+  await openReader(page);
+  const r = await page.locator('#obr-host >> .obr-content table').evaluate((table) => ({
+    plates: table.querySelectorAll('.obr-plate').length, photos: table.querySelectorAll('img').length,
+    box: table.parentElement.className }));
+  expect(r).toEqual({ plates: 0, photos: 4, box: 'obr-vtable' });
+});
+
+test('only the top and bottom edges wake the reader bars on mouse movement', async ({ page }) => {
+  await openReader(page);
+  const { width, height } = page.viewportSize();
+  for (const y of [2, height - 2]) {
+    await hideChrome(page);
+    await page.mouse.move(width / 2, height / 2);
+    expect((await edgeReply(page)).chromeHidden).toBe(true);
+    await page.mouse.move(width / 2, y);
+    expect((await edgeReply(page)).chromeHidden).toBe(false);
+  }
+});
+
 test('a turn past either end names the edge in the footer and nudges the book', async ({ page }) => {
   await page.evaluate(() => globalThis.OBR.saveSettings({ pageTurn: 'off' }));
   await openReader(page);
@@ -3629,6 +3736,193 @@ test.describe('content override', () => {
     const s = await readState(page);
     expect(s.contentText).toContain('REAL-MARKER');
     expect(s.contentText).not.toContain('DECOY-MARKER');
+  });
+
+  /** Select on the feed page from the start of `from` to the end of `to` (or to `chars` into it). */
+  const selectOnFeed = async (page, from, to, chars) => {
+    await gotoFixture(page, '/selection-feed.html');
+    await injectReader(page);
+    await page.evaluate(([a, b, n]) => {
+      const last = (el) => (el.lastChild ? last(el.lastChild) : el);
+      const range = document.createRange();
+      range.setStart(document.querySelector(a), 0);
+      const end = n === undefined ? last(document.querySelector(b)) : document.querySelector(b).firstChild;
+      range.setEnd(end, n === undefined ? end.length : n);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }, [from, to, chars]);
+  };
+
+  test('a selection keeps everything highlighted, and takes its title from the heading it opens with', async ({ page }) => {
+    await selectOnFeed(page, '#card h2', '.date');
+    await openReader(page);
+    const r = await page.evaluate(() => {
+      const c = document.getElementById('obr-host').shadowRoot.querySelector('.obr-content');
+      const icon = c.querySelector('svg').getBoundingClientRect();
+      return { title: c.querySelector('.obr-doc-h1').textContent, text: c.textContent, headings: c.querySelectorAll('h1, h2').length, face: c.querySelector('img').getBoundingClientRect().width,
+        pictures: Array.from(c.querySelectorAll('img'), (i) => new URL(i.src).pathname), buttons: Array.from(c.querySelectorAll('button')).filter((b) => b.textContent.includes('2122')).length,
+        quote: c.querySelector('blockquote').textContent, bold: c.querySelector('strong').textContent, code: c.querySelector('pre code').textContent,
+        math: c.querySelectorAll('math').length, drawn: c.querySelectorAll('svg[viewBox="0 0 20 12"]').length, fraction: c.textContent.includes('131/2 feet'), styled: c.querySelectorAll('#first[style], span[style]').length,
+        looseDiv: Array.from(c.querySelectorAll('p')).some((p) => p.textContent.startsWith('A panel weighs')), icon: Math.round(icon.width) };
+    });
+    expect(r.title).toBe('How is a lighthouse lens cleaned?');
+    expect(r.headings).toBe(1); // the title, once
+    expect(r.pictures).toEqual(['/photo-400.png', '/pic-700.png']);
+    for (const kept of ['Mara Voss', 'Keeper, retired', '2122 people agreed', 'The lens comes apart', 'After thirty years', 'Posted on a Tuesday']) expect(r.text).toContain(kept);
+    // What the highlight passed over, and what lies outside it.
+    expect(r.text).not.toMatch(/HIDDEN-|LABEL-NOSEL|LINE-NUMBER|MATH-TWIN|NAV-TAB|OTHER-CARD|AFTER-SELECTION/);
+    expect(r).toMatchObject({ quote: 'Never touch the brass with the same cloth.', bold: 'each panel is washed by hand', code: 'wash()\ndry()',
+      face: 38, math: 1, drawn: 1, fraction: true, buttons: 0, styled: 0, looseDiv: true, icon: 14 });
+  });
+
+  test('a selection that opens inside the text keeps the page title and stops where it stops', async ({ page }) => {
+    await selectOnFeed(page, '#first', '#after', 5);
+    await openReader(page);
+    const s = await readState(page);
+    expect(s.title).toBe('(3 new messages) Home');
+    expect(s.contentText).toContain('The lens comes apart');
+    expect(s.contentText).toContain('AFTER');
+    expect(s.contentText).not.toContain('AFTER-SELECTION');
+    expect(s.contentText).not.toContain('Mara Voss');
+  });
+
+  test('a selection survives the markup pages hide things with', async ({ page }) => {
+    await gotoFixture(page, '/selection-feed.html');
+    await injectReader(page);
+    // `drag` is where the mouse went down (and up, else the selection runs to the end), each a
+    // selector for the element whose first text it was in, and how far into that text.
+    const read = (html, { head = '', drag, tab = 'How ferries cross - The Daily Example' } = {}) => page.evaluate(([html, head, drag, tab]) => {
+      document.head.innerHTML = '<title>' + tab + '</title><style>.clip { position: absolute; width: 1px; height: 1px; overflow: hidden } .lazyload { display: none }</style>' + head;
+      document.body.innerHTML = '<main id="m">' + html + '</main>';
+      const range = document.createRange(), m = document.getElementById('m');
+      const at = ([where, offset]) => [m.querySelector(where).firstChild, offset];
+      range.setStart(...(drag ? at(drag[0]) : [m, 0]));
+      range.setEnd(...(drag && drag[1] ? at(drag[1]) : [m, m.childNodes.length]));
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      const a = globalThis.OBR._extractFromSelection(getSelection()), box = document.createElement('div');
+      box.innerHTML = a.content;
+      return { title: a.title, byline: a.byline, html: a.content, text: box.textContent.replace(/\s+/g, ' ').trim(),
+        cells: Array.from(box.querySelectorAll('td'), (c) => c.textContent), math: box.querySelectorAll('math').length,
+        svg: box.querySelectorAll('svg').length, img: box.querySelectorAll('img').length, start: box.querySelector('ol') && box.querySelector('ol').start };
+    }, [html, head, drag, tab]);
+    const p = '<p>The boat leaves on the hour and the crossing takes twenty minutes in fair weather.</p>';
+
+    // A collapsed section's label stays, whether its text was not highlighted or is nothing the reader shows.
+    const section = '<details><summary>Go deeper</summary><p>The tide decides.</p></details>';
+    expect((await read(p + section, { drag: [['p', 0], ['summary', 9]] })).text).toMatch(/weather\. ?Go deeper$/);
+    expect((await read(p + '<details open><summary>Video clip</summary><iframe src="about:blank"></iframe></details>')).text).toContain('Video clip');
+    // A cell with only an icon keeps its place in the row.
+    expect((await read('<table><tr><td>Offline</td><td><i aria-hidden="true">x</i></td><td>Yes</td></tr></table>' + p)).cells).toEqual(['Offline', '', 'Yes']);
+    // One copy of a formula, whichever half is hidden: KaTeX (its root is drawn with an svg), then a drawn twin.
+    const clipped = '<span class="clip"><math><msqrt><mi>x</mi></msqrt></math></span>', svg = '<svg width="9" height="9"><path d="M0 0h9"/></svg>';
+    expect(await read(p + `<p>The root is <span>${clipped}<span aria-hidden="true">TWIN${svg}</span></span></p>`)).toMatchObject({ math: 1, svg: 0, text: expect.not.stringContaining('TWIN') });
+    expect(await read(p + `<p>The root is <span>${clipped}<span>${svg}</span></span></p>`)).toMatchObject({ math: 0, svg: 1 });
+    // Pictures come along from a link hidden from screen readers, and before a lazy loader shows them.
+    expect((await read('<a aria-hidden="true" href="/u"><img src="/pic.png"></a><img class="lazyload" data-src="/photo-400.png">' + p)).img).toBe(2);
+    // The rest of a numbered list keeps its numbers, and a reading keeps its brackets.
+    const steps = '<li>One</li><li>Two</li><li>Three</li><li>Four</li><li>Five</li>', item = (n, offset) => [`li:nth-child(${n})`, offset];
+    expect((await read(`<ol>${steps}</ol>` + p, { drag: [item(3, 0)] })).start).toBe(3);
+    // The mouse went down in the blank after "Two", which selects nothing of it.
+    expect((await read(`<ol>${steps}</ol>` + p, { drag: [item(2, 3)] })).start).toBe(3);
+    expect((await read(`<ol start="4">${steps}</ol>` + p, { drag: [item(2, 0)] })).start).toBe(5);
+    expect((await read(`<ol reversed>${steps}</ol>` + p, { drag: [item(2, 0)] })).start).toBe(4);
+    expect((await read(`<ol>${steps.replace('<li>', '<li value="10">')}</ol>` + p, { drag: [item(3, 0)] })).start).toBe(12);
+    // Of a chart's labels, only the ones selected.
+    expect((await read(p + '<svg width="300" height="90"><text id="a" y="20">Alpha</text><text id="b" y="40">Bravo station</text><text y="60">Charlie</text></svg>', { drag: [['#a', 0], ['#b', 5]] })).text).toBe('AlphaBravo');
+    expect((await read('<p><ruby>灯台<rp>(</rp><rt>とうだい</rt><rp>)</rp></ruby></p>' + p)).text).toContain('灯台(とうだい)');
+
+    // Titles: the page's own, with its author, when no heading opens the selection...
+    expect(await read(p, { head: '<meta property="og:title" content="How ferries cross"><meta name="author" content="Ann Writer">' })).toMatchObject({ title: 'How ferries cross', byline: 'Ann Writer' });
+    // ...else the heading as it reads, not its permalink, nor one only a screen reader gets.
+    expect((await read('<h2>Fares <a href="#f">#</a></h2>' + p)).title).toBe('Fares');
+    expect((await read('<h2>The light at the end<br>of the pier</h2>' + p)).title).toBe('The light at the end of the pier');
+    expect((await read('<h1>The light at the end<br>of the pier</h1>' + p, { tab: 'Home' })).title).toBe('The light at the end of the pier');
+    for (const unseen of ['<h2 class="clip">Feed post number 3</h2>', '<div class="clip"><h2>Feed post number 3</h2></div>', '<h2><span class="clip">Feed post number 3</span></h2>']) {
+      expect((await read(unseen + '<h3>Fog on the bay</h3>' + p)).title).toBe('Fog on the bay');
+    }
+    // The site's name in a banner does not outrank the article's own heading.
+    const banner = '<h1>The Daily Example</h1><h1>How ferries cross</h1>' + p;
+    expect((await read(banner, { head: '<meta property="og:title" content="How ferries cross">' })).title).toBe('How ferries cross');
+    expect((await read(banner)).title).toContain('How ferries cross');
+  });
+
+  test('nothing highlighted is lost, on any page in the fixtures', async ({ page }) => {
+    test.setTimeout(180000);
+    await page.route((url) => url.hostname !== 'localhost', (route) => route.abort()); // one fixture names a host that is not there
+    const lost = [];
+    let drags = 0;
+    for (const file of fs.readdirSync(new URL('fixtures/', import.meta.url)).filter((f) => f.endsWith('.html'))) {
+      await page.goto('/' + file); // the shims are in since beforeEach
+      await injectReader(page);
+      const found = await page.evaluate(() => {
+        const squash = (s) => s.normalize('NFKC').replace(/[\s\p{Cc}\u00ad\u200b]+/gu, '').toLowerCase(); // a stylesheet's capitals are not in the text
+        // What is left out on purpose: the site's menus, icon names, the link signs beside a heading, and
+        // the formula for screen readers beside its drawing.
+        const leftOut = document.createElement('style');
+        leftOut.textContent = 'nav, [role="navigation"], [aria-hidden="true"], .mw-editsection, .headerlink, .drawn > .clip { display: none !important }';
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), texts = [];
+        while (walk.nextNode()) if (walk.currentNode.data.trim() && walk.currentNode.parentElement.checkVisibility()) texts.push(walk.currentNode);
+        const at = (share) => texts[Math.floor((texts.length - 1) * share)];
+        const sel = getSelection(), out = [];
+        let drags = 0;
+        if (!texts.length) return { drags, out }; // pictures alone
+        // The whole page, then drags from the middle of one piece of text to the middle of another.
+        for (const [from, to] of [[0, 1], [0.1, 0.6], [0.35, 0.9], [0.5, 0.55]]) {
+          const range = document.createRange(), whole = to === 1 || at(from) === at(to);
+          range.setStart(at(from), whole ? 0 : at(from).length >> 1);
+          range.setEnd(at(to), whole ? at(to).length : at(to).length >> 1);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          document.head.append(leftOut);
+          const lines = sel.toString().split(/[\n\t]+/).map(squash).filter(Boolean); // Chrome's own reading of what is highlighted
+          leftOut.remove();
+          if (!lines.length) continue;
+          const a = globalThis.OBR._extractFromSelection(sel);
+          const body = new DOMParser().parseFromString(a ? a.content : '', 'text/html').body;
+          const words = body.cloneNode(true);
+          words.querySelectorAll('img, svg').forEach((el) => el.remove()); // a missing picture leaves its words mid-line
+          const zip = globalThis.OBR._buildZip;
+          globalThis.OBR._buildZip = (files) => files; // the book's files, not packed
+          const book = globalThis.OBR._buildEpub({ title: a ? a.title : '', url: location.href, body: words, pictures: new Map(), missing: '' });
+          globalThis.OBR._buildZip = zip;
+          const chapter = new DOMParser().parseFromString(new TextDecoder().decode(book.find((f) => f.name === 'OEBPS/article.xhtml').bytes), 'application/xhtml+xml');
+          for (const [where, text] of [['reader', (a ? a.title : '') + body.textContent], ['book', chapter.documentElement.textContent]]) {
+            const got = squash(text);
+            let last = 0;
+            for (const line of lines) {
+              const i = got.indexOf(line, last);
+              if (i < 0) out.push(`${where} ${from}-${to}: ${line.slice(0, 60)}`);
+              else last = i + line.length;
+            }
+          }
+          drags++;
+        }
+        return { drags, out };
+      });
+      drags += found.drags;
+      lost.push(...found.out.map((line) => file + ' ' + line));
+    }
+    expect(drags).toBeGreaterThan(200); // the sweep did run
+    expect(lost).toEqual([]);
+  });
+
+  test('a selection on a page that is aria-hidden behind a dialog still opens', async ({ page }) => {
+    await selectOnFeed(page, '#card h2', '.date');
+    await page.evaluate(() => {
+      document.querySelectorAll('.card').forEach((c) => c.setAttribute('aria-hidden', 'true'));
+      const range = getSelection().getRangeAt(0);
+      range.setStart(document.body, 0);
+    });
+    await openReader(page);
+    expect((await readState(page)).contentText).toContain('After thirty years');
+  });
+
+  test('part of one paragraph is still a paragraph', async ({ page }) => {
+    await selectOnFeed(page, '#first', '#first span', 20);
+    await openReader(page);
+    const p = await page.evaluate(() => Array.from(document.getElementById('obr-host').shadowRoot.querySelectorAll('.obr-content p'), (e) => e.textContent.trim()));
+    expect(p).toEqual(['The lens comes apart in panels, and each panel is washed']);
   });
 
   test('ignores the selection when readSelection is off (reads the whole page)', async ({ page }) => {

@@ -252,8 +252,8 @@ export async function clickStatusAction(page, act) {
 
 /** Hold the reader's toolbar up the way a user does before reaching for it: the desktop bar hides
  *  after a short idle (CHROME_HIDE_MS), and a slow machine can spend that long between opening
- *  the reader and the click, or let the hide fire mid-click, leaving the button off-screen. Any
- *  move over the reader shows the bar; a pointer moved onto the bar (the top edge of the window)
+ *  the reader and the click, or let the hide fire mid-click, leaving the button off-screen.
+ *  Moving to the top edge shows the bar; a pointer moved onto the bar
  *  keeps it up (overControls). The move waits for the bar to finish sliding in: a pointer that
  *  arrives while the bar is still above it never enters it, and the bar hides again on schedule. */
 export async function holdReaderChrome(page) {
@@ -261,9 +261,9 @@ export async function holdReaderChrome(page) {
     .querySelector('.obr-overlay').classList.contains('obr-chrome-hidden'));
   const barTop = () => page.evaluate(() => document.getElementById('obr-host').shadowRoot
     .querySelector('.obr-topbar').getBoundingClientRect().top);
-  const { width, height } = page.viewportSize();
-  await page.mouse.move(Math.round(width / 2), Math.round(height / 2));
-  await page.mouse.move(Math.round(width / 2) + 1, Math.round(height / 2));
+  const { width } = page.viewportSize();
+  await page.mouse.move(Math.round(width / 2), 2);
+  await page.mouse.move(Math.round(width / 2) + 1, 2);
   await expect.poll(hidden).toBe(false);
   await expect.poll(barTop).toBeGreaterThanOrEqual(0);
   await page.mouse.move(Math.round(width / 2), 20);

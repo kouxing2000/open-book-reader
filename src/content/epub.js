@@ -322,8 +322,9 @@
       // Never a silent gap: the picture's own words stand where it would have been.
       if (!parts) return '<span class="missing">[' + (alt || esc(missing)) + ']</span>';
       const src = names.get(parts), own = el.localName === 'img' && parseFloat(el.getAttribute('width'));
+      const small = el.localName === 'img' && /^\d+px$/.test(el.style.width) && parseInt(el.style.width, 10); // a face, an emoji
       return parts.map((p, i) => '<img src="' + src[i] + '" alt="' + alt + '"'
-        + (p.width ? ' width="' + Math.min(p.width, own || p.width) + '"' : '') + '/>').join('<br/>');
+        + (small && small <= 64 ? ' width="' + small + '"' : p.width ? ' width="' + Math.min(p.width, own || p.width) + '"' : '') + '/>').join('<br/>');
     }
 
     // A book cannot play these: the still picture, and a link to the file (or to the page).
@@ -475,6 +476,7 @@ img { max-width: 100%; height: auto; }
 .figure { margin: 1em 0; text-align: center; page-break-inside: avoid; }
 .caption { font-size: 0.85em; text-align: center; }
 .indent { margin-${near}: 2em; }
+blockquote { margin: 1em 0; margin-${near}: 0.5em; padding-${near}: 1em; border-${near}: 3px solid #888; }
 pre { white-space: pre-wrap; word-wrap: break-word; font-size: 0.85em; }
 table { border-collapse: collapse; }
 th, td { border: 1px solid; padding: 0.2em 0.4em; text-align: ${near}; vertical-align: top; }

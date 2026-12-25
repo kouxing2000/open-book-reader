@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>(3 new messages) Home</title>
+  <style>
+    .gone { display: none } .unseen { visibility: hidden } .nosel { user-select: none }
+    .icon { width: 14px; height: 14px }
+    .clip { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0) }
+  </style>
+</head>
+<body>
+  <!-- A feed: the tab is named after the site, and each card holds one whole answer under its own
+       heading. Nearly all the text sits in .answer, so a content parser takes that block alone and
+       drops the heading, the author's picture and the vote line around it. -->
+  <div class="card"><h2 class="card-title"><a href="/q/1">Why do ferries wait for fog?</a></h2><p>OTHER-CARD one line of another answer.</p></div>
+  <div class="card" id="card">
+    <h2 class="card-title"><a href="/q/2">How is a lighthouse lens cleaned?</a></h2>
+    <nav><a href="/q/2">NAV-TAB Answers</a></nav>
+    <div class="author-info"><img id="avatar" src="/photo-400.png" width="38" height="38" alt="Mara"><div class="author-name">Mara Voss</div><div class="author-bio">Keeper, retired</div></div>
+    <div class="votes"><button type="button" style="color:#999">2122 people agreed<svg class="icon" viewBox="0 0 24 24"><path d="M4 8l8 8 8-8"/></svg></button></div>
+    <div class="answer">
+      <p id="first" style="color:#222">The lens comes apart in panels, and <span style="font-weight:bold">each panel is washed by hand</span> with vinegar and soft cloth, then left to dry in the lamp room.<span class="gone"> HIDDEN-NONE</span><span class="unseen"> HIDDEN-VIS</span><span class="nosel"> LABEL-NOSEL</span></p>
+      <blockquote>Never touch the brass with the same cloth.</blockquote>
+      <figure><img src="/pic-700.png" width="700" height="470" alt="The lens"></figure>
+      <div>A panel weighs about as much as a full bucket, which is why nobody lifts one alone.</div>
+      <p>The drop is <span class="clip"><math><mi>h</mi><mo>=</mo><mn>4</mn></math></span><span aria-hidden="true">MATH-TWIN</span> metres, or 13<sup>1</sup><span class="clip">/</span><sub>2</sub> feet with <span class="drawn"><span class="clip"><math><mi>h</mi></math></span><span><svg id="drawn" width="20" height="12" viewBox="0 0 20 12"><path d="M0 6h20"/></svg></span></span> to spare, and the rope is checked every single morning before anyone climbs.</p>
+      <pre><code>wash()
+<span class="nosel">LINE-NUMBER </span>dry()</code></pre>
+      <p>After thirty years the habit stays: the keeper still wipes every window twice, once for the salt and once for himself.</p>
+    </div>
+    <div class="date">Posted on a Tuesday</div>
+    <p id="after">AFTER-SELECTION Comments are closed.</p>
+  </div>
+</body>
+</html>

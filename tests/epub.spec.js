@@ -315,6 +315,33 @@ test('a picked block is saved alone, with its pictures', async ({ page }, info) 
   expect(book.names.filter((n) => n.startsWith('OEBPS/images/'))).toHaveLength(1);
 });
 
+test('a selection is saved whole: named by its own heading, with its pictures, its quote set off by a bar', async ({ page }, info) => {
+  await page.route('**/wave.svg', (route) => route.fulfill({ contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#f00"/></svg>' }));
+  await gotoEpub(page, '/selection-feed.html');
+  await page.evaluate(async () => {
+    const wave = new Image(); // a large drawing the page's stylesheet shows small, as emoji are
+    wave.className = 'icon';
+    wave.alt = 'wave';
+    wave.src = '/wave.svg';
+    document.querySelector('.author-bio').append(wave);
+    await wave.decode();
+    const range = document.createRange();
+    range.setStart(document.querySelector('#card h2'), 0);
+    range.setEndAfter(document.querySelector('.date'));
+    getSelection().addRange(range);
+  });
+  await openReader(page);
+  const book = await saveBook(page, info.outputPath());
+  expect(book.name).toBe('How is a lighthouse lens cleaned.epub');
+  expect(book.article).toContain('<h1 id="title">How is a lighthouse lens cleaned?</h1>');
+  for (const kept of ['Mara Voss', '2122 people agreed', 'Posted on a Tuesday']) expect(book.article).toContain(kept);
+  expect(await inBook(page, book.article, (doc) => doc.querySelector('blockquote').textContent)).toBe('Never touch the brass with the same cloth.');
+  expect(await inBook(page, book.article, (doc) => Array.from(doc.querySelectorAll('img'), (i) => i.alt))).toEqual(['Mara', 'wave', '', 'The lens']); // the icon has no words
+  expect(await inBook(page, book.article, (doc) => Array.from(doc.querySelectorAll('img'), (i) => i.getAttribute('width')).slice(0, 2))).toEqual(['38', '14']); // as the page shows them
+  expect(book.text('style.css')).toMatch(/blockquote \{[^}]*border-left: 3px solid/);
+});
+
 test('a plain-http page, where crypto.randomUUID does not exist, saves a book with a valid id', async ({ page }, info) => {
   // localhost counts as secure, so the page is served under an ordinary http name.
   const dir = path.resolve('tests/fixtures');

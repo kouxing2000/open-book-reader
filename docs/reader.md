@@ -77,8 +77,9 @@ vertical columns that run right to left; anything else stays horizontal, setting
     adjoins the page's end at an unforced break, so a plate narrowed by the text-side gutter
     alone still does not fit, is put back, and every plate after it stays where it was.
   - **Tables and strips keep their own pages; a code block stays a horizontal block in the
-    flow.** A top-level table is wrapped in
-    `.obr-vtable`, a horizontal-tb island one page in size with `break-before/after: column`.
+    flow.** An outer table's wrapper (`.obr-vtable`, added at render in every mode; "Tables"
+    has the horizontal one) is here a horizontal-tb island one page in size with
+    `break-before/after: column`.
     Long pictures are cut into strips one page tall, one per page, right to left: each band
     sits centred in a page box of its own (`.obr-strip-page`) and keeps its own size, so a click
     beside it is on the box and turns the page (`onPicture`), and a strip's picture is found
@@ -163,9 +164,11 @@ non-collapsed `root.getSelection()` suppresses the turn. It is `root.getSelectio
 
 **Every mouse listener in the reader is gated on `!touchMode`, and that gate is load-bearing.**
 Chromium's tap sequence is `pointerdown` … `mousemove`, `mousedown`, `mouseup`, `click`, so a tap
-fires the mouse listeners too. Un-gated, the synthesized `mousemove` reveals the chrome *before*
-the click arrives, so the centre band's toggle can only ever find it visible and hide it — the
-centre tap then looks as dead as the band it replaced. The `mouseenter`/`mouseleave` pair is gated
+fires the mouse listeners too. `mousemove` reveals the bars within 24px of the window's top or
+bottom edge (anywhere else it only counts as reading activity, so a hand resting on the mouse
+does not bring them up over the text). Un-gated, a tap that near an edge reveals the chrome
+*before* the click arrives, so the centre band's toggle can only ever find it visible and hide it:
+the tap looks dead. The `mouseenter`/`mouseleave` pair is gated
 for the mirror-image reason: `mouseleave` does not fire reliably on touch, so `overControls` would
 latch `true` and the chrome would never hide again. That is also why `setTouchMode()` clears
 `overControls` on the way into touch — on a hybrid device you can hover the toolbar with a mouse
@@ -575,7 +578,7 @@ converted by the **vendored** `turndown.js` (Turndown, MIT — injected before `
 Images stay remote links, so the file is small and the images load from their origin when a
 Markdown viewer renders them. **Every URL in `lastArticle.content` must be absolute**, or the
 saved file carries dead links: Readability's path already absolutizes (`_fixRelativeUris`), and
-`rawFallback` (picks / selections Readability rejects) does the same through `absolutizeUrls`,
+`rawFallback` (selections, and picks Readability rejects) does the same through `absolutizeUrls`,
 leaving a `#frag` link relative by Readability's own rule. Inside the reader the difference is
 invisible (same base), which is why the regression test asserts on the exported file.
 
@@ -958,8 +961,8 @@ without the restore.
 **Content override — when extraction picks the WRONG block** (`reader.js`, plus pick storage in
 `settings.js`). Readability is a guesser; the manual override has three escalating layers, all
 zero-new-permission. (1) **Selection** — if text is selected when the reader opens (and the
-`readSelection` setting is on, default), read EXACTLY that selection: `extractFromSelection` wraps
-`range.cloneContents()` and runs it through the scoped path. (2) **Element picker** — the ⌖ Pick
+`readSelection` setting is on, default), read EXACTLY that selection (**A selection is copied, not
+parsed**, below). (2) **Element picker** — the ⌖ Pick
 toolbar action (and the status pill's "Wrong content?" menu) starts `startPicker()`: a uBlock-style hover-to-
 highlight over the REAL page in a SEPARATE shadow host (`#obr-pick-host`), with the reader hidden and
 page scroll unlocked (the same toggles `open()`/`close()` and the gallery's `hydratePage` use); a
@@ -1014,7 +1017,8 @@ direct `options.html?site=<host>` URL still scopes too, for tests / hand-built l
 page**. The shared core
 is `parseBaseDoc(documentClone)` (whole page) and `scopedBaseDoc(el)` (full-doc clone whose body is a
 CLONE of `el`, so baseURI/relative-URL resolution survives and the live page is never mutated), with
-`rawFallback(el)` (the node's own script-stripped HTML) when Readability rejects a small root. Tests:
+`rawFallback(el)` (the node's own script-stripped HTML) when Readability rejects a small root, and
+for every selection. Tests:
 `tests/fixtures/wrong-content.html` (a genuine `#real-article` vs a larger `#decoy`) drives the
 selection / picker / saved-pick specs in `reader.spec.js`.
 
@@ -1051,6 +1055,45 @@ a placeholder src, or else "scoring or cleanup" with the nearest classed ancesto
 the probable cause, not a trace — Readability re-parses without its class-name strip when the first
 pass comes out short. The render pass that drops placeholder-src pictures logs its own
 `render dropped N image(s)` line, for every content path.
+
+**A selection is copied, not parsed** (`copySelected`, `extractFromSelection`). Readability keeps the
+one block that reads like an article and drops what surrounds it, so on a feed or a question page a
+selection lost its heading, the author's name and picture, the vote line and the date, all of it
+highlighted. A pick keeps Readability: a picked block carries the page's own furniture, which a
+careful selection leaves out. The copy takes what Chrome highlights: text inside a button counts, text
+that is hidden or `user-select: none` (line numbers) does not. Around that:
+
+- **A `<nav>` (or `role="navigation"`) is left out whole.** In the page's order a
+  site's tabs often sit between the heading and the text, so a drag from one to the other takes them in.
+- **`aria-hidden` parts give their pictures and no text**, so an icon font's names go and a face inside
+  a hidden link stays. That also leaves one copy of a KaTeX or MathJax formula, whose drawn half is
+  `aria-hidden`; where a page leaves both halves readable, the clipped `<math>` before its drawn twin
+  goes.
+- **A heading clipped to a dot for screen readers goes**, and so does a clipped part of one; other clipped
+  text stays, since it can carry meaning (the slash of a stacked fraction: 1/2, not 12).
+- **The label of a collapsed section stays**, as a line of its own, when none of its text was highlighted
+  or the rest is nothing the reader shows (an embedded player): left in a `<details>` it would go as an
+  empty section.
+- **An empty table cell stays**, or the rest of its row would move over one column. The rest of a
+  numbered list keeps its numbers (`start`).
+- **A lazy picture is taken even while its page hides it**, and one the page draws at 64px or less (a
+  face, an emoji) keeps that size as an inline style, in the reader and in an EPUB, and stays in its
+  line: its file is often many times bigger.
+- Buttons and forms give their words, not their controls. Inline styles go after `markEmphasis` has
+  read them.
+
+**Its title** is the heading it opens with (`openingHeading`): in a feed the tab is named after the
+site, and the saved file took that name. With no such heading, or when the page's own title is a
+heading further in (the site's name in a banner comes first), the title is the page's, from
+Readability's metadata pass, as the author always is. Pinned by `tests/fixtures/selection-feed.html`
+and "a selection survives the markup pages hide things with".
+
+**The guard for the whole kind of fault is a sweep**, "nothing highlighted is lost, on any page in the
+fixtures": on every fixture with text it highlights the page and three stretches of it (one whole piece of text
+where a stretch would start and end in the same one), and every line Chrome
+says is highlighted (`getSelection().toString()`) must be in the reader's copy and in the EPUB, in
+order. A new fixture joins it by being there. What is left out on purpose is listed in the test; add to
+that list only for something the reader should drop everywhere.
 
 ## Split article bodies — one story in several same-class containers
 
@@ -1350,6 +1393,25 @@ those synthetic pages.
   `.obr-pages img { width: auto }` — an author rule outranks an HTML presentational hint, while
   `max-width: 100%` still bounds it to the column and `auto` resolves to the NATURAL width, so a
   genuinely small image is never upscaled (verified: 90x60 source with `width="200"` stays 90x60).
+
+## Tables
+
+**A table with a header is ruled** (`obr-grid`, set in `renderContent` when it has both `<th>` and
+`<td>` cells of its own): thin lines round every cell and a tint on the header cells. A table with one
+kind alone is left bare, since pages still use those to lay things out (some boards set a whole post in
+`<th>`), and the class covers the table's own cells only, so a ruled table inside a bare one does not
+rule its host. This is the reader's page alone; print, Markdown and EPUB keep their own look.
+
+**Wider than a page.** A ruled table too wide for its column first gives up the room beside its words
+(`obr-tight`), or the lines would send tables that fit without them into a scrolling box.
+`renderContent` puts every outer table in a `.obr-vtable` box, in the rendered copy only, so print,
+Markdown and EPUB never see it. `layout()` marks the box `obr-wide` when the table cannot shrink to
+its column, and only then does it scroll. **A box that scrolls is never split across columns**, so
+scrolling every table would leave the rows of a long one below the page's edge with nothing to show
+they are there; one that fits its column flows from page to page. A table both wider and longer than
+a page scrolls both ways inside one page. The page-turn copy starts unscrolled, so
+`buildFlipSnapshot` moves its table to where the live one stands; without that the copy's cells sit in
+other places than the live ones and the turn loses its animation (`flowMatchesThrough`).
 
 ## GOTCHA — no text-wrap-around-image
 
