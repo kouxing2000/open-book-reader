@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.22.1] - 2026-12-25
+
 - **Selected text is kept whole.** Reading or saving a selection could drop parts of it, such as the
   question above an answer, the author's name and picture, or the date. The text and pictures you
   highlighted are now kept. Left out are parts the reader never shows, such as the site's navigation
@@ -801,7 +803,8 @@ First public release on the Chrome Web Store.
 
 _Earlier 0.1.x builds were internal and never released._
 
-[Unreleased]: https://github.com/kouxing2000/open-book-reader/compare/v1.22.0...HEAD
+[Unreleased]: https://github.com/kouxing2000/open-book-reader/compare/v1.22.1...HEAD
+[1.22.1]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.22.1
 [1.22.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.22.0
 [1.21.1]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.21.1
 [1.21.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.21.0
