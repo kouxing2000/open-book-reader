@@ -269,9 +269,10 @@
     return parts.length ? bestFromSrcset(parts.join(', ')) : null;
   }
 
-  // The gallery entry a single <img> contributes — { url, full, w, h } — or null if the
+  // The gallery entry a single <img> contributes — { url, full, w, h, ask } — or null if the
   // tiny-image filter drops it. `url` is the displayed thumbnail (currentSrc); `full` is the
-  // best full-res variant (>= url) used by the lightbox + downloads. Single source of truth
+  // best full-res variant (>= url) used by the lightbox + downloads; `ask` is how the page asks
+  // for the picture (askAs). Single source of truth
   // for "what (if anything) does this <img> yield", reused by eachGalleryImg and the
   // <picture> de-duplication below.
   function galleryImgEntry(img) {
@@ -279,12 +280,14 @@
     const nw = img.naturalWidth, nh = img.naturalHeight;
     const lazy = lazyAttrUrl(img);
     const placeholder = !img.complete || !nw || (nw < min && nh < min);
-    if (lazy && placeholder) return { url: lazy, full: lazy, w: 0, h: 0 }; // rescued lazy image — keep regardless of placeholder size
+    // The CORS mode only of a picture that loaded with it: one it made fail can still load without.
+    const ask = { ref: img.referrerPolicy, cors: nw ? img.crossOrigin : null };
+    if (lazy && placeholder) return { url: lazy, full: lazy, w: 0, h: 0, ask }; // rescued lazy image — keep regardless of placeholder size
     const url = img.currentSrc || (img.srcset && bestFromSrcset(img.srcset)) || lazy || img.src;
     const rect = img.getBoundingClientRect();
     const w = nw || rect.width, h = nh || rect.height;
     if (w && h && (w < min || h < min)) return null;
-    return { url, full: largestVariant(img) || url, w, h };
+    return { url, full: largestVariant(img) || url, w, h, ask };
   }
 
   // High-precision "is this an avatar / icon / badge?" test for the auto-filter (settings
@@ -465,7 +468,7 @@
     const seen = new Set();
     const out = [];
     hiddenSkipped = 0; // recomputed each collect (drives the "N hidden" toggle)
-    const push = (rawUrl, w, h, fullRaw, tagged, autoHidden, video) => {
+    const push = (rawUrl, w, h, fullRaw, tagged, autoHidden, video, ask) => {
       if (!rawUrl || isSkippableDataUri(rawUrl)) return;
       const url = resolveUrl(rawUrl, location.href);
       if (!url || seen.has(url)) return;
@@ -476,7 +479,7 @@
       const hidden = !!tagged || !!autoHidden || urlHidden(url);
       if (hidden && !revealHidden) { hiddenSkipped++; return; }
       const full = (fullRaw && resolveUrl(fullRaw, location.href)) || url;
-      const im = { url, full, w: w || 0, h: h || 0, hidden, auto: !!autoHidden };
+      const im = { url, full, w: w || 0, h: h || 0, hidden, auto: !!autoHidden, ask };
       if (video) Object.assign(im, { video: true, poster: video.poster, loop: video.loop });
       out.push(im);
     };
@@ -485,7 +488,7 @@
       const url = resolveUrl(e.url, location.href);
       const alias = known && !known.has(url) ? loadedAs(img).find((u) => known.has(u)) : null;
       if (alias) return void out.push({ aliasOf: alias, full: resolveUrl(e.full, location.href) || url, w: e.w, h: e.h });
-      push(e.url, e.w, e.h, e.full, imgTagged(e, img), e.autoHidden);
+      push(e.url, e.w, e.h, e.full, imgTagged(e, img), e.autoHidden, null, e.ask);
     }, (v) => push(v.url, v.w, v.h, null, false, false, v));
     eachPictureSource(push); // <picture> fallback sources: full === url
     if (withBackgrounds) eachBackgroundImage(push);
@@ -673,6 +676,8 @@
       color: #fff; background: rgba(20,20,24,.78); padding: 0; display: flex; align-items: center; justify-content: center; }
     .tile-hide:hover { background: #d05a6a; }
     .tile-hide svg { width: 16px; height: 16px; }
+    /* Between tries of a picture that failed to load: the empty slot, not the browser's broken icon. */
+    .tile.retrying img { visibility: hidden; }
     /* Revealed (peeking) hidden tile: dimmed image + an always-visible Unhide affordance. */
     .tile.tile-is-hidden img, .tile.tile-is-hidden video { opacity: .4; filter: grayscale(.6); }
     /* Blast-radius preview: tiles a hovered Hide scope would remove. */
@@ -1185,6 +1190,21 @@
 
   /* -------------------------------------------------- render */
   const tiles = new WeakMap(); // images entry -> its tile
+  // The waits before a picture that failed to load is asked for again. One failure is often passing:
+  // a dropped connection, or a server turning away part of the burst a freshly opened grid sends.
+  // The last wait outlasts a limit counted over several seconds.
+  const RETRY_MS = [1000, 3000, 8000];
+  // Make `img` ask for a picture the way the page's own <img> does; call it before setting src.
+  // The referrer policy: a host that refuses requests naming another site has its <img>s marked
+  // no-referrer, and an unmarked one gets a 403. The CORS mode: the browser does not share a
+  // picture between two modes, and would download one the page already shows a second time.
+  function askAs(img, im) {
+    const { ref = '', cors = null } = im.ask || {}; // none for a CSS background or a <source>
+    if (img.referrerPolicy === ref && img.crossOrigin === cors) return;
+    img.removeAttribute('src'); // either change would ask again for the picture the big view is leaving
+    img.referrerPolicy = ref;
+    img.crossOrigin = cors;
+  }
   // The tile for image `im`, now at index `i`. A relayout moves the tile an image has and never makes
   // it a second one: once an <img> is dropped the browser may free its picture before the replacement
   // asks for it, and then the whole grid is black until every picture downloads again. Only a video
@@ -1221,10 +1241,18 @@
       img.playsInline = true;
       img.preload = im.poster ? 'none' : 'metadata';
       if (im.poster) img.poster = im.poster;
-    } else img.loading = 'lazy';
+    } else { img.loading = 'lazy'; askAs(img, im); }
     if (im.w && im.h) { img.width = im.w; img.height = im.h; } // reserve the box before decode
     img.src = im.url;
+    let tries = 0;
     img.addEventListener('error', () => {
+      // A picture gets its retries before its tile goes. A closed gallery asks for nothing, nor does a
+      // tile whose entry is gone: a reopen or a hide made another for the picture, with its own retries.
+      if (!im.video && tries < RETRY_MS.length) {
+        tile.classList.add('retrying');
+        setTimeout(() => { if (active && collected.includes(im)) img.src = im.url; }, RETRY_MS[tries++]);
+        return;
+      }
       // In the Ordered layout, removing a tile frees width its row was justified around —
       // re-justify (or drop an emptied row) so the row doesn't keep a permanent gap.
       const row = tile.parentElement && tile.parentElement.classList.contains('row') ? tile.parentElement : null;
@@ -1239,6 +1267,7 @@
     // with unknown dimensions (w/h = 0) used the fallback aspect, so patch its real size on decode
     // and re-justify just that row (bounded — once per unknown-size image, no earlier row moves).
     img.addEventListener(im.video ? 'loadedmetadata' : 'load', () => {
+      tile.classList.remove('retrying');
       // Also re-justify once when the decoded picture is narrower than its tile: justifyRow caps a
       // tile at its picture's own pixels, which are unknown until now.
       const nw = im.video ? img.videoWidth : img.naturalWidth, nh = im.video ? img.videoHeight : img.naturalHeight;
@@ -2499,6 +2528,7 @@
       if (still) { t.muted = true; t.preload = 'metadata'; t.setAttribute('aria-label', OBR.t('galleryThumbnailAlt', [String(idx + 1)])); }
       else {
         t.loading = 'lazy';          // off-screen thumbs stay undecoded
+        if (!im.video) askAs(t, im);
         t.alt = OBR.t('galleryThumbnailAlt', [String(idx + 1)]);
       }
       t.src = im.video && im.poster ? im.poster : im.url; // same URL the grid tile already loaded -> no new request
@@ -2682,6 +2712,7 @@
     lbEl.classList.toggle('lb-is-video', !!im.video);
     if (!im.video) {
       stopLbVideo();
+      askAs(lbImg, im);
       lbImg.src = im.full || im.url;
       lbImg.alt = OBR.t('galleryImageAlt', [String(i + 1)]);
       return;

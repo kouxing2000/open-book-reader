@@ -5,6 +5,7 @@
 import { test, expect } from './fixtures.js';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import {
@@ -679,6 +680,150 @@ test.describe('a relayout keeps the pictures it has loaded', () => {
     await sizeTo(page, 'max');
     await page.evaluate(() => { const s = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.scroll'); s.scrollTop = s.scrollHeight; });
     await expect.poll(() => grid(page).then((g) => g.blank)).toBe(0);
+  });
+});
+
+// Counted at a real server: page.route turns the browser's cache off, and with it the sharing between
+// the page's pictures and the grid's that these tests are about.
+test.describe('asking for pictures', () => {
+  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+  const PNG = fs.readFileSync('tests/fixtures/photo-400.png');
+  let server, html, answer, asked; // answer(url, headers, nth) -> a status; asked: every picture request
+  test.beforeEach(async ({ page }) => {
+    asked = []; answer = () => 200;
+    server = http.createServer((q, r) => {
+      if (!q.url.startsWith('/pics/')) { r.writeHead(200, { 'content-type': 'text/html' }); return r.end(html); }
+      const status = answer(q.url, q.headers, asked.filter((a) => a.url === q.url).length + 1);
+      asked.push({ url: q.url, status, referer: q.headers.referer || '' });
+      r.writeHead(status, { 'content-type': 'image/png', 'cache-control': 'no-store' });
+      r.end(status === 200 ? PNG : '');
+    });
+    await new Promise((done) => server.listen(0, '127.0.0.1', done));
+    await gotoFixture(page, 'thin-page.html'); // installs the shims for every later page
+  });
+  test.afterEach(() => { server.closeAllConnections(); server.close(); });
+  async function openPics(page, n, img) {
+    html = '<!doctype html>' + Array.from({ length: n }, (_, i) => `<p><img ${img(i)} width="400" height="300"></p>`).join('');
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.evaluate(() => globalThis.chrome.storage.sync.set({ obr_settings: { galleryAutoLoad: false } }, () => {}));
+    await injectGallery(page);
+    await openGallery(page);
+  }
+  const tiles = (page) => page.evaluate(() => {
+    const all = [...document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.tile img')];
+    return { n: all.length, loaded: all.filter((i) => i.naturalWidth > 0 && getComputedStyle(i).visibility === 'visible').length };
+  });
+  const downloads = () => { // url -> how many times it was sent in full
+    const out = {};
+    for (const a of asked) if (a.status === 200) out[a.url] = (out[a.url] || 0) + 1;
+    return out;
+  };
+  const once = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`/pics/${i}.png`, 1]));
+  // Everything that shows a picture again: both layouts, a Size step, the big view and its strip, a reopen.
+  async function useEverything(page) {
+    await page.evaluate(async (steps) => {
+      const root = document.getElementById('obr-gallery-host').shadowRoot, pause = () => new Promise((r) => setTimeout(r, 40));
+      globalThis.OBR._gallerySetLayout(true); await pause();
+      globalThis.OBR._gallerySetLayout(false); await pause();
+      const size = root.querySelector('.range');
+      size.value = size.max; size.dispatchEvent(new Event('input', { bubbles: true })); await pause();
+      root.querySelector('.tile').click();
+      for (let i = 1; i < steps; i++) { await pause(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); }
+      globalThis.OBR.closeGallery();
+      await globalThis.OBR.openGallery();
+    }, (await tiles(page)).n);
+    await page.waitForTimeout(400); // a request any of it made would be out by now
+  }
+
+  test('a picture refused once comes back by itself, and none is downloaded twice', async ({ page }) => {
+    const N = 12;
+    answer = (url, h, nth) => (nth === 1 && parseInt(url.slice(6), 10) % 2 ? 503 : 200);
+    await openPics(page, N, (i) => `src="${BLANK}" data-src="/pics/${i}.png"`);
+    await expect.poll(() => tiles(page)).toEqual({ n: N, loaded: N });
+    await useEverything(page);
+    expect(await tiles(page)).toEqual({ n: N, loaded: N });
+    expect(downloads()).toEqual(once(N));
+    expect(asked.length).toBe(N + N / 2); // and only the refused ones were asked for again
+  });
+
+  test('a picture the page has loaded is not downloaded again, whichever way the page asked for it', async ({ page }) => {
+    const N = 12, WAYS = ['', 'crossorigin="anonymous"', 'referrerpolicy="no-referrer"', 'crossorigin="use-credentials" referrerpolicy="origin"'];
+    await openPics(page, N, (i) => `${WAYS[i % 4]} src="/pics/${i}.png"`);
+    await expect.poll(() => tiles(page)).toEqual({ n: N, loaded: N });
+    await useEverything(page);
+    expect(downloads()).toEqual(once(N));
+    expect(asked.length).toBe(N);
+  });
+
+  test('a host that refuses a referrer serves the grid and the big view as it serves the page', async ({ page }) => {
+    answer = (url, h) => (/hot/.test(url) && h.referer ? 403 : 200);
+    await openPics(page, 6, (i) => i % 2 ? `src="${BLANK}" data-src="/pics/${i}.png"`
+      : `referrerpolicy="no-referrer" src="/pics/hot-${i}.png" srcset="/pics/hot-${i}.png 400w, /pics/hot-${i}-big.png 1600w" sizes="400px"`);
+    await expect.poll(() => tiles(page)).toEqual({ n: 6, loaded: 6 });
+    await useEverything(page);
+    expect(asked.filter((a) => a.status !== 200)).toEqual([]);
+    expect(asked.filter((a) => /-big/.test(a.url)).length).toBe(3); // the big view's own files
+    const plain = asked.filter((a) => !/hot/.test(a.url));
+    expect(plain.length).toBe(3);
+    expect(plain.every((a) => a.referer)).toBe(true); // a picture the page did not mark keeps its referrer
+  });
+
+  test('a picture the page asked for in a way its host refuses still shows in the grid', async ({ page }) => {
+    // Another origin, and no Access-Control-Allow-Origin: the page's own copies fail, a plain request does not.
+    await openPics(page, 3, (i) => `crossorigin="anonymous" src="http://localhost:${server.address().port}/pics/${i}.png"`);
+    await expect.poll(() => tiles(page)).toEqual({ n: 3, loaded: 3 });
+    expect(await page.evaluate(() => [...document.images].filter((i) => i.naturalWidth).length)).toBe(0);
+  });
+
+  test('a picture that is gone is asked for four times, then its tile goes', async ({ page }) => {
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(1000);
+    answer = (url) => (url === '/pics/1.png' ? 404 : 200);
+    await openPics(page, 3, (i) => `src="${BLANK}" data-src="/pics/${i}.png"`);
+    const tries = () => asked.filter((a) => a.url === '/pics/1.png').length;
+    const slot = () => page.evaluate(() => {
+      const t = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.tile[href$="/pics/1.png"]');
+      return t && getComputedStyle(t.querySelector('img')).visibility;
+    });
+    let n = 1;
+    for (const ms of [1000, 3000, 8000]) {
+      await expect.poll(slot).toBe('hidden'); // the slot is kept, without the browser's broken icon
+      expect(tries()).toBe(n);
+      await page.clock.runFor(ms - 100);
+      expect(tries()).toBe(n);
+      await page.clock.runFor(100);
+      await expect.poll(tries).toBe(++n);
+      await page.waitForTimeout(100); // its answer reaches the tile
+    }
+    await expect.poll(() => tiles(page)).toEqual({ n: 2, loaded: 2 });
+    await page.clock.runFor(30000);
+    expect(tries()).toBe(4);
+  });
+
+  test('a closed gallery stops asking for a picture that failed', async ({ page }) => {
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(1000);
+    answer = () => 503;
+    await openPics(page, 3, (i) => `src="${BLANK}" data-src="/pics/${i}.png"`);
+    await expect.poll(() => page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.retrying').length)).toBe(3);
+    await page.evaluate(() => globalThis.OBR.closeGallery());
+    await page.clock.runFor(30000);
+    await page.waitForTimeout(200);
+    expect(asked.length).toBe(3);
+  });
+
+  test('a reopen while a picture waits starts its tries over, and the old tile asks no more', async ({ page }) => {
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(1000);
+    answer = () => 503;
+    await openPics(page, 3, (i) => `src="${BLANK}" data-src="/pics/${i}.png"`);
+    const waiting = () => page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.retrying').length);
+    await expect.poll(waiting).toBe(3);
+    await page.evaluate(() => { globalThis.OBR.closeGallery(); return globalThis.OBR.openGallery(); });
+    await expect.poll(() => asked.length).toBe(6);
+    await expect.poll(waiting).toBe(3);
+    for (const ms of [1000, 3000, 8000, 30000]) { await page.clock.runFor(ms); await page.waitForTimeout(250); }
+    expect(asked.length).toBe(3 * (1 + 4)); // the first open's one try, then a full set
   });
 });
 

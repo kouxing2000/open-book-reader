@@ -48,6 +48,30 @@ section), never where the sweep left it. The cursor (`sweepY`) starts each open 
 stands, not at its top: the grid can open mid-way, and a first chunk swept from the top finds
 nothing new and pauses loading (`softDone`). Demo: `tests/fixtures/lazy-demo.html`.
 
+## Asking for a picture
+
+A tile, a filmstrip thumb and the big view each ask for a picture the way the page's own `<img>`
+does (`askAs`, from the entry's `ask`):
+
+- **Its referrer policy.** A host that refuses requests naming another site has its `<img>`s marked
+  `no-referrer`; an unmarked request gets a 403. It bites on lazy `data-src` pictures: one already in
+  the page's `src` shares the page's request.
+- **Its CORS mode**, and only of a picture that loaded with it. The browser does not share a picture
+  between two modes, so a `no-store` one would download again; one the page's own `crossorigin` made
+  fail can still load without it.
+
+`askAs` drops `src` before changing either: the change alone makes the browser ask again for the
+picture the element still names, which in the big view is the one being left.
+
+**A tile whose picture fails asks for it again** after 1, 3 and 8 seconds (`RETRY_MS`), its slot kept empty
+(`.retrying`), and only then loses its tile. One failure is often passing: a dropped connection, or a
+server turning away part of the burst a fresh grid sends. Without the retries those pictures stay gone
+until a relayout makes their tiles anew. Only a failure is retried, so a picture that loaded is never
+downloaded twice; `asking for pictures` in `gallery.spec.js` counts that per URL at a real server, since
+`page.route` turns off the cache the claim rests on. A filmstrip thumb and
+the big view do not retry, nor do videos (a "Play N videos" run passes over a dead one), and a closed
+gallery asks for nothing.
+
 ## Two layouts — Wall (masonry) + Ordered (row-major)
 
 **Two gallery layouts — Wall (masonry) + Ordered (row-major), toggled in the toolbar** (runtime

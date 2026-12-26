@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its own button or Space.
 - **One speed and one volume for every video.** The big view has a speed menu. A speed, volume or
   mute you set on one video now applies to all of them, and is kept for next time.
+- **Pictures no longer go missing from the grid.** In image mode, a picture that failed to load once
+  was dropped until you switched the layout. It is now tried again, up to three times over about 12
+  seconds. Pictures from sites that refuse requests from other pages now load as they do on the page.
 - **A download's result stays on screen.** In image mode, "Done" could vanish at once when the page
   finished loading more pictures at that moment.
 - **The slideshow plays a looping clip to its end** instead of leaving after the picture time.
