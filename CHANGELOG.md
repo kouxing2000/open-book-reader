@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pictures no longer go missing from the grid.** In image mode, a picture that failed to load once
   was dropped until you switched the layout. It is now tried again, up to three times over about 12
   seconds. Pictures from sites that refuse requests from other pages now load as they do on the page.
+- **The picture count in reading mode keeps up.** The number on the Images button was taken once, when
+  reading mode opened. It now follows the pictures the page goes on loading. It also counts avatars if
+  you turned off hiding them.
 - **A download's result stays on screen.** In image mode, "Done" could vanish at once when the page
   finished loading more pictures at that moment.
 - **The slideshow plays a looping clip to its end** instead of leaving after the picture time.

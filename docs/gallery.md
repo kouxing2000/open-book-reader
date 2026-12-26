@@ -226,7 +226,8 @@ embeds, which the overlays keep out.
   only" on an endless feed of pictures still stops at `END_SWEEP_MAX`. To keep the bar on one row
   they can cost the Wall/Ordered switch its words (`fitBar`).
 - **Counted by the toolbar's auto-pick only** (`imageCount(true)`): a page of videos opens in the
-  gallery from the icon. The reader's "Images · N" badge names pictures, so it counts pictures,
+  gallery from the icon. The reader's "Images · N" badge (kept current while the reader is open: `watchImages` in
+  `reader.js`) names pictures, so it counts pictures,
   and so does the auto-open sentinel's own image gate. The gallery's total (the N in
   "0 / N selected") includes video tiles.
 - **Downloads:** a single video goes through `chrome.downloads` like a picture (no bytes through

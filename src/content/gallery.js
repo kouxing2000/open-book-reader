@@ -542,7 +542,12 @@
     eachPictureSource((u) => tally(u));
     return n;
   }
-  OBR._imageCount = () => imageCount();
+  // The reader's badge passes its settings: until the gallery has opened, this module holds the
+  // defaults, and would leave avatars out of the count for a user who switched that filter off.
+  OBR._imageCount = (s) => {
+    if (s && !active && !opening) settings = Object.assign({}, settings, s);
+    return imageCount();
+  };
 
   /* -------------------------------------------------- styles */
   function css() {

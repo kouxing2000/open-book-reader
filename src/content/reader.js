@@ -5274,15 +5274,49 @@
   // Hidden when there are none, or if the gallery engine isn't loaded. The count leaves out
   // the images this site hides, which live in storage, so it lands a beat after the open.
   function updateImagesBadge() {
+    const ready = OBR._loadImageFilter ? OBR._loadImageFilter() : Promise.resolve();
+    ready.then(showImageCount);
+  }
+  function showImageCount() {
     const badge = overlay && overlay.querySelector('.obr-seg-badge');
     if (!badge) return;
-    const ready = OBR._loadImageFilter ? OBR._loadImageFilter() : Promise.resolve();
-    ready.then(() => {
-      let n = 0;
-      try { n = (OBR._imageCount && OBR._imageCount()) || 0; } catch (e) { n = 0; }
-      if (n > 0) { badge.textContent = ' · ' + n; badge.hidden = false; }
-      else { badge.textContent = ''; badge.hidden = true; }
-    });
+    let n = 0;
+    try { n = (OBR._imageCount && OBR._imageCount(settings)) || 0; } catch (e) { n = 0; }
+    const text = n > 0 ? ' · ' + n : '';
+    if (badge.textContent === text) return;
+    badge.textContent = text;
+    badge.hidden = !n;
+    if (!pickerActive) fitControls(); // a longer number takes its room from the title (the picker's end re-fits a hidden bar)
+  }
+  // The page goes on loading pictures under the reader: a feed adds some, a lazy loader swaps one
+  // in, one of unknown size turns out to be an icon. Recount then, so the number stays what image
+  // mode would open with. A throttle, not a debounce: a page that never stops changing would put a
+  // debounce off forever.
+  const RECOUNT_MS = 500;
+  let imgWatch = null, recountTimer = 0;
+  function recountSoon() {
+    if (!recountTimer) recountTimer = setTimeout(() => { recountTimer = 0; showImageCount(); }, RECOUNT_MS);
+  }
+  function onPageImg(e) { if (e.target.tagName === 'IMG') recountSoon(); }
+  function watchImages() {
+    if (!OBR._imageCount) return;
+    const holdsImg = (n) => n.nodeType === 1 && (n.tagName === 'IMG' || !!n.querySelector('img'));
+    if (!imgWatch) {
+      imgWatch = new MutationObserver((muts) => {
+        if (muts.some((m) => (m.type === 'attributes' ? m.target.tagName === 'IMG' : [...m.addedNodes, ...m.removedNodes].some(holdsImg)))) recountSoon();
+      });
+    }
+    // A src given to a loading="lazy" picture off screen fires no load, and one that loads as an
+    // icon changes no attribute: both are watched.
+    imgWatch.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset'] });
+    for (const type of ['load', 'error']) document.addEventListener(type, onPageImg, true);
+    recountSoon(); // what the page loaded while this open was still reading storage and parsing
+  }
+  function unwatchImages() {
+    if (imgWatch) imgWatch.disconnect();
+    for (const type of ['load', 'error']) document.removeEventListener(type, onPageImg, true);
+    clearTimeout(recountTimer);
+    recountTimer = 0;
   }
 
   /* ---------------------------------------------------------------- open/close */
@@ -5452,6 +5486,7 @@
     OBR._opensCompleted = (OBR._opensCompleted || 0) + 1; // test hook: full inits that ran to completion
     schedulePaintCheck();
     watchCtx();
+    watchImages();
   }
 
   /* ------------------------------------------------- did the reader actually appear?
@@ -5495,6 +5530,7 @@
     pickHost = pickRoot = pickBox = pickLabel = null;
     clearTimeout(saveTimer);
     clearInterval(ctxTimer); clearTimeout(paintTimer); clearTimeout(mediaTimer); clearTimeout(chromeTimer);
+    unwatchImages();
     try { clearSpotlight(); } catch (e) { /* */ }
     if (hostWatch) { try { hostWatch.disconnect(); } catch (e) { /* */ } }
     try { document.documentElement.style.overflow = ''; } catch (e) { /* */ }
@@ -5585,6 +5621,7 @@
       host.style.display = '';
     }
     clearInterval(ctxTimer);  // nothing to watch once the overlay is gone
+    unwatchImages();
     clearTimeout(paintTimer); // a close before the check lands must not nag about a closed reader
     if (hostWatch) { try { hostWatch.disconnect(); } catch (e) { /* */ } }
     endActiveFlip(); // no orphaned leaf if the user closes mid-turn

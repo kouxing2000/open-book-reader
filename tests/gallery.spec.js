@@ -1378,6 +1378,87 @@ test.describe('mode switching', () => {
     await page.evaluate(() => globalThis.OBR.open()); // the gallery has never opened in this tab
     await expect.poll(() => readState(page).then((s) => s.imagesBadge)).toBe(' · 4');
   });
+
+  test('the Images badge counts avatars for a user who shows them', async ({ page }) => {
+    await gotoImages(page);
+    await injectAll(page);
+    await page.evaluate(() => { document.querySelector('#imgs img').className = 'avatar'; return globalThis.OBR.saveSettings({ galleryHideAvatars: false }); });
+    await page.evaluate(() => globalThis.OBR.open()); // the gallery has never opened in this tab
+    await expect.poll(() => readState(page).then((s) => s.imagesBadge)).toBe(' · 5');
+  });
+
+  test('a longer count in the Images badge leaves the title its room', async ({ page }) => {
+    await gotoImages(page);
+    await page.evaluate(() => { document.title = 'A headline long enough to use whatever room the toolbar can give it'; });
+    await injectAll(page);
+    await page.evaluate(() => { const n = globalThis.OBR._imageCount; globalThis.OBR._imageCount = (s) => (window.__many ? 1284 : n(s) && 0); });
+    await openReader(page);
+    const title = () => page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-doc-title').clientWidth);
+    // Narrow the window until the title is down to about the least it keeps (TITLE_MIN), whatever the fonts here.
+    for (let width = 1000, spare = 8; spare > 0 && width > 600; spare = await title() - 106) {
+      await page.setViewportSize({ width: width -= spare, height: 800 });
+      await page.waitForTimeout(250); // past the resize debounce
+    }
+    expect(await title()).toBeLessThanOrEqual(106);
+    await page.evaluate(() => { window.__many = true; document.body.appendChild(document.createElement('img')); });
+    await expect.poll(() => readState(page).then((s) => s.imagesBadge)).toBe(' · 1284');
+    expect(await title()).toBeGreaterThanOrEqual(96);
+  });
+
+  // The page goes on loading under the reader, and image mode counts what is there when it opens.
+  test('the Images badge follows the pictures the page loads while the reader is open', async ({ page }) => {
+    await page.route('**/late/*.png', async (r) => {
+      const tiny = r.request().url().includes('tiny');
+      if (tiny) await page.waitForTimeout(900); // still loading, its size unknown, when it is first counted
+      await r.fulfill({ path: tiny ? 'icons/icon16.png' : 'tests/fixtures/photo-400.png' });
+    });
+    await gotoImages(page); // 5 pictures
+    await page.evaluate(() => { // a stand-in with nothing naming its picture: no count until its src is swapped
+      document.body.insertAdjacentHTML('beforeend', '<img id="standin" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">');
+    });
+    await injectAll(page);
+    await page.evaluate(() => { // a lazy picture the page adds after the open's own count, before the reader is up: no load event tells of it
+      const count = globalThis.OBR._imageCount;
+      globalThis.OBR._imageCount = (s) => {
+        globalThis.OBR._imageCount = count;
+        const n = count(s);
+        document.body.insertAdjacentHTML('beforeend', '<img id="early" data-src="/late/early.png">');
+        return n;
+      };
+    });
+    await openReader(page);
+    const badge = () => readState(page).then((s) => s.imagesBadge);
+    await expect.poll(badge, 'one that came while the reader was opening').toBe(' · 6');
+    await page.evaluate(() => document.getElementById('early').remove());
+    await expect.poll(badge).toBe(' · 5');
+
+    await page.evaluate(() => { const i = document.getElementById('standin'); i.removeAttribute('width'); i.removeAttribute('height'); i.src = '/late/swapped.png'; });
+    await expect.poll(badge, 'a swapped src').toBe(' · 6');
+    await page.evaluate(() => { document.body.insertAdjacentHTML('beforeend', '<div id="more">' + [1, 2, 3, 4, 5, 6].map((n) => `<p><img src="/late/${n}.png"></p>`).join('') + '</div>'); });
+    await expect.poll(badge, 'pictures the page added').toBe(' · 12');
+    await page.evaluate(() => { document.body.insertAdjacentHTML('beforeend', '<img src="/late/tiny.png">'); });
+    await expect.poll(badge, 'one of unknown size').toBe(' · 13');
+    await expect.poll(badge, 'dropped once it loads as an icon').toBe(' · 12');
+    await page.evaluate(() => document.getElementById('more').remove());
+    await expect.poll(badge, 'pictures the page took away').toBe(' · 6');
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div id="deep" style="padding-top:20000px"><img loading="lazy"></div>'));
+    await page.waitForTimeout(700); // past the recount its arrival asked for
+    expect(await badge()).toBe(' · 6');
+    await page.evaluate(() => { document.querySelector('#deep img').src = '/late/deep.png'; });
+    await expect.poll(badge, 'a src given off screen, where nothing loads').toBe(' · 7');
+    expect(await page.evaluate(() => document.querySelector('#deep img').naturalWidth)).toBe(0);
+    await page.evaluate(() => document.getElementById('deep').remove());
+    await expect.poll(badge).toBe(' · 6');
+
+    // The number is what image mode opens with, bar the one CSS background only it collects.
+    await page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-seg-btn[data-act="images"]').click());
+    await expect.poll(() => galleryState(page).then((s) => s.tiles)).toBe(7);
+    // A closed reader counts nothing.
+    await page.evaluate(() => { globalThis.OBR.closeGallery(); const n = globalThis.OBR._imageCount; window.__counts = 0; globalThis.OBR._imageCount = () => { window.__counts++; return n(); }; });
+    await page.evaluate(() => { document.body.insertAdjacentHTML('beforeend', '<img src="/late/after.png">'); });
+    await page.waitForTimeout(1200);
+    expect(await page.evaluate(() => window.__counts)).toBe(0);
+  });
 });
 
 // The toolbar icon calls OBR._autoToggle (background.js); the keyboard commands
