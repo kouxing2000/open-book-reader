@@ -82,11 +82,12 @@ memory cache, and every tile goes black and downloads again when they are not in
 with "Disable cache" ticked, or garbage collected between the drop and the remake while nothing else
 on the page holds the pictures (lazy `data-src`, a feed that unmounted them). Holding the old tiles
 until the new ones exist covers only the second. Remade all the same: a video being played in its
-tile, a tile that turns hidden or shown, and a `srcset` picture that a hide re-collects under another
-URL. A tile hangs off its `images` entry, so `refreshFilter`, which re-collects, keeps the entry of a
-picture that comes back under the same URL; and a hide renumbers tiles, so tile handlers read
-`data-idx` instead of closing over an index. Reworking the justify math is layout-heavy —
-**verify with a real-Chromium screenshot and MEASURE tile rects** (`getBoundingClientRect`).
+tile (unless a "Play N videos" run is on it), a tile that turns hidden or shown, and a `srcset` picture
+that a hide re-collects under another URL. A tile hangs off its `images` entry, so `refreshFilter`,
+which re-collects, keeps the entry of a picture that comes back under the same URL; and a hide renumbers
+tiles, so tile handlers read `data-idx` instead of closing over an index. Reworking the justify math is
+layout-heavy — **verify with a real-Chromium screenshot and MEASURE tile rects**
+(`getBoundingClientRect`).
 
 ## Reading position on the grid
 
@@ -130,9 +131,11 @@ embeds, which the overlays keep out.
   (`preload=none`, so nothing of the file loads), else its first frame (`preload=metadata`).
   Clicking the tile elsewhere opens the big view.
 - **The badge plays it in place** (`playInTile`): the tile becomes a player with the browser's
-  own controls and sound. From then on its clicks belong to the controls, so the tile drops its
-  `href` (an `<a>`'s activation would otherwise navigate to the file, and a `preventDefault`
-  would cancel the controls too), and an "open large" button (`.tile-open`) reaches the big view.
+  own controls and sound. Chrome keeps a click on its control bar to itself, so a click that
+  reaches the tile is on the picture and opens the big view, as on any other tile; the "open
+  large" button (`.tile-open`) does the same. A tap is left to the player, since it is what brings
+  the bar up on a touch screen, so the tile drops its `href` (an `<a>`'s activation would navigate
+  to the file).
   Starting it focuses the player, and a focused tile player takes Space (play/pause) instead of
   the grid scrolling it away. Its fullscreen resizes the viewport, so the resize re-layout is
   skipped while the gallery's shadow root reports a fullscreen element; a rebuild would destroy
@@ -142,28 +145,65 @@ embeds, which the overlays keep out.
   `galleryOtherVideos` setting (Options, Image gallery card) says what that does to the tiles
   already playing: `mute` (the default) mutes them and they keep playing, so one is heard;
   `pause` pauses them, one plays at a time; `play` leaves them alone, sound and all. In mute
-  mode a tile muted for another (`autoMuted`) gets its sound back when it is claimed again, a
-  tile the user muted stays silent when resumed and leaves the heard one alone, and a paused
-  tile is never muted. The `play` event a tile's own start queues is skipped
+  mode a tile muted for another (`autoMuted`) gets its sound back when it is claimed again, and
+  a paused tile is never muted. The `play` event a tile's own start queues is skipped
   (`ownPlay`): it can run after a later tile took over, and claiming then would take the sound
-  back from the tile just started. The big view, close and a re-layout stop every tile: the
-  first two pause them all explicitly (`pauseTiles`), since the overlay is only covered or
-  hidden, and the browser pauses a tile that a re-layout removes. The big view starts where the
+  back from the tile just started. The big view, close and a re-layout stop every tile (a
+  re-layout spares the one a "Play N videos" run is on): the first two pause them all explicitly
+  (`pauseTiles`), since the overlay is only covered or hidden, and the browser pauses a tile that
+  a re-layout removes. The big view starts where the
   tile stopped (`tileTime`).
 - **Big view:** `.lb-video`, with native controls, replaces `.lb-img` (`showLbMedia`) and starts
   from the beginning with sound; a refused play (no user gesture, as on a slideshow advance)
-  retries muted (`lbAutoMuted` unmutes the next video; a mute the user chose stays). It sits above
+  retries muted (it joins `autoMuted`, so the next video has its sound again). It sits above
   the prev/next click bands and stops short of the filmstrip, both of which would otherwise cover
   its controls; Fit width does not apply to it, since filling the width would push its control bar
   under the strip or off screen. The controls report the `<video>` as the click
   target, so the outside-click close excludes it. Every exit (another slide, closing the big
   view, closing the gallery, which only hides the overlay) pauses and unloads it (`stopLbVideo`).
 - **Space** plays/pauses on a video slide and is "next" on a picture; arrows stay prev/next.
-- **Slideshow:** a non-looping video holds its slide until `ended` (`waitsForEnd`), and
-  `applySlideSecsLive` skips such a slide, or a +/- press would fire an overdue dwell mid-video. A
-  looping video never ends, so it gets the dwell; so does one that fails to load.
-- **Not counted** by `imageCount()`: the toolbar's auto-pick and the reader's "Images · N" badge
-  see pictures only, so no page changes mode because of its videos. The gallery's total (the N in
+- **Slideshow:** a video holds its slide until `ended` (`waitsForEnd`), and `applySlideSecsLive`
+  skips such a slide, or a +/- press would fire an overdue dwell mid-video. One that fails to
+  load gets the dwell.
+- **One video after another**, pictures skipped, in both views:
+  - **The grid's run** (`chain`, the toolbar's "Play N videos", shown from two videos up) starts at
+    the first video on screen and plays each in its tile, bringing the next into view. It ends after
+    the last one, on its button, on auto-scroll, when a clip ends wholly out of sight (the user
+    scrolled away, and pulling the grid back would do so again every few seconds; a run whose own
+    scroll has not landed yet, as in a background tab, goes on: `arriving`), and when one ends in
+    the browser's own full screen (the next tile would play unseen behind it). A file that will not
+    play is passed over: a poster tile loads nothing until then, so only the run finds out. A
+    relayout moves the run's tile instead of remaking it (`tileFor`): a video put back in the
+    document within the same task never pauses.
+  - **Auto-next** in the big view (`galleryVideoNext`, off until its button is pressed, then
+    remembered) does the same through `playNextLarge`, and passes a file that will not load the way
+    the user was going (`lbDir`), so ⏮ gets past one. A run enlarged on a video carries over
+    without being saved (`nextOn`), so the button shows on; closing the big view, or opening a
+    picture, ends the run. The slideshow outranks it while it plays.
+  - **Skip and back** (`.lb-skip`, video slides only) go to that same next video, or the one before,
+    at once (`nearVideo`), with Auto-next on or off. Each is disabled where there is none on its
+    side, while the arrows wrap. The pill it sits on fades when idle but keeps taking clicks while
+    the pointer rests on it, or the next press would reach the backdrop and close the big view.
+  - **A clip the page loops** never fires `ended`, so `syncAutoNext` takes `loop` off the big
+    view's video while the slideshow is on or auto-next has a video to go to, else puts it back.
+    A tile never loops.
+- **One speed, volume and mute for every video** (`galleryVideoRate`, `galleryVideoVolume`,
+  `galleryVideoMuted`), kept across opens. A change in any player's own controls becomes the
+  setting and reaches the others (`watchVideoPrefs`); the big view also has a speed menu, listing
+  the speeds of Chrome's own. A player's mute is always `galleryVideoMuted || autoMuted`, so a
+  value that differs is the user's and one we set is never saved as theirs. A new way to silence a
+  player must go through `autoMuted`, or it is taken for the user's and mutes every video.
+- **Pictures only / Videos only** (the toolbar's two `.kind` buttons, shown while the gallery holds
+  both). Neither pressed shows everything, a second press lets go, and every open starts with
+  neither. `collected` is everything found and `images` the view of it (`showKind`), so whatever
+  reads `images` follows them: the count, Select all, the downloads, the big view, the run.
+  Switching never re-scans the page, which would lose what a virtualized list has since dropped. A
+  merge keeps an entry of the other kind without counting it as found, so auto-load under "Videos
+  only" on an endless feed of pictures still stops at `END_SWEEP_MAX`. To keep the bar on one row
+  they can cost the Wall/Ordered switch its words (`fitBar`).
+- **Counted by the toolbar's auto-pick only** (`imageCount(true)`): a page of videos opens in the
+  gallery from the icon. The reader's "Images · N" badge names pictures, so it counts pictures,
+  and so does the auto-open sentinel's own image gate. The gallery's total (the N in
   "0 / N selected") includes video tiles.
 - **Downloads:** a single video goes through `chrome.downloads` like a picture (no bytes through
   the worker; a URL without an extension saves as `.mp4`). A ZIP leaves selected videos out and

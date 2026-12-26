@@ -541,12 +541,18 @@
     galleryOtherVideos: 'mute', // image-gallery grid: what the tile videos already playing do when
                             // another one starts — 'mute' (keep playing, one is heard), 'pause',
                             // or 'play' (keep playing with sound). Close and the big view pause all.
+    galleryVideoNext: false, // image-gallery lightbox: when a video ends, play the next one (pictures
+                             // are skipped). Toggle in the lightbox, which remembers it.
+    galleryVideoRate: 1,     // image-gallery: playback speed, volume and mute of EVERY video, in the
+    galleryVideoVolume: 1,   // grid and the lightbox. Set from any player's own controls (the speed
+    galleryVideoMuted: false, // also from the lightbox menu); gallery.js "one setting for every video".
     galleryHideAvatars: true, // image-gallery: high-precision auto-filter that drops avatar/icon
                             // images (profile pics, emoji, badges) — detected by profile-link wrapper
                             // + avatar/gravatar/emoji class/alt/src token, NOT by size, so album art /
                             // product shots stay. Complements the manual per-site Hide (obr_hidden).
     autoGalleryMin: 10,    // toolbar-icon auto-mode: open the gallery instead of the
-                           // reader when the page has >= this many images (0 = off).
+                           // reader when the page has >= this many images and
+                           // videos (0 = off).
                            // Only the toolbar icon auto-picks; Alt+B / Alt+Shift+B stay explicit.
     autoTextMinWords: 200, // ...but a real article still wins: if the page has >= this
                            // many words in substantial prose blocks (see OBR._proseStats —

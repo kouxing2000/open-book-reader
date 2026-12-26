@@ -855,6 +855,21 @@ test.describe('gallery downloads', () => {
     expect((await galleryState(page)).status).toContain('Waiting');
   });
 
+  test('a page sweep that ends just after a download leaves its result up', async ({ page }) => {
+    const seen = await page.evaluate(async () => {
+      const $ = (sel) => document.getElementById('obr-gallery-host').shadowRoot.querySelector(sel);
+      const until = async (ok) => { while (!ok()) await new Promise((r) => setTimeout(r, 0)); };
+      $('.selall-cb').click();
+      while (!$('.rescan').disabled) { $('.rescan').click(); await new Promise((r) => setTimeout(r, 0)); }
+      $('.dl-zip').click();
+      await until(() => $('.status').textContent.includes('saved'));
+      const during = $('.rescan').disabled; // the download did finish first
+      await until(() => !$('.rescan').disabled);
+      return { during, status: $('.status').textContent };
+    });
+    expect(seen).toEqual({ during: true, status: expect.stringContaining('6 saved') });
+  });
+
   test('a pending answer keeps waiting — only a real answer ends the wait', async ({ page }) => {
     // The worker replies {pending:true} while the prompt is still on screen. Without the
     // pending check that reads as a successful response carrying no results, i.e. a failure.
@@ -2808,16 +2823,43 @@ test.describe('gallery videos (plain-source <video>)', () => {
       controls: v.controls, paused: v.paused, muted: v.muted, time: v.currentTime };
   }, idx);
 
-  test('the play badge turns a tile into a player in the grid, whose clicks stay with it', async ({ page }) => {
+  test('the play badge turns a tile into a player in the grid', async ({ page }) => {
     await openGallery(page);
     await clickInGallery(page, '.tile[data-idx="3"] >> .tile-play');
     await expect.poll(() => tileVideo(page, 3).then((s) => s.time)).toBeGreaterThan(0);
     // A player: native controls, sound on, no link left to navigate to the file, no badge.
     expect(await tileVideo(page, 3)).toMatchObject({ player: true, href: null, badge: false, controls: true, muted: false, paused: false });
     expect((await lb(page)).open).toBe(false);
-    // A click on the playing video is the player's (Chrome toggles play), never the big view.
-    await clickInGallery(page, '.tile[data-idx="3"] >> video');
+  });
+
+  test('a click on a playing tile opens the big view at its moment; its control bar and a tap stay with the player', async ({ page }) => {
+    await openGallery(page);
+    await clickInGallery(page, '.tile[data-idx="3"] >> .tile-play');
+    await expect.poll(() => tileVideo(page, 3).then((s) => s.time)).toBeGreaterThan(0.5);
+    const video = page.locator('#obr-gallery-host >> .tile[data-idx="3"] >> video');
+    await video.scrollIntoViewIfNeeded();
+    const box = await video.boundingBox();
+    const play = { x: box.x + 24, y: box.y + box.height - 48 }; // Chrome's own play / pause button
+    const cursorAt = async (up) => { // `up` px above the tile's bottom edge, between the bar's buttons
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height - up);
+      return video.evaluate((v) => getComputedStyle(v).cursor);
+    };
+    expect(await cursorAt(48)).toBe('default'); // the plus shows only where a click enlarges
+    expect(await cursorAt(100)).toBe('zoom-in');
+    await page.mouse.click(play.x, play.y);
+    await expect.poll(() => tileVideo(page, 3).then((s) => s.paused)).toBe(true); // the bar was really hit
     expect((await lb(page)).open).toBe(false);
+    await page.mouse.click(play.x, play.y);
+    await expect.poll(() => tileVideo(page, 3).then((s) => s.paused)).toBe(false);
+    await video.evaluate((v) => v.dispatchEvent(new PointerEvent('click', { bubbles: true, composed: true, cancelable: true, pointerType: 'touch' })));
+    expect((await lb(page)).open).toBe(false);
+
+    const at = (await tileVideo(page, 3)).time;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.4);
+    await expect.poll(() => lb(page).then((s) => s.open && !s.paused && s.time > 0)).toBe(true);
+    expect(await lb(page)).toMatchObject({ isVideo: true, counter: '4 / 5' });
+    expect((await lb(page)).time).toBeGreaterThanOrEqual(at);
+    expect((await tileVideo(page, 3)).paused).toBe(true); // not toggled back on behind the big view
     expect(page.url()).toContain('gallery-video.html');
   });
 
@@ -2943,17 +2985,18 @@ test.describe('gallery videos (plain-source <video>)', () => {
     expect(await tileVideo(page, 3)).toMatchObject({ paused: false, muted: false });
   });
 
-  test('in mute mode resuming a tile you muted yourself leaves the heard one its sound', async ({ page }) => {
+  test('a mute you chose holds for the next tile and for one you resume', async ({ page }) => {
     await openGallery(page);
     await startTile(page, 3);
     await page.evaluate(`${tileEl(3)}.muted = true; ${tileEl(3)}.pause()`);
+    await expect.poll(() => page.evaluate(() => globalThis.OBR.loadSettings().then((s) => s.galleryVideoMuted))).toBe(true);
     await startTile(page, 1);
     // Added after the gallery's own `play` listener, so this one runs once the claim has.
     await page.evaluate(`${tileEl(3)}.addEventListener('play', () => { globalThis.__resumed3 = true; }); ${tileEl(3)}.focus()`);
     await page.keyboard.press(' ');
     await expect.poll(() => page.evaluate(() => !!globalThis.__resumed3)).toBe(true);
     expect(await tileVideo(page, 3)).toMatchObject({ paused: false, muted: true });
-    expect(await tileVideo(page, 1)).toMatchObject({ paused: false, muted: false });
+    expect(await tileVideo(page, 1)).toMatchObject({ paused: false, muted: true });
   });
 
   test('in mute mode a tile you paused is left alone', async ({ page }) => {

@@ -93,8 +93,8 @@ epub supplies the EPUB export, and notice supplies `OBR._notice` for the paint c
 is ALSO injected on its own (`NOTICE_FILES`) on the orphaned-context path, where the engine files
 would throw. Then dispatches: keyboard commands call the
 explicit toggle (`OBR.toggle` / `OBR.toggleGallery`); the **toolbar icon** calls `OBR._autoToggle`,
-which closes any open mode or auto-picks — gallery only when image-heavy (`_imageCount() >=
-autoGalleryMin`, default 10) AND not a real article (`_articleWordCount() < autoTextMinWords`,
+which closes any open mode or auto-picks — gallery only when image-heavy (pictures plus
+plain-source videos `>= autoGalleryMin`, default 10) AND not a real article (`_articleWordCount() < autoTextMinWords`,
 default 200). Only the icon auto-picks; shortcuts honor their named mode. The prose stats are NOT
 Readability — `OBR._proseStats()` (in `settings.js`, shared with the sentinel; `OBR._articleWordCount`
 is its long-standing alias) counts words in prose leaf blocks (`<p>`/`<blockquote>`/`<li>`, ≥20 words
@@ -221,6 +221,10 @@ sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js ne
 - `gallery.spec.js` — image engine: collection + tiny-image filter, masonry, lightbox, download/ZIP
   (stubbed SW), plain-source videos (still tiles, the in-grid player and what starting one does to the others, big-view playback, Space, slideshow, ZIP skip), mode switching, full screen across both modes (the Fullscreen API stood in for — headless refuses it), page-scroll sync on open/close and the open cue, the shipped auto-mode defaults, and `_buildZip`'s bytes read back
   by real archive parsers.
+- `gallery-play.spec.js` — videos one after another: the grid's "Play N videos" run (order, a missing
+  file, the scroll into view, what ends it, a relayout under it), the big view's Auto-next and its
+  next / previous video buttons, the grid's Pictures only / Videos only buttons, looping clips, the one
+  speed / volume / mute for every video, and the toolbar icon's count.
 - `auto-open.spec.js` — the sentinel's decision ladder end-to-end (content gates, metadata veto,
   suppression + SPA re-arm, enable-time chip, the reader status pill's auto-open state and Stop, the Stop chip after a close, suppress integration) plus the pure rule
   helpers; the SW-side registration sync is covered in `extension-load.spec.js` with a stubbed

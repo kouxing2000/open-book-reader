@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A page of clips</title>
+</head>
+<body>
+  <!-- Short clips with pictures between them, for playing them one after another. Entries, by the
+       gallery's index: 0 picture, 1 looping clip, 2 picture, 3 clip, 4 a clip whose file is missing
+       (its poster loads, so only playing it finds out), 5-28 pictures, 29 clip, 30 picture. The
+       run of pictures puts the last clip below the first screen of the grid. -->
+  <h1>A page of clips</h1>
+  <img src="photo-400.png?a" width="400" height="300" alt="">
+  <video src="clip.webm?1" muted loop playsinline width="320" height="180"></video>
+  <img src="photo-400.png?b" width="400" height="300" alt="">
+  <video src="clip.webm?2" width="320" height="180"></video>
+  <video src="missing.webm" poster="photo-400.png?poster" width="320" height="180"></video>
+  <div id="many"></div>
+  <video src="clip.webm?3" width="320" height="180"></video>
+  <img src="photo-400.png?z" width="400" height="300" alt="">
+  <script>
+    document.getElementById('many').innerHTML = Array.from({ length: 24 },
+      (_, i) => `<img src="photo-400.png?m${i}" width="400" height="300" alt="">`).join('');
+  </script>
+</body>
+</html>

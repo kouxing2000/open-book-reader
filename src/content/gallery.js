@@ -28,6 +28,19 @@
   // Next row (Ordered only): a double chevron pointing down.
   const NEXT_ROW_ICON =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 6 6 6-6"/><path d="m6 13 6 6 6-6"/></svg>';
+  // One video after another (Play N videos, Auto-next): a list with a play glyph, apart from the
+  // bare one that auto-scroll and the slideshow carry on the same bars.
+  const PLAY_LIST_ICON =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h14"/><path d="M3 12h9"/><path d="M3 18h7"/><path d="M15 12v8l6.5-4z" fill="currentColor"/></svg>';
+  // The previous and the next video in the big view: a play glyph against a bar.
+  const PREV_VIDEO_ICON =
+    '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M19 4.5v15L8 12z"/><rect x="4" y="4.5" width="3" height="15" rx="1"/></svg>';
+  const NEXT_VIDEO_ICON =
+    '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M5 4.5v15l11-7.5z"/><rect x="17" y="4.5" width="3" height="15" rx="1"/></svg>';
+  // Videos only, beside the shared picture glyph for Pictures only: a film camera.
+  const VIDEO_ICON =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 11 6-4v10l-6-4z"/></svg>';
+  const VIDEO_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]; // the speeds of Chrome's own player menu
   // Layout-toggle glyphs: a 2x2 grid (Wall / masonry) and stacked rows (Ordered / in-order).
   const GRID_ICON =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>';
@@ -116,13 +129,15 @@
 
   /* -------------------------------------------------- state */
   let settings = Object.assign({}, OBR.DEFAULTS);
-  let host, root, wrap, gridEl, scrollerEl, rangeEl, autoSpeedEl, lbEl, lbImg, lbVideo, lbCounter, lbStrip, lbSecsEl, lbControls;
+  let host, root, wrap, gridEl, scrollerEl, rangeEl, autoSpeedEl, lbEl, lbImg, lbVideo, lbCounter, lbStrip, lbSecsEl, lbRateEl, lbControls, kindEl;
   let posEl, posNumEl, progEl, progFillEl; // the grid's reading position: the N / total pill + the bottom hairline
   let fsBtn; // the bar's full-screen toggle (OBR.syncFullscreenBtn keeps it current)
   const syncFs = () => OBR.syncFullscreenBtn(fsBtn);
   let active = false, built = false;
   let openedByAuto = false; // this session was sentinel-opened (tempers the chip's ask moment)
-  let images = [];           // [{url, full, w, h, ...}]; a video also carries {video: true, poster, loop}
+  let collected = [];        // [{url, full, w, h, ...}]; a video also carries {video: true, poster, loop}
+  let images = [];           // the ones shown, in the same order: all of them, or one kind (showKind)
+  let kind = 'all';          // what the grid's buttons picked: 'all', 'images' or 'videos'
   let lightboxIndex = -1;
   let busy = false;          // a batch download is in flight
   let sweeping = false;      // the sweep in flight: false, 'chunk' (progressive) or 'all' (Load all)
@@ -163,6 +178,8 @@
   // Debounced, clamped numeric settings wired to their form fields (created in build()):
   // auto-scroll speed, slideshow seconds, masonry column width. See makeNumSetting.
   let speedSetting = null, slideSecsSetting = null, sizePersistTimer = null;
+  let rateSetting = null, volumeSetting = null; // every video's speed and volume (applyRate, applySound)
+  let chain = false;         // "Play N videos" is running: each video that ends starts the next
 
   const MIN = () => settings.galleryMinSize || 80;
 
@@ -506,8 +523,9 @@
   // of collect()) — a slight undercount on CSS-image galleries is fine for a hint;
   // full fidelity only matters once the gallery actually opens. Computed fresh each
   // call so it stays accurate across SPA navigations. Honors hides only once
-  // loadImageFilter() has run.
-  function imageCount() {
+  // loadImageFilter() has run. `withVideos` (the auto-pick) counts the videos the gallery shows too;
+  // the badge names pictures, so it does not.
+  function imageCount(withVideos) {
     const seen = new Set();
     let n = 0;
     const tally = (rawUrl, tagged) => {
@@ -517,11 +535,11 @@
       seen.add(url);
       if (!tagged && !urlHidden(url)) n++;
     };
-    eachGalleryImg((e, img) => tally(e.url, e.autoHidden || imgTagged(e, img)));
+    eachGalleryMedia((e, img) => tally(e.url, e.autoHidden || imgTagged(e, img)), withVideos ? (v) => tally(v.url) : null);
     eachPictureSource((u) => tally(u));
     return n;
   }
-  OBR._imageCount = imageCount;
+  OBR._imageCount = () => imageCount();
 
   /* -------------------------------------------------- styles */
   function css() {
@@ -538,7 +556,7 @@
     }
     /* Positioned, and above the tiles' own controls (z-index up to 3), so the status toast can
        hang below the bar over the grid. */
-    .bar { position: relative; z-index: 5; flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    .bar { position: relative; z-index: 5; flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px;
       padding: 10px 16px; background: #16161a; border-bottom: 1px solid #26262c; }
     .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap;
       clip-path: inset(50%); }
@@ -547,7 +565,7 @@
     /* Shrinks and wraps inside itself only when its own row is too narrow (a phone in a long
        locale), right-aligned, so Close stays on screen at the right end. */
     .end { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center;
-      gap: 10px 14px; margin-left: auto; min-width: 0; }
+      gap: 10px 12px; margin-left: auto; min-width: 0; }
     .bar label { display: flex; align-items: center; gap: 8px; color: #b8b8c0; white-space: nowrap; }
     .bar input[type=range] { width: 110px; accent-color: #7c6cff; }
     .btn { background: #26262c; color: #e8e8ea; border: 1px solid #34343c;
@@ -557,8 +575,8 @@
     .btn:hover { background: #34343c; }
     .btn:disabled { opacity: .4; cursor: default; }
     .btn .icon { display: inline-flex; align-items: center; }
-    .btn.autoscroll.on { background: #7c6cff; color: #fff; border-color: #7c6cff; }
-    .btn.autoscroll.on:hover { background: #6a5aef; }
+    .btn.autoscroll.on, .btn.play-all.on { background: #7c6cff; color: #fff; border-color: #7c6cff; }
+    .btn.autoscroll.on:hover, .btn.play-all.on:hover { background: #6a5aef; }
     /* .bar label.autospeed beats the generic ".bar label" so gap/size aren't overridden. */
     .bar label.autospeed { gap: 5px; font-size: 12px; }
     /* The speed box is only useful while scrolling (+/- nudge it live), so it rides along then. */
@@ -581,6 +599,9 @@
     .seg-btn:not(.is-active):hover { color: #e8e8ea; background: rgba(124,108,255,.18); }
     .seg-btn.is-active { background: #7c6cff; color: #fff; cursor: default; font-weight: 600;
       box-shadow: 0 1px 2px rgba(0,0,0,.4), 0 2px 6px rgba(124,108,255,.45); }
+    /* Pictures only / Videos only: on or off each, so the one that is on still takes a click. */
+    .seg.kind[hidden] { display: none; }
+    .kind .seg-btn { color: #e8e8ea; cursor: pointer; }
     .sep { width: 1px; align-self: stretch; background: #2c2c34; margin: 0 2px; }
     .selcount { color: #9a9aa2; min-width: 70px; white-space: nowrap; }
     /* Status is a toast under the bar's right end, so a message never re-wraps the toolbar. */
@@ -705,7 +726,7 @@
     .lb-nav:hover { opacity: 1; }
     .lb-prev { left: 0; justify-content: flex-start; padding-left: 20px; }
     .lb-next { right: 0; justify-content: flex-end; padding-right: 20px; }
-    .lb-counter { color: #fff; font-size: 13px; opacity: .92; font-variant-numeric: tabular-nums; }
+    .lb-counter { color: #fff; font-size: 13px; white-space: nowrap; opacity: .92; font-variant-numeric: tabular-nums; }
     .lb-close { position: absolute; top: 10px; right: 16px; font-size: 34px; line-height: 1;
       cursor: pointer; color: #fff; opacity: .75; width: 44px; height: 44px; display: flex;
       align-items: center; justify-content: center; z-index: 5; }
@@ -738,17 +759,35 @@
       display: flex; align-items: center; gap: 10px; max-width: 92vw;
       background: rgba(20,20,24,.72); border-radius: 22px; padding: 5px 14px;
       opacity: 1; transition: opacity .25s ease; }
-    .lb-slideshow.is-hidden { opacity: 0; pointer-events: none; }
-    .lb-play { flex: 0 0 auto; width: 30px; height: 30px; cursor: pointer; color: #fff; background: transparent;
+    .lb-slideshow.is-hidden { opacity: 0; }
+    /* Faded under a resting pointer, it still takes the click: skipping clip after clip without
+       moving the mouse must not land on the backdrop, which closes the view. */
+    .lb-slideshow.is-hidden:not(:hover) { pointer-events: none; }
+    /* Too narrow for the pill beside the corner buttons (Fit width, Download, close): it goes under them. */
+    @media (max-width: 860px) { .lb-slideshow { top: 64px; } }
+    .lb-play, .lb-skip { flex: 0 0 auto; width: 30px; height: 30px; cursor: pointer; color: #fff; background: transparent;
       border: none; border-radius: 50%; opacity: .9; display: flex; align-items: center; justify-content: center; }
-    .lb-play:hover { opacity: 1; background: #7c6cff; }
+    .lb-play:hover, .lb-skip:hover { opacity: 1; background: #7c6cff; }
+    .lb-skip:disabled { opacity: .3; background: transparent; cursor: default; }
     .lb-play.on { opacity: 1; background: #7c6cff; }
-    .lb-play svg { width: 16px; height: 16px; }
+    .lb-play svg, .lb-skip svg { width: 16px; height: 16px; }
     .lb-secs { display: flex; align-items: center; gap: 4px; color: #cfcfd6; font-size: 12px; white-space: nowrap; }
     .lb-secs-in { width: 42px; background: #131318; color: #e8e8ea; border: 1px solid #34343c;
       border-radius: 6px; padding: 3px 6px; font: inherit; font-size: 12px; text-align: right;
       font-variant-numeric: tabular-nums; }
     .lb-secs-in:focus { outline: none; border-color: #7c6cff; }
+    /* A picture slide has the seconds it stays; a video slide has what follows it and its speed. */
+    .lb-autonext, .lb-rate, .lb:not(.lb-is-video) .lb-skip, .lb.lb-is-video .lb-secs { display: none; }
+    .lb.lb-is-video .lb-autonext { display: inline-flex; align-items: center; gap: 6px; }
+    .lb.lb-is-video .lb-rate { display: block; }
+    .lb-autonext, .lb-rate { background: #26262c; color: #e8e8ea; border: 1px solid #34343c;
+      border-radius: 14px; padding: 5px 10px; font: inherit; font-size: 12px; line-height: 1.2;
+      cursor: pointer; white-space: nowrap; }
+    .lb-autonext:hover, .lb-rate:hover { background: #34343c; }
+    .lb-autonext.on { background: #7c6cff; border-color: #7c6cff; color: #fff; }
+    .lb-autonext svg { width: 14px; height: 14px; }
+    /* Phone width: the longer languages' words would push the count out of the pill. */
+    @media (max-width: 480px) { .lb-autonext span { display: none; } }
     `;
   }
 
@@ -779,6 +818,11 @@
           <button class="seg-btn lay-ordered" data-lay="ordered" aria-current="false" title="${OBR.t('galleryLayoutOrderedTitle')}">${ROWS_ICON}<span>${OBR.t('galleryLayoutOrdered')}</span></button>
         </span>
         <label>${OBR.t('gallerySizeLabel')} <input type="range" class="range" min="2" step="1" aria-label="${OBR.t('gallerySizeAria')}"></label>
+        <span class="seg kind" hidden role="group" aria-label="${OBR.t('galleryKindTitle')}">
+          <button class="seg-btn" data-kind="images" aria-label="${OBR.t('galleryKindImages')}">${ICON_IMAGES}</button>
+          <button class="seg-btn" data-kind="videos" aria-label="${OBR.t('galleryKindVideos')}">${VIDEO_ICON}</button>
+        </span>
+        <button class="btn play-all" hidden aria-pressed="false"><span class="icon">${PLAY_LIST_ICON}</span><span class="lbl"></span></button>
         <span class="sep"></span>
         <label class="selall"><input type="checkbox" class="selall-cb"> ${OBR.t('gallerySelectAll')}</label>
         <span class="selcount">${OBR.t('gallerySelectedCount', ['0'])}</span>
@@ -810,6 +854,10 @@
         <div class="lb-slideshow">
           <button class="lb-play" aria-pressed="false" title="${OBR.t('gallerySlideshowStartTitle')}">${PLAY_ICON}</button>
           <label class="lb-secs" title="${OBR.t('gallerySlideSecondsTitle')}"><input type="number" class="lb-secs-in" min="1" max="30" step="1" aria-label="${OBR.t('gallerySlideSecondsAria')}"> ${OBR.t('gallerySecondsUnit')}</label>
+          <button class="lb-skip lb-skip-prev" title="${OBR.t('galleryPrevVideoTitle')}" aria-label="${OBR.t('galleryPrevVideoTitle')}">${PREV_VIDEO_ICON}</button>
+          <button class="lb-skip lb-skip-next" title="${OBR.t('galleryNextVideoTitle')}" aria-label="${OBR.t('galleryNextVideoTitle')}">${NEXT_VIDEO_ICON}</button>
+          <button class="lb-autonext" aria-pressed="false" title="${OBR.t('galleryAutoNextTitle')}">${PLAY_LIST_ICON}<span>${OBR.t('galleryAutoNext')}</span></button>
+          <select class="lb-rate" title="${OBR.t('galleryVideoSpeedTitle')}" aria-label="${OBR.t('galleryVideoSpeedTitle')}">${VIDEO_RATES.map((r) => `<option value="${r}">${r}×</option>`).join('')}</select>
           <span class="lb-counter"></span>
         </div>
         <div class="lb-nav lb-prev">&#8249;</div>
@@ -841,6 +889,9 @@
     // it picks a column COUNT, not a px width; see syncSizeSlider / sizeFromSlider below.)
     speedSetting = makeNumSetting({ key: 'galleryAutoScrollSpeed', min: 20, max: 400, fallback: 60, field: autoSpeedEl });
     slideSecsSetting = makeNumSetting({ key: 'gallerySlideSeconds', min: 1, max: 30, fallback: 3, field: lbSecsEl, applyLive: applySlideSecsLive });
+    lbRateEl = wrap.querySelector('.lb-rate');
+    rateSetting = makeNumSetting({ key: 'galleryVideoRate', min: VIDEO_RATES[0], max: VIDEO_RATES[VIDEO_RATES.length - 1], fallback: 1, field: lbRateEl, applyLive: () => players().forEach(applyRate) });
+    volumeSetting = makeNumSetting({ key: 'galleryVideoVolume', min: 0, max: 1, fallback: 1, applyLive: () => players().forEach(applySound) });
 
     // One capture-phase guard ahead of every button below, rather than a check inside each: the
     // gallery wires its listeners individually, and the failure this stops (a click on a stale
@@ -885,12 +936,26 @@
     });
     // A slideshow on a video slide moves on when the video ends. lbVideo plays only the current
     // slide, so an `ended` is always the current one's; the slideshow may have stopped since.
-    lbVideo.addEventListener('ended', () => { if (slideOn && waitsForEnd(lightboxIndex)) advanceSlide(); });
-    // A video that will not load would hold the slideshow forever: give it the normal dwell.
+    lbVideo.addEventListener('ended', () => { if (!slideOn) playNextLarge(); else if (waitsForEnd(lightboxIndex)) advanceSlide(); });
+    // A video that will not load would hold either one forever: the slideshow gives it the normal
+    // dwell, auto-next goes straight on, the way the user was going.
     lbVideo.addEventListener('error', () => {
-      if (!slideOn || !waitsForEnd(lightboxIndex) || !lbVideo.getAttribute('src')) return;
+      if (!lbVideo.getAttribute('src')) return;
+      if (!slideOn) return void playNextLarge(lbDir);
+      if (!waitsForEnd(lightboxIndex)) return;
       clearTimeout(slideTimer); slideTimer = setTimeout(advanceSlide, slideDwellMs());
     });
+    watchVideoPrefs(lbVideo);
+    // Focus goes back at once, as with the speed menu below.
+    kindEl = wrap.querySelector('.kind');
+    for (const b of kindEl.children) b.addEventListener('click', () => setKind(b.dataset.kind === kind ? 'all' : b.dataset.kind));
+    wrap.querySelector('.play-all').addEventListener('click', togglePlayAll);
+    scrollerEl.addEventListener('scrollend', () => { arriving = false; });
+    wrap.querySelector('.lb-skip-prev').addEventListener('click', (e) => { e.stopPropagation(); skipVideo(-1); });
+    wrap.querySelector('.lb-skip-next').addEventListener('click', (e) => { e.stopPropagation(); skipVideo(1); });
+    wrap.querySelector('.lb-autonext').addEventListener('click', (e) => { e.stopPropagation(); setAutoNext(!nextOn()); });
+    // Focus goes back at once: a focused menu would keep Space, the arrows and A for itself.
+    lbRateEl.addEventListener('change', () => { rateSetting.set(parseFloat(lbRateEl.value)); lbRateEl.blur(); });
     lbEl.addEventListener('mousemove', revealChrome);         // show controls + filmstrip on activity, fade when idle
     lbStrip.addEventListener('mouseenter', pinChrome);        // keep visible while hovering the strip...
     lbStrip.addEventListener('mouseleave', revealChrome);
@@ -962,6 +1027,7 @@
         // shadow root's, not the document's: the full-screen button makes <html> the document's,
         // and that resize is one the grid must follow.
         if (root.fullscreenElement) return;
+        fitBar();
         syncSizeSlider(); // the column ceiling (and the clamped count) move with the viewport
         if (!images.length) return;
         if (columnCount() !== renderedCols) relayoutActive(true);
@@ -1016,6 +1082,7 @@
     const all = wrap.querySelector('.selall-cb');
     all.checked = images.length > 0 && n === images.length;
     all.indeterminate = n > 0 && n < images.length;
+    updatePlayAllBtn(); // last: it fits the bar around the words above
   }
 
   function setSelected(url, on, tile) {
@@ -1121,10 +1188,11 @@
   // The tile for image `im`, now at index `i`. A relayout moves the tile an image has and never makes
   // it a second one: once an <img> is dropped the browser may free its picture before the replacement
   // asks for it, and then the whole grid is black until every picture downloads again. Only a video
-  // being played in its tile is made anew, since a relayout turns it back into a still.
+  // being played in its tile is made anew, since a relayout turns it back into a still; the one a
+  // "Play N videos" run is on moves too, and plays on (a video put back within the task never pauses).
   function tileFor(im, i) {
     let tile = tiles.get(im);
-    if (tile && !tile.classList.contains('is-player')) {
+    if (tile && (!tile.classList.contains('is-player') || (chain && tile.contains(tileVideo)))) {
       tile.dataset.idx = i;
       tile.style.width = ''; // an Ordered row's; justifyRow sets it again
       return tile;
@@ -1140,7 +1208,9 @@
     tile.dataset.idx = i; // stable anchor so a relayout can restore scroll position
     tile.href = im.url;
     tile.addEventListener('click', (e) => {
-      if (tile.classList.contains('is-player')) return; // a player's clicks are its controls'
+      // The browser keeps clicks on a player's control bar to itself, so one that gets here is on the
+      // picture, and enlarges it like any other tile. A tap is what brings that bar up: left alone.
+      if (tile.classList.contains('is-player') && e.pointerType === 'touch') return;
       e.preventDefault(); openLightbox(+tile.dataset.idx);
     });
     // A video tile is a still: its poster, else the first frame, until its badge makes it a
@@ -1163,6 +1233,7 @@
       tile.remove();
       if (row) { if (row.children.length) justifyRow(row); else row.remove(); }
       updateSelUI();
+      if (img === tileVideo) playNextTile(tile, true); // a file that will not play: the run goes on
     });
     // Ordered layout sizes each tile from the image's aspect ratio; a lazy/late image collected
     // with unknown dimensions (w/h = 0) used the fallback aspect, so patch its real size on decode
@@ -1233,45 +1304,49 @@
   }
 
   // Turn a video tile into a player with the browser's own controls, playing with sound (the
-  // badge click is the gesture Chrome wants; a refused play retries muted). From then on its
-  // clicks belong to the controls: the tile drops its link, whose activation would otherwise
-  // navigate to the file, and its "open large" button reaches the big view instead.
+  // badge click is the gesture Chrome wants; a refused play retries muted). The tile drops its
+  // link, whose activation would otherwise navigate to the file on a tap; a click on the picture,
+  // or the "open large" button, reaches the big view.
   // Starting one hands it the slot; what that does to the tiles already playing is the
   // galleryOtherVideos setting: 'pause' them, 'mute' them (they keep playing, one is heard), or
   // 'play' (left alone, sound and all).
   let tileVideo = null; // the tile player that was started, resumed or unmuted last
   const ownPlay = new WeakSet(); // tiles whose `play` event from playInTile's own play() is still queued
-  const autoMuted = new WeakSet(); // tiles muted for another tile, which get their sound back on a claim
+  // Players this code silenced, which get their sound back on a claim: a tile playing on behind
+  // another ('mute'), and one Chrome would only start muted.
+  const autoMuted = new WeakSet();
   function playInTile(tile, video) {
-    tile.classList.add('is-player');
-    tile.removeAttribute('href');
-    const badge = tile.querySelector('.tile-play');
-    if (badge) badge.remove();
-    video.controls = true;
-    video.muted = false;
-    video.preload = 'auto';
-    // Claimed now as well as on `play`: the event is queued while `paused` flips at once, so another
-    // tile, the big view or a close could otherwise act before this tile is the one they act on.
-    // The listener covers a resume from the player's own controls. The event the play() below
-    // queues is skipped: it can run after another tile has already taken over, and claiming then
-    // would take the slot (and in mute mode the sound) back from the tile just started. A queued
-    // `play` from a resume can be just as late, so one that finds the tile paused again is ignored.
-    video.addEventListener('play', () => {
-      if (ownPlay.delete(video)) return;
-      if (!video.paused) claimTile(video);
-    });
-    // A tile the user unmutes while it plays takes the sound. A mute or unmute made here finds the
-    // tile muted, paused or already claimed by the time its event runs, so it is ignored; in play
-    // mode a late one can re-point the slot, which there only gates the muted retry.
-    video.addEventListener('volumechange', () => {
-      if (!video.paused && !video.muted && video !== tileVideo) claimTile(video);
-    });
+    if (!tile.classList.contains('is-player')) {
+      tile.classList.add('is-player');
+      tile.removeAttribute('href');
+      const badge = tile.querySelector('.tile-play');
+      if (badge) badge.remove();
+      video.controls = true;
+      video.preload = 'auto';
+      // Claimed below as well as on `play`: the event is queued while `paused` flips at once, so another
+      // tile, the big view or a close could otherwise act before this tile is the one they act on.
+      // The listener covers a resume from the player's own controls. The event the play() below
+      // queues is skipped: it can run after another tile has already taken over, and claiming then
+      // would take the slot (and in mute mode the sound) back from the tile just started. A queued
+      // `play` from a resume can be just as late, so one that finds the tile paused again is ignored.
+      video.addEventListener('play', () => {
+        if (ownPlay.delete(video)) return;
+        if (!video.paused) claimTile(video);
+      });
+      applyRate(video);
+      watchVideoPrefs(video);
+      video.addEventListener('ended', () => { if (video === tileVideo) playNextTile(tile); });
+      // No enlarge cursor over Chrome's control bar, 72px at the bottom, whose clicks do not enlarge.
+      video.addEventListener('mousemove', (e) => {
+        video.style.cursor = video.getBoundingClientRect().bottom - e.clientY < 72 ? 'default' : '';
+      });
+    }
     claimTile(video);
     startOwn(video).catch((e) => {
       // Retry muted only while this is still the tile in play: a retry that lands after a close,
       // the big view or another tile took over would start it again behind them.
       if (e && e.name === 'NotAllowedError' && tileVideo === video && active && lightboxIndex < 0) {
-        video.muted = true; startOwn(video).catch(() => {});
+        autoMuted.add(video); video.muted = true; startOwn(video).catch(() => {});
       }
     });
     video.focus({ preventScroll: true }); // the badge that held focus is gone; Space should reach the player
@@ -1283,17 +1358,130 @@
   }
   function claimTile(video) {
     const mode = settings.galleryOtherVideos;
-    // A tile the user muted stays silent when resumed, so the one being heard keeps its sound.
-    const heard = !video.muted || autoMuted.has(video);
     for (const v of tilePlayers()) {
-      if (v === video) continue;
-      if (mode === 'mute') {
-        if (heard && !v.paused && !v.muted) { v.muted = true; autoMuted.add(v); }
-      } else if (mode !== 'play') v.pause();
+      if (v === video || v.paused) continue;
+      if (mode === 'mute') autoMuted.add(v);
+      else if (mode !== 'play') v.pause();
     }
-    if (autoMuted.delete(video)) video.muted = false;
+    autoMuted.delete(video);
     tileVideo = video;
+    players().forEach(applySound);
   }
+
+  /* ---- one setting for every video: speed, volume, mute ----
+   * Every player, tile or big view, is set from `settings` (applyRate, applySound), and a change
+   * made in any player's own controls becomes the setting and reaches the others (watchVideoPrefs).
+   * What a player should read is always computable from here, so a value that differs is the
+   * user's. The two are applied apart: a speed change must not put back a volume whose own event
+   * is still queued. */
+  function applyRate(video) {
+    // The default too: loading a new file puts playbackRate back to defaultPlaybackRate.
+    video.defaultPlaybackRate = video.playbackRate = settings.galleryVideoRate;
+  }
+  function applySound(video) {
+    video.volume = settings.galleryVideoVolume;
+    video.muted = settings.galleryVideoMuted || autoMuted.has(video);
+  }
+  const players = () => [lbVideo, ...tilePlayers()];
+  function watchVideoPrefs(video) {
+    video.addEventListener('ratechange', () => {
+      const r = video.playbackRate;
+      // A speed the menu does not list (another extension's) stays with that one video.
+      if (r !== settings.galleryVideoRate && VIDEO_RATES.includes(r)) rateSetting.set(r);
+    });
+    video.addEventListener('volumechange', () => {
+      const muted = video.muted, volume = video.volume; // read first: anything below may re-apply ours
+      const theirs = muted !== (settings.galleryVideoMuted || autoMuted.has(video));
+      if (theirs) {
+        if (!muted) autoMuted.delete(video);
+        if (settings.galleryVideoMuted !== muted) {
+          settings.galleryVideoMuted = muted;
+          OBR.saveSettings({ galleryVideoMuted: muted });
+        }
+        // Unmuting a tile that plays on behind another takes the sound from that one.
+        if (!muted && video !== lbVideo && !video.paused) claimTile(video);
+      }
+      if (volume !== settings.galleryVideoVolume) volumeSetting.set(volume);
+      else if (theirs) players().forEach(applySound);
+    });
+  }
+
+  /* ---- "Play N videos": the grid's videos one after another, pictures skipped ----
+   * A run plays each video in its tile and brings the next one into view. It ends after the last
+   * video, on its button, on auto-scroll, and when a clip ends out of sight: whoever scrolled away
+   * is looking at something else. Opening the big view on a video carries it over (nextOn). */
+  const playable = (im) => !!im && !!im.video && !im.hidden;
+  // The run's own scroll has not landed: a clip out of sight is then not one the user left. In a
+  // background tab it does not move at all until the tab is back, and a very short clip outruns it.
+  let arriving = false;
+  const tileAt = (i) => gridEl.querySelector('.tile[data-idx="' + i + '"]');
+  function inGridView(tile, whole) {
+    const t = tile.getBoundingClientRect(), s = scrollerEl.getBoundingClientRect();
+    return whole ? t.top >= s.top && t.bottom <= s.bottom : t.bottom > s.top && t.top < s.bottom;
+  }
+  function togglePlayAll() {
+    if (chain) { stopChain(); pauseTiles(); return; }
+    stopAutoScroll();
+    pauseTiles();
+    chain = true;
+    updatePlayAllBtn();
+    // From the first video on screen, else the first one further down, else the page's first.
+    const at = images.map((im, i) => (playable(im) && tileAt(i) ? i : -1)).filter((i) => i >= 0);
+    const seen = at.find((i) => inGridView(tileAt(i)));
+    const below = at.find((i) => tileTop(tileAt(i)) >= scrollerEl.scrollTop);
+    playTilesFrom(seen !== undefined ? seen : below !== undefined ? below : 0);
+  }
+  function playTilesFrom(i) {
+    for (; i < images.length; i++) {
+      const tile = playable(images[i]) ? tileAt(i) : null; // a file that failed has no tile left
+      if (!tile) continue;
+      arriving = !inGridView(tile, true) && 'onscrollend' in scrollerEl; // Chrome 114
+      if (!inGridView(tile, true)) scrollGridToIndex(i, true);
+      return void playInTile(tile, tile.querySelector('video'));
+    }
+    stopChain();
+  }
+  // The run's clip is over, or (`failed`) its file will not play and its tile is gone.
+  function playNextTile(tile, failed) {
+    if (!chain || !active || lightboxIndex >= 0) return;
+    // In the browser's own full screen the next tile would play unseen behind the one that ended.
+    if (!failed && (root.fullscreenElement || (!inGridView(tile) && !arriving))) return void stopChain();
+    playTilesFrom(+tile.dataset.idx + 1);
+  }
+  function stopChain() {
+    if (!chain) return;
+    chain = false;
+    updatePlayAllBtn();
+    syncAutoNext();
+  }
+  function updatePlayAllBtn() {
+    const btn = wrap && wrap.querySelector('.play-all');
+    if (!btn) return;
+    const n = images.filter(playable).length;
+    btn.hidden = n < 2 && !chain;
+    btn.classList.toggle('on', chain);
+    btn.setAttribute('aria-pressed', chain ? 'true' : 'false');
+    btn.querySelector('.icon').innerHTML = chain ? PAUSE_ICON : PLAY_LIST_ICON;
+    btn.querySelector('.lbl').textContent = chain ? OBR.t('galleryAutoScrollStop') : OBR.t('galleryPlayAll', [String(n)]);
+    btn.title = chain ? OBR.t('galleryPlayAllStopTitle') : OBR.t('galleryPlayAllTitle');
+    fitBar();
+  }
+  // Words show only where they do not cost the bar another row; else the icon and tooltip stand for
+  // them. The run button gives up its words first, then the layout switch, which does so only to
+  // make room for the kind buttons. Measured, since every language needs a different width; whatever
+  // changes how much the bar holds calls this after.
+  function fitBar() {
+    const btn = wrap.querySelector('.play-all'), lbl = btn.querySelector('.lbl'), bar = wrap.querySelector('.bar');
+    const layout = wrap.querySelectorAll('.layout .seg-btn span');
+    const drop = (n) => {
+      btn.classList.toggle('icon-only', n > 0); lbl.classList.toggle('vh', n > 0);
+      layout.forEach((w) => w.classList.toggle('vh', n > 1));
+      return bar.offsetHeight;
+    };
+    const rows = (kindEl.hidden ? [0, 1] : [0, 1, 2]).map(drop);
+    drop(rows.indexOf(Math.min(...rows))); // the fewest words dropped for the fewest rows
+  }
+
   function tilePlayers() { return gridEl ? gridEl.querySelectorAll('.tile.is-player video') : []; }
   // Pause every tile player. Needed where the overlay is only hidden (close) or covered (the big
   // view); a tile a re-layout removes from the page is paused by the browser.
@@ -1402,12 +1590,13 @@
   // Bring the tile at index i to (roughly) the middle of the grid viewport. Used when the
   // lightbox closes so paging through the big view carries the reading spot back to the wall —
   // the image you just looked at ends up on screen instead of the one you opened from.
-  function scrollGridToIndex(i) {
+  function scrollGridToIndex(i, smooth) {
     if (!active || i < 0 || !scrollerEl || !gridEl) return;
     const t = gridEl.querySelector('.tile[data-idx="' + i + '"]');
     if (!t) return; // tile not built yet (shouldn't happen — every image has one)
     const mid = tileTop(t) - Math.max(0, (scrollerEl.clientHeight - t.offsetHeight) / 2);
-    scrollerEl.scrollTop = Math.max(0, mid);
+    const glide = smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    scrollerEl.scrollTo({ top: Math.max(0, mid), behavior: glide ? 'smooth' : 'instant' });
   }
   // Capture the topmost visible tile (by index) + its offset from the scroll top, so a rebuild
   // can restore the reading spot instead of snapping to the top. Layout-agnostic (reads .tile
@@ -1638,7 +1827,10 @@
   }
 
   // Render (or re-render) the currently selected layout.
-  function relayoutActive(keepScroll) { if (ordered) layoutOrdered(keepScroll); else layoutAll(keepScroll); }
+  function relayoutActive(keepScroll) {
+    if (ordered) layoutOrdered(keepScroll); else layoutAll(keepScroll);
+    if (chain && !tileVideo.isConnected) stopChain(); // the video the run was on has just been hidden
+  }
 
   // Switch layout (toolbar Wall/Ordered toggle). Anchors the reading spot across the rebuild and
   // remembers the choice for this site.
@@ -1658,12 +1850,14 @@
     if (o) { o.classList.toggle('is-active', ordered); o.setAttribute('aria-current', ordered ? 'true' : 'false'); }
     const n = wrap.querySelector('.next-row');
     if (n) n.hidden = !ordered; // Wall has no rows to step
+    fitBar();
   }
   OBR._gallerySetLayout = (on) => setLayout(!!on); // drive (tests)
   OBR._galleryLayoutOrdered = () => ordered;       // state (tests)
 
   function render() {
-    images = collect(true); // initial render: include the CSS background-image scan
+    collected = collect(true); // initial render: include the CSS background-image scan
+    showKind();
     if (lbStrip && lightboxIndex < 0) lbStrip.replaceChildren(); // rebuild the strip fresh on next open
     if (scrollerEl) scrollerEl.scrollTop = 0;
     syncSizeSlider(); // reflect the stored column count (max + value) for this screen + layout
@@ -1688,17 +1882,51 @@
     // A picture that stays keeps its entry, and with it its tile (tileFor). One that turns hidden or
     // shown gets a new tile: only a hidden one carries the Unhide button. Width and height are taken
     // as a pair: an unloaded page copy can measure 700x0, and a kept tile fires no load to correct it.
-    const had = new Map(images.map((im) => [im.url, im]));
-    images = collect(true).map((im) => {
+    const had = new Map(collected.map((im) => [im.url, im]));
+    collected = collect(true).map((im) => {
       const old = had.get(im.url);
       if (!old || old.hidden !== im.hidden || old.auto !== im.auto) return im;
       return Object.assign(old, im, im.w && im.h ? {} : { w: old.w, h: old.h });
     });
+    showKind();
     relayoutActive(false);
     if (scrollerEl) scrollerEl.scrollTop = Math.min(sy, Math.max(0, scrollerEl.scrollHeight - scrollerEl.clientHeight));
     updateSelUI();
     updateHiddenToggle();
   }
+
+  /* ---- pictures only / videos only ----
+   * A view of `collected`, never a new page scan: a virtualized page has dropped what it showed
+   * earlier, and switching back must still have it. Everything downstream reads `images`, so the
+   * count, Select all, the downloads, the big view and the run of videos all follow the buttons.
+   * It lasts until the gallery closes. */
+  const ofKind = (im) => kind === 'all' || !!im.video === (kind === 'videos');
+  // The buttons are there only while there are both kinds to choose from; without both, all is shown.
+  function syncKind() {
+    const both = collected.some((im) => im.video) && collected.some((im) => !im.video);
+    if (!both) kind = 'all';
+    for (const b of kindEl.children) {
+      const on = b.dataset.kind === kind;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.title = on ? OBR.t('galleryKindAll') : b.getAttribute('aria-label'); // what a click does
+    }
+    if (kindEl.hidden === both) { kindEl.hidden = !both; fitBar(); } // the bar's room changed
+  }
+  function showKind() { syncKind(); images = collected.filter(ofKind); }
+  function setKind(next) {
+    if (!active || next === kind) return;
+    // Stay about where the grid was: at the tile on top, or the first one shown after it.
+    const at = captureAnchor(), from = collected.indexOf(images[at.idx]);
+    kind = next;
+    showKind();
+    relayoutActive(false);
+    const near = collected.slice(Math.max(0, from)).find(ofKind);
+    restoreAnchor({ idx: near ? images.indexOf(near) : images.length - 1, offset: at.offset });
+    updateSelUI();
+    endSweeps = 0; fillAhead(); // fewer tiles may not fill the screen
+  }
+
   // Live blast-radius preview: while hovering a popover option, mark the grid tiles that
   // scope would hide, so "which images are the same type" is visible before choosing.
   function previewHide(pattern) {
@@ -1822,21 +2050,28 @@
     const btn = wrap && wrap.querySelector('.hidden-toggle');
     if (!btn) return;
     const hiddenNow = revealHidden ? images.filter((im) => im.hidden).length : hiddenSkipped;
+    const was = btn.style.display + btn.textContent;
     btn.style.display = (hiddenNow > 0 || revealHidden) ? '' : 'none';
     btn.classList.toggle('on', revealHidden);
     btn.setAttribute('aria-pressed', revealHidden ? 'true' : 'false');
     btn.title = revealHidden ? OBR.t('galleryHideFilteredTitle') : OBR.t('galleryShowFilteredTitle');
     const lbl = btn.querySelector('.lbl');
     if (lbl) lbl.textContent = revealHidden ? OBR.t('galleryShowingHidden') : OBR.t('galleryHiddenCount', [String(hiddenNow)]);
+    if (btn.style.display + btn.textContent !== was) fitBar(); // every merge comes by here
   }
   function flashUndo() {
     const btn = wrap && wrap.querySelector('.undo-hide');
     if (!btn) return;
     btn.style.display = '';
+    fitBar();
     clearTimeout(undoTimer);
     undoTimer = setTimeout(hideUndo, 6000);
   }
-  function hideUndo() { const btn = wrap && wrap.querySelector('.undo-hide'); if (btn) btn.style.display = 'none'; clearTimeout(undoTimer); }
+  function hideUndo() {
+    clearTimeout(undoTimer);
+    const btn = wrap && wrap.querySelector('.undo-hide');
+    if (btn) { btn.style.display = 'none'; fitBar(); }
+  }
   OBR._galleryHide = (pat) => applyHide(pat);                 // drive (tests)
   OBR._galleryHiddenPatterns = () => hiddenPatterns.slice();  // state (tests)
   OBR._galleryRevealHidden = (on) => { revealHidden = !!on; refreshFilter(); };
@@ -1848,9 +2083,9 @@
   // end of a full "Load all" sweep; the frequent incremental merges skip it (cheap path).
   function mergeNewImages(withBackgrounds) {
     if (!active || !built) return 0;
-    const have = new Map(images.map((im) => [im.url, im]));
-    const startIdx = images.length;
-    let added = 0;
+    const have = new Map(collected.map((im) => [im.url, im]));
+    const startIdx = images.length, before = collected.length;
+    let added = 0; // tiles the grid gained: one of the kind that is filtered out is kept, not shown
     collect(withBackgrounds, have).forEach((im) => {
       if (im.aliasOf) { // the same picture, loaded since: it may offer a larger variant and its size
         const t = have.get(im.aliasOf);
@@ -1860,9 +2095,10 @@
       }
       if (have.has(im.url)) return;
       have.set(im.url, im);
-      images.push(im);
-      added++;
+      collected.push(im);
+      if (ofKind(im)) { images.push(im); added++; }
     });
+    if (collected.length > before) syncKind();
     if (added) {
       pageGrew = true;
       if (!renderedCols) relayoutActive(false);       // was empty-state — first real render
@@ -1873,6 +2109,7 @@
       if (lightboxIndex >= 0) { // keep the open lightbox's filmstrip + counter in sync as images hydrate
         buildFilmstrip();
         syncFilmstripActive(lightboxIndex);
+        syncVideoNav();
         lbCounter.textContent = OBR.t('galleryLightboxCounter', [String(lightboxIndex + 1), String(images.length)]);
       }
     }
@@ -1972,7 +2209,8 @@
     sweepRun = new Promise((r) => { endRun = r; });
     const btn = wrap && wrap.querySelector('.rescan');
     if (toBottom && btn) btn.disabled = true;
-    setStatus(toBottom ? OBR.t('galleryLoadingAll') : OBR.t('galleryLoadingMore'));
+    const loading = toBottom ? OBR.t('galleryLoadingAll') : OBR.t('galleryLoadingMore');
+    setStatus(loading);
     const de = document.documentElement;
     de.style.overflow = ''; // open() locked this to 'hidden'; allow programmatic scroll
     // Small steps with a dwell at each: big jumps can skip a page's IntersectionObserver
@@ -2004,11 +2242,11 @@
         // At the bottom, the two no-growth steps wait anyway.
         if (!got && !atBottom && dryRewaits < DRY_REWAITS && standInOnScreen()) {
           rewaits++;
-          const had = images.length; // the page observer's own merge may collect them first
+          const had = collected.length; // the page observer's own merge may collect them first
           await wait(SLOW_DWELL - DWELL);
           if (!active) break;
           got = mergeNewImages();
-          dryRewaits = images.length > had ? 0 : dryRewaits + 1;
+          dryRewaits = collected.length > had ? 0 : dryRewaits + 1;
         }
         added += got;
         // Only conclude "the end" after consecutive bottom hits with no growth AND no
@@ -2042,7 +2280,8 @@
       // auto-scroll's one bottom-retry) clear it too.
       if (!toBottom && active && added === 0) softDone = true;
       if (btn) btn.disabled = false;
-      if (!busy) { // a download that started meanwhile has the status line
+      const shown = wrap.querySelector('.status').textContent;
+      if (!shown || shown === loading) { // a download's message that came up meanwhile stays
         setStatus(added ? OBR.t('galleryAddedImages', [String(added)]) : (fullyHydrated ? OBR.t('galleryAllImagesLoaded') : ''));
         clearStatusIn(2500);
       }
@@ -2235,6 +2474,7 @@
     btn.querySelector('.icon').innerHTML = autoScroll ? PAUSE_ICON : PLAY_ICON;
     btn.querySelector('.lbl').textContent = autoScroll ? OBR.t('galleryAutoScrollStop') : OBR.t('galleryAutoScroll');
     btn.title = autoScroll ? OBR.t('galleryAutoScrollStopTitle') : OBR.t('galleryAutoScrollTitle');
+    fitBar(); // the speed box comes and goes with it
   }
 
   OBR._galleryAutoScroll = (on) => { on ? startAutoScroll() : stopAutoScroll(); }; // drive (tests)
@@ -2292,9 +2532,9 @@
   function advanceSlide() {
     if (slideOn && lightboxIndex >= 0 && lightboxIndex < images.length - 1) openLightbox(lightboxIndex + 1, true);
   }
-  // A video slide that does not loop holds the slideshow until it ends (lbVideo's `ended`
-  // listener advances it); a looping one never ends, so it gets the dwell like a picture.
-  function waitsForEnd(i) { const im = images[i]; return !!im && !!im.video && !im.loop; }
+  // A video slide holds the slideshow until it ends (lbVideo's `ended` listener advances it). One
+  // the page loops ends too: syncAutoNext takes its loop off while anything moves on after it.
+  function waitsForEnd(i) { const im = images[i]; return !!im && !!im.video; }
   function scheduleSlide() {
     clearTimeout(slideTimer); slideTimer = 0;
     if (!slideOn || lightboxIndex < 0) return;
@@ -2321,6 +2561,7 @@
     if (lightboxIndex >= images.length - 1) return; // nothing to advance to from the last image
     slideOn = true;
     updatePlayBtn();
+    syncAutoNext();
     scheduleSlide();
   }
   function stopSlideshow() {
@@ -2328,6 +2569,7 @@
     slideOn = false;
     clearTimeout(slideTimer); slideTimer = 0;
     updatePlayBtn();
+    syncAutoNext();
   }
   function toggleSlideshow() { slideOn ? stopSlideshow() : startSlideshow(); }
   function updatePlayBtn() {
@@ -2340,6 +2582,52 @@
   }
   OBR._gallerySlideshow = (on) => { on ? startSlideshow() : stopSlideshow(); }; // drive (tests)
   OBR._gallerySlideshowOn = () => slideOn;                                      // state (tests)
+
+  /* ---- auto-next: when the big view's video ends, play the next one (pictures are skipped) ---- */
+  // On by its own button, which is remembered, or carried over from the grid's run.
+  function nextOn() { return chain || !!settings.galleryVideoNext; }
+  function setAutoNext(on) {
+    settings.galleryVideoNext = on;
+    OBR.saveSettings({ galleryVideoNext: on });
+    if (!on) stopChain();
+    syncAutoNext();
+    if (on && lbVideo.ended) playNextLarge(); // switched on after the clip was already over
+  }
+  // The button, and the clip's own loop: a looping clip never ends, so it loops only while nothing
+  // is to follow it. Read again whenever the slide, either switch or the set of videos changes.
+  function syncAutoNext() {
+    const im = images[lightboxIndex];
+    if (!im || !im.video) return;
+    const btn = wrap.querySelector('.lb-autonext');
+    btn.classList.toggle('on', nextOn());
+    btn.setAttribute('aria-pressed', nextOn() ? 'true' : 'false');
+    lbVideo.loop = !!im.loop && !slideOn && !(nextOn() && nearVideo(1) >= 0);
+  }
+  // The nearest video after this slide (dir 1) or before it (-1), or -1.
+  function nearVideo(dir) {
+    let i = lightboxIndex + dir;
+    while (images[i] && !playable(images[i])) i += dir;
+    return images[i] ? i : -1;
+  }
+  function playNextLarge(dir = 1) {
+    if (slideOn || !nextOn() || lightboxIndex < 0) return;
+    const n = nearVideo(dir);
+    if (n >= 0) openLightbox(n, true, dir);
+  }
+  // The skip buttons: that same next video, or the one before, now, whatever Auto-next and the
+  // slideshow are set to.
+  function skipVideo(dir) {
+    const n = nearVideo(dir);
+    if (lightboxIndex >= 0 && n >= 0) openLightbox(n, false, dir);
+  }
+  // Skipping and Auto-next need a second video in the grid, and a skip one on its side.
+  function syncVideoNav() {
+    const several = images.filter(playable).length > 1;
+    wrap.querySelectorAll('.lb-skip, .lb-autonext').forEach((b) => { b.style.display = several ? '' : 'none'; });
+    wrap.querySelector('.lb-skip-prev').disabled = nearVideo(-1) < 0;
+    wrap.querySelector('.lb-skip-next').disabled = nearVideo(1) < 0;
+    syncAutoNext();
+  }
 
   /* ---- fit-width: read a tall page at full width (scrolls) vs shrink the page to fit ---- */
   function applyLightboxFit() {
@@ -2363,8 +2651,11 @@
   OBR._galleryFitWidth = (on) => { fitWidth = !!on; settings.galleryFitWidth = fitWidth; applyLightboxFit(); OBR.saveSettings({ galleryFitWidth: fitWidth }); }; // drive (tests)
   OBR._galleryFitWidthOn = () => fitWidth; // state (tests)
 
-  function openLightbox(i, fromAuto) {
+  let lbDir = 1; // which way the slide on show was reached: -1 back, else 1
+  function openLightbox(i, fromAuto, dir = 1) {
+    lbDir = dir;
     stopAutoScroll(); // opening the lightbox is a manual interaction
+    if (!images[i].video) stopChain(); // a picture is not part of the grid's run of videos
     lightboxIndex = i;
     if (fitWidth && lbEl) lbEl.scrollTop = 0; // each page starts at the top in fit-width reading
     const from = tileTime(i);
@@ -2377,6 +2668,7 @@
     const secs = wrap.querySelector('.lb-secs');
     if (play) play.style.display = multi ? '' : 'none';
     if (secs) secs.style.display = multi ? '' : 'none';
+    syncVideoNav();
     buildFilmstrip();
     syncFilmstripActive(i);
     if (!fromAuto) revealChrome(); // don't pop the controls/filmstrip up on every auto-advance
@@ -2394,24 +2686,23 @@
       lbImg.alt = OBR.t('galleryImageAlt', [String(i + 1)]);
       return;
     }
-    lbVideo.loop = !!im.loop;
     if (im.poster) lbVideo.poster = im.poster; else lbVideo.removeAttribute('poster');
     lbVideo.setAttribute('aria-label', OBR.t('galleryVideoAlt', [String(i + 1)]));
     // The same slide shown again (its filmstrip thumb, an arrow in a one-item gallery) keeps its place.
     if (lbVideo.getAttribute('src') !== im.url) {
+      autoMuted.delete(lbVideo); // a mute we chose ends with its video
+      applyRate(lbVideo); applySound(lbVideo);
       lbVideo.src = im.url;
       lbVideo.currentTime = from || 0; // before the metadata loads, this sets where playback starts
-      if (lbAutoMuted) { lbVideo.muted = false; lbAutoMuted = false; } // a mute we chose ends with its video
     }
     const p = lbVideo.play();
     if (p) p.catch((e) => {
       if (e && e.name === 'NotAllowedError' && !lbVideo.muted && lightboxIndex === i) {
-        lbVideo.muted = true; lbAutoMuted = true;
+        autoMuted.add(lbVideo); lbVideo.muted = true;
         lbVideo.play().catch(() => {});
       }
     });
   }
-  let lbAutoMuted = false; // the big view's video was muted by a refused play, not by the user
   // Pause and unload the big view's video, so leaving it (or the gallery, whose close only hides
   // the overlay) stops the sound and the download.
   function stopLbVideo() {
@@ -2431,12 +2722,13 @@
     lightboxIndex = -1;
     clearTimeout(stripTimer);
     stopSlideshow();
+    stopChain();
     scrollGridToIndex(lastIdx); // carry that position back so the just-viewed image is on screen
   }
   function step(dir) {
     if (lightboxIndex < 0 || !images.length) return;
     lightboxIndex = (lightboxIndex + dir + images.length) % images.length;
-    openLightbox(lightboxIndex);
+    openLightbox(lightboxIndex, false, dir);
   }
 
   /* -------------------------------------------------- open / close */
@@ -2480,6 +2772,7 @@
     fitWidth = !!settings.galleryFitWidth;
     // Per-site image filter (hidden patterns). Fresh filter state each open.
     revealHidden = false; lastHide = null;
+    kind = 'all';
     await loadImageFilter();
     if (gen !== openGen) return;
     if (t) t.mark('settings'); // settings + per-site layout/filter storage reads
@@ -2489,6 +2782,7 @@
     applyLightboxFit();    // reflect the persisted lightbox fit-width preference
     if (autoSpeedEl) autoSpeedEl.value = settings.galleryAutoScrollSpeed || 60; // reflect the persisted speed
     if (lbSecsEl) lbSecsEl.value = settings.gallerySlideSeconds || 3;           // reflect the persisted slideshow secs
+    lbRateEl.value = settings.galleryVideoRate;                                 // and the videos' speed
     savedPageX = window.scrollX; savedPageY = window.scrollY; // restored on close
     let pageUrls = [], pastUrls = new Set(), scanWhy = '';
     try { ({ onScreen: pageUrls, past: pastUrls } = pageImages()); } catch (e) { pageUrls = []; scanWhy = 'page scan threw: ' + e.message + ' -> '; } // never break an open
@@ -2576,6 +2870,7 @@
     stopAutoScroll(); // cancel the rAF before hiding the host (no orphan scrollTop writes)
     speedSetting.flush();     // persist a just-edited speed before a reopen reads storage
     slideSecsSetting.flush(); // persist a just-edited slideshow dwell too
+    rateSetting.flush(); volumeSetting.flush(); // and the videos' speed and volume
     flushSize();              // persist a just-dragged size (column count) too
     stopWatching();
     clearCue();
@@ -2628,7 +2923,7 @@
   // Toolbar-icon auto-mode (background.js calls this on action click). If a mode is
   // already open, just close it (predictable toggle-off). Otherwise auto-pick by a
   // two-signal rule: open the gallery only when the page is image-heavy
-  // (>= autoGalleryMin images) AND NOT a substantial article — i.e. fewer than
+  // (>= autoGalleryMin images and videos) AND NOT a substantial article — i.e. fewer than
   // autoTextMinWords words of real prose (OBR._articleWordCount, live-DOM, not
   // Readability). A real article always wins (you came
   // to read), so a figure-rich long read opens in the reader, not the gallery. Image
@@ -2660,26 +2955,26 @@
       const min = (s && s.autoGalleryMin) || 0;
       const minWords = (s && s.autoTextMinWords) || 0;
       let n = 0;
-      try { n = imageCount(); } catch (e) { n = 0; }
+      try { n = imageCount(true); } catch (e) { n = 0; }
       // Only scan the page's prose when image count alone would send us to the gallery.
       let words = -1; // -1 = not computed; else = words in substantial prose paragraphs
       let mode, reason;
       if (min <= 0) {
         mode = 'text'; reason = 'auto-gallery off (autoGalleryMin=0)';
       } else if (n < min) {
-        mode = 'text'; reason = `only ${n} image(s), below autoGalleryMin ${min}`;
+        mode = 'text'; reason = `only ${n} image(s) and video(s), below autoGalleryMin ${min}`;
       } else if (minWords > 0 && OBR._articleWordCount && (words = safeWordCount()) >= minWords) {
         mode = 'text'; reason = `${words} words of real prose (>= autoTextMinWords ${minWords}) — article wins`;
       } else {
         mode = 'images';
         reason = minWords > 0
-          ? `${n} images and only ${words} words of prose (< autoTextMinWords ${minWords})`
-          : `${n} images (>= ${min}); prose check off (autoTextMinWords=0)`;
+          ? `${n} images and videos, and only ${words} words of prose (< autoTextMinWords ${minWords})`
+          : `${n} images and videos (>= ${min}); prose check off (autoTextMinWords=0)`;
       }
       // Why this mode was picked — open the page's DevTools console to see it.
       try {
         console.info(`[OpenBookReader] auto-mode → ${mode}: ${reason}  ` +
-          `{images:${n}, proseWords:${words < 0 ? 'n/a' : words}, autoGalleryMin:${min}, autoTextMinWords:${minWords}}`);
+          `{media:${n}, proseWords:${words < 0 ? 'n/a' : words}, autoGalleryMin:${min}, autoTextMinWords:${minWords}}`);
       } catch (e) { /* console may be unavailable */ }
       if (mode === 'images') { open(); return 'images'; }
       if (OBR.open) OBR.open();

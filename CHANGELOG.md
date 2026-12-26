@@ -11,6 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Play a page's videos one after another.** In image mode, "Play N videos" plays each video in the
+  grid and brings the next one into view. In the big view, "Auto-next" does the same, and stays on
+  once you turn it on. Pictures are skipped, and a clip the page loops plays once in full.
+- **Next and previous video buttons in the big view.** They go straight to the next or the previous
+  video, past any pictures between them.
+- **Show only pictures or only videos.** On a page with both, two buttons in the image-mode toolbar
+  narrow the grid to one kind; press the same one again for everything. Select all, downloads and the
+  big view follow.
+- **Clicking a video that plays in the grid enlarges it,** as clicking a picture does. Pause it with
+  its own button or Space.
+- **One speed and one volume for every video.** The big view has a speed menu. A speed, volume or
+  mute you set on one video now applies to all of them, and is kept for next time.
+- **A download's result stays on screen.** In image mode, "Done" could vanish at once when the page
+  finished loading more pictures at that moment.
+- **The slideshow plays a looping clip to its end** instead of leaving after the picture time.
+- **The toolbar icon opens image mode on a page of videos.** Videos now count with the pictures.
+
 ## [1.23.0] - 2026-12-25
 
 - **Vertical text on Chinese articles with many English words.** The switch was missing when product
