@@ -4,8 +4,8 @@
  * exactly as chrome.i18n.getMessage does. */
 import { test, expect } from './fixtures.js';
 import { chromium } from '@playwright/test';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { execSync, execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -187,11 +187,6 @@ test('the loader renders every en message exactly as chrome.i18n.getMessage does
   expect(result.diffs).toEqual([]);
 });
 
-// Set while the Hong Kong test has the macOS browser language switched; afterEach puts it back
-// even when the test times out, which abandons the test body and its finally.
-let restoreLocale = null;
-test.afterEach(() => { if (restoreLocale) { restoreLocale(); restoreLocale = null; } });
-
 // Chromium ignores a graceful close here (tests/fixtures.js has the story), so a browser this
 // file launches itself is ended by its profile directory, matched literally.
 function killByProfile(dir) {
@@ -204,20 +199,21 @@ function killByProfile(dir) {
   }
 }
 
-/* Follow Chrome on a Hong Kong browser. A real one where the platform allows it: Linux takes
- * --lang; macOS ignores it and reads AppleLanguages from the browser bundle's defaults, which
- * mac-locale.js pins to en-US for the run, so this test sets zh-HK for its own launch and puts
- * en-US back. */
+/* Follow Chrome on a real Hong Kong browser. Linux takes --lang. macOS ignores it and reads
+ * AppleLanguages, which a launch can be given as arguments of its own. Never through `defaults
+ * write`: that is one setting for every test browser on the Mac, and any other that starts
+ * meanwhile, in this run or another, comes up in Chinese. The value is no switch, so Playwright
+ * refuses it in `args` (hence the script), and Chrome takes it for a start page as well: the usual
+ * about:blank makes way, since headless Chrome opens one, and the tab it leaves is an error page. */
 test('Follow Chrome on a Hong Kong browser draws Traditional Chinese', async ({ extensionId }) => {
   test.setTimeout(60_000);
-  const isMac = os.platform() === 'darwin';
-  const app = chromium.executablePath().split('/Contents/MacOS/')[0];
-  const bundle = isMac ? execSync(`defaults read "${app}/Contents/Info" CFBundleIdentifier`).toString().trim() : '';
   const dir = mkdtempSync(path.join(os.tmpdir(), 'obr-e2e-hk-'));
   const ext = path.resolve(__dirname, '..');
-  if (isMac) {
-    execSync(`defaults write "${bundle}" AppleLanguages '(zh-HK)'`);
-    restoreLocale = () => execSync(`defaults write "${bundle}" AppleLanguages '(en-US)'`);
+  const inChinese = {};
+  if (os.platform() === 'darwin') {
+    inChinese.executablePath = path.join(dir, 'chrome-zh-HK.sh');
+    inChinese.ignoreDefaultArgs = ['about:blank'];
+    writeFileSync(inChinese.executablePath, `#!/bin/sh\nexec "${chromium.executablePath()}" "$@" -AppleLanguages '(zh-HK)'\n`, { mode: 0o755 });
   }
   let ctx;
   try {
@@ -225,17 +221,19 @@ test('Follow Chrome on a Hong Kong browser draws Traditional Chinese', async ({ 
       headless: false,
       args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--lang=zh-HK', '--headless=new'],
       locale: 'zh-HK',
+      ...inChinese,
     });
     const page = await ctx.newPage();
     await page.goto(optionsUrl(extensionId));
-    // The browser really is Traditional Chinese. macOS reports zh-HK; a platform may report the
-    // locale Chrome resolved it to instead, which is zh-TW.
+    // The browser really is Traditional Chinese: the language below can come from `locale` alone,
+    // which leaves the browser's own in English.
+    expect(await page.evaluate(() => chrome.i18n.getMessage('@@ui_locale'))).toBe('zh_TW');
+    // macOS reports zh-HK; a platform may report the locale Chrome resolved it to, which is zh-TW.
     expect(await page.evaluate(() => chrome.i18n.getUILanguage())).toMatch(/^zh-(HK|TW)$/);
     await expect(page.locator('#uiLanguage')).toHaveValue('');
     await expect(page.locator('#uiLanguage option').first()).toHaveText('跟隨 Chrome（繁體中文）');
     await expect(sectionTitle(page)).toHaveText(ZH_TW.optSecReader.message);
   } finally {
-    if (restoreLocale) { restoreLocale(); restoreLocale = null; }
     if (ctx) await Promise.race([ctx.close().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
     killByProfile(dir);
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
