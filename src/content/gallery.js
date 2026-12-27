@@ -253,41 +253,63 @@
   // whose true dimensions aren't known yet. Otherwise we use the live src and apply
   // the normal filter (natural size when decoded, else the laid-out box), which drops
   // avatars/emoji/sprites/tracker pixels.
-  // The highest-resolution URL available for an <img>: the widest candidate across its own
-  // srcset plus any sibling <source srcset> in an enclosing <picture>. null when there are
-  // no srcset descriptors. Lets the lightbox + downloads serve full-res even when the grid
-  // thumbnail (currentSrc) is a small responsive variant the browser picked for layout.
-  function largestVariant(img) {
-    const parts = [];
-    const own = img.getAttribute('srcset');
-    if (own) parts.push(own);
+  // Every list of sizes the page offers an <img> in: its own srcset plus any sibling <source srcset>
+  // in an enclosing <picture>; with `lazy`, also those still waiting in a lazy attribute. The widest
+  // of them all is what downloads take, even when the grid thumbnail (currentSrc) is a small
+  // responsive variant the browser picked for layout; the big view picks from them by screen (bigFile).
+  function sizeLists(img, lazy) {
+    const names = lazy ? ['srcset', ...OBR.LAZY_IMAGE_SRCSET_ATTRS] : ['srcset'];
     const pic = img.closest('picture');
-    if (pic) pic.querySelectorAll('source[srcset]').forEach((s) => {
-      const ss = s.getAttribute('srcset');
-      if (ss) parts.push(ss);
-    });
-    return parts.length ? bestFromSrcset(parts.join(', ')) : null;
+    return [img, ...(pic ? pic.querySelectorAll('source') : [])].flatMap((el) => names.map((n) => el.getAttribute(n))).filter(Boolean);
   }
 
-  // The gallery entry a single <img> contributes — { url, full, w, h, ask } — or null if the
+  // What an <img> that has not loaded picks its file from, or null when it names one file only: its
+  // tile picks by the same { srcset, sizes } (showSmall), and so asks for the file the page will.
+  // `lazy` is the URL a lazy attribute gave: the set is then still waiting in a lazy attribute too.
+  const TYPES_SHOWN = /^image\/(avif|webp|apng|png|jpe?g|gif|bmp|svg\+xml|x-icon)\b/i; // a <source> of another type is passed over
+  function choiceOf(img, lazy) {
+    if (!lazy && img.currentSrc) return null; // loaded: that is its file
+    const WAITING = OBR.LAZY_IMAGE_SRCSET_ATTRS;
+    const attr = (el, names) => names.map((n) => el.getAttribute(n)).find(Boolean) || '';
+    const setOf = (el) => attr(el, !lazy ? ['srcset'] : el === img ? [...WAITING, 'srcset'] : WAITING);
+    const pic = img.closest('picture');
+    const from = (pic && [...pic.querySelectorAll('source')].find((s) => setOf(s)
+      && (!s.media || matchMedia(s.media).matches) && (!s.type || TYPES_SHOWN.test(s.type)))) || img;
+    const srcset = setOf(from);
+    if (!srcset) return null;
+    // Not a set that may show something else: one an <img> keeps from another picture does not offer
+    // the lazy URL, and one with a different set waiting beside it is a stand-in.
+    if (lazy ? from === img && !OBR.srcsetUrls(srcset).includes(lazy) : ![srcset, ''].includes(attr(from, WAITING))) return null;
+    let sizes = (lazy && (from.getAttribute('data-sizes') || img.getAttribute('data-sizes'))) || from.getAttribute('sizes') || '';
+    if (/^\s*auto\b/i.test(sizes)) { // the width of the page's slot, not of the tile
+      let slot = img;
+      // A stand-in can be a pixel wide. Lazy scripts then measure what holds it, from 40 pixels up (lazysizes' minSize).
+      while (lazy && slot.offsetWidth < 40 && slot.parentElement) slot = slot.parentElement;
+      sizes = Math.round(slot.getBoundingClientRect().width) + 'px';
+    }
+    // Beside pixel densities (1.5x, 2x) an <img>'s own src is a candidate too: 1x.
+    return { srcset, sizes, src: from === img ? lazy || img.getAttribute('src') : '', imgs: new Set() };
+  }
+
+  // The gallery entry a single <img> contributes — { url, full, w, h, ask, lazy } — or null if the
   // tiny-image filter drops it. `url` is the displayed thumbnail (currentSrc); `full` is the
-  // best full-res variant (>= url) used by the lightbox + downloads; `ask` is how the page asks
-  // for the picture (askAs). Single source of truth
-  // for "what (if anything) does this <img> yield", reused by eachGalleryImg and the
-  // <picture> de-duplication below.
+  // best full-res variant (>= url) for downloads, and for the lightbox unless a narrower one fills the
+  // screen (bigFile); `ask` is how the page asks for the picture (askAs) and in which sizes, `lazy`
+  // that the URL came from a lazy attribute. Single source of truth for "what (if anything) does this
+  // <img> yield", reused by eachGalleryImg and the <picture> de-duplication below.
   function galleryImgEntry(img) {
     const min = MIN();
     const nw = img.naturalWidth, nh = img.naturalHeight;
     const lazy = lazyAttrUrl(img);
     const placeholder = !img.complete || !nw || (nw < min && nh < min);
-    // The CORS mode only of a picture that loaded with it: one it made fail can still load without.
-    const ask = { ref: img.referrerPolicy, cors: nw ? img.crossOrigin : null };
-    if (lazy && placeholder) return { url: lazy, full: lazy, w: 0, h: 0, ask }; // rescued lazy image — keep regardless of placeholder size
+    // Not the CORS mode of a picture that failed: it may be what failed it.
+    const ask = { ref: img.referrerPolicy, cors: nw || !img.complete ? img.crossOrigin : null, src: img.getAttribute('src'), sets: sizeLists(img, lazy && placeholder) };
+    if (lazy && placeholder) return { url: lazy, full: lazy, w: 0, h: 0, ask, lazy: true }; // rescued lazy image — keep regardless of placeholder size
     const url = img.currentSrc || (img.srcset && bestFromSrcset(img.srcset)) || lazy || img.src;
     const rect = img.getBoundingClientRect();
     const w = nw || rect.width, h = nh || rect.height;
     if (w && h && (w < min || h < min)) return null;
-    return { url, full: largestVariant(img) || url, w, h, ask };
+    return { url, full: bestFromSrcset(ask.sets.join(', ')) || url, w, h, ask };
   }
 
   // High-precision "is this an avatar / icon / badge?" test for the auto-filter (settings
@@ -468,7 +490,7 @@
     const seen = new Set();
     const out = [];
     hiddenSkipped = 0; // recomputed each collect (drives the "N hidden" toggle)
-    const push = (rawUrl, w, h, fullRaw, tagged, autoHidden, video, ask) => {
+    const push = (rawUrl, w, h, fullRaw, tagged, autoHidden, video, ask, pick) => {
       if (!rawUrl || isSkippableDataUri(rawUrl)) return;
       const url = resolveUrl(rawUrl, location.href);
       if (!url || seen.has(url)) return;
@@ -479,7 +501,7 @@
       const hidden = !!tagged || !!autoHidden || urlHidden(url);
       if (hidden && !revealHidden) { hiddenSkipped++; return; }
       const full = (fullRaw && resolveUrl(fullRaw, location.href)) || url;
-      const im = { url, full, w: w || 0, h: h || 0, hidden, auto: !!autoHidden, ask };
+      const im = { url, full, w: w || 0, h: h || 0, hidden, auto: !!autoHidden, ask, pick };
       if (video) Object.assign(im, { video: true, poster: video.poster, loop: video.loop });
       out.push(im);
     };
@@ -488,7 +510,7 @@
       const url = resolveUrl(e.url, location.href);
       const alias = known && !known.has(url) ? loadedAs(img).find((u) => known.has(u)) : null;
       if (alias) return void out.push({ aliasOf: alias, full: resolveUrl(e.full, location.href) || url, w: e.w, h: e.h });
-      push(e.url, e.w, e.h, e.full, imgTagged(e, img), e.autoHidden, null, e.ask);
+      push(e.url, e.w, e.h, e.full, imgTagged(e, img), e.autoHidden, null, e.ask, known && known.has(url) ? null : choiceOf(img, e.lazy && e.url));
     }, (v) => push(v.url, v.w, v.h, null, false, false, v));
     eachPictureSource(push); // <picture> fallback sources: full === url
     if (withBackgrounds) eachBackgroundImage(push);
@@ -1040,6 +1062,7 @@
         fitBar();
         syncSizeSlider(); // the column ceiling (and the clamped count) move with the viewport
         if (!images.length) return;
+        for (const im of images) if (im.pick) sizePick(im.pick);
         if (columnCount() !== renderedCols) relayoutActive(true);
         else if (ordered) rejustifyAll(); // same column count, new width — just resize Ordered tiles
       }, 150);
@@ -1205,10 +1228,52 @@
   // picture between two modes, and would download one the page already shows a second time.
   function askAs(img, im) {
     const { ref = '', cors = null } = im.ask || {}; // none for a CSS background or a <source>
+    // A host can refuse the CORS request alone. Dropping the mode asks again at once, and is no retry:
+    // a tile's own error listener, added after this one, does not hear of it.
+    img.onerror = cors === null ? null : (e) => {
+      e.stopImmediatePropagation();
+      img.onerror = im.ask.cors = img.crossOrigin = null;
+    };
     if (img.referrerPolicy === ref && img.crossOrigin === cors) return;
     img.removeAttribute('src'); // either change would ask again for the picture the big view is leaving
     img.referrerPolicy = ref;
     img.crossOrigin = cors;
+  }
+  // Show a picture in a tile or a filmstrip thumb in the size the page shows it, never the largest:
+  // that is for a download, and the big view picks its own (bigFile). A picture the page has not loaded
+  // yet is picked by the page's own rule, so whichever of the two asks first, the other shares the file.
+  // Only where the page's slot is too narrow, and its file would be enlarged to fill a tile, is the slot
+  // taken as wide as the tile needs: a file pixel for each CSS pixel, the line justifyRow draws too.
+  function showSmall(img, im) {
+    askAs(img, im);
+    const pick = !im.shown && im.pick;
+    if (!pick) return void (img.src = im.shown || im.url);
+    pick.imgs.add(img);
+    img.addEventListener('load', () => settlePick(img, im), { once: true });
+    sizePick(pick);
+    img.srcset = pick.srcset;
+    if (pick.src) img.src = pick.src;
+  }
+  // Set how wide a picture still to load will be shown, for the grid's columns as they are now. Never
+  // narrower than before: a wider file may be on its way, and a smaller one would be a second.
+  function sizePick(pick) {
+    const need = pick.need = Math.max(pick.need || 0, Math.ceil((scrollerEl.clientWidth - 24) / columnCount() / window.devicePixelRatio));
+    // Each width in the list: a function (its brackets one level deep), or a plain length.
+    const sizes = pick.sizes.replace(/([\w-]+\((?:[^()]|\([^()]*\))*\)|[^\s,()]+)\s*(?=,|$)/g, `max($1, ${need}px)`);
+    for (const el of pick.imgs) if (el.sizes !== sizes) el.sizes = sizes;
+  }
+  // The browser has picked: name that file alone, in the tile and the thumb both. Beside a srcset an
+  // <img> picks again when the window widens, and measures as its slot, not its file (capWidthOf). All
+  // three attributes go before the src comes back: left in place, the old measure sticks. The file is
+  // still here, so nothing is asked for again.
+  function settlePick(img, im) {
+    if (im.shown) return;
+    im.shown = img.currentSrc;
+    for (const el of im.pick.imgs) {
+      for (const name of ['src', 'srcset', 'sizes']) el.removeAttribute(name);
+      el.src = im.shown;
+    }
+    im.pick = null;
   }
   // The tile for image `im`, now at index `i`. A relayout moves the tile an image has and never makes
   // it a second one: once an <img> is dropped the browser may free its picture before the replacement
@@ -1220,6 +1285,7 @@
     if (tile && (!tile.classList.contains('is-player') || (chain && tile.contains(tileVideo)))) {
       tile.dataset.idx = i;
       tile.style.width = ''; // an Ordered row's; justifyRow sets it again
+      if (im.pick) sizePick(im.pick); // the tiles may be wider now
       return tile;
     }
     tiles.set(im, tile = makeTile(im, i));
@@ -1246,16 +1312,16 @@
       img.playsInline = true;
       img.preload = im.poster ? 'none' : 'metadata';
       if (im.poster) img.poster = im.poster;
-    } else { img.loading = 'lazy'; askAs(img, im); }
+    } else img.loading = 'lazy';
     if (im.w && im.h) { img.width = im.w; img.height = im.h; } // reserve the box before decode
-    img.src = im.url;
+    if (im.video) img.src = im.url; else showSmall(img, im);
     let tries = 0;
     img.addEventListener('error', () => {
       // A picture gets its retries before its tile goes. A closed gallery asks for nothing, nor does a
       // tile whose entry is gone: a reopen or a hide made another for the picture, with its own retries.
       if (!im.video && tries < RETRY_MS.length) {
         tile.classList.add('retrying');
-        setTimeout(() => { if (active && collected.includes(im)) img.src = im.url; }, RETRY_MS[tries++]);
+        setTimeout(() => { if (active && collected.includes(im)) showSmall(img, im); }, RETRY_MS[tries++]);
         return;
       }
       // In the Ordered layout, removing a tile frees width its row was justified around —
@@ -1821,7 +1887,7 @@
   // and capping it then would move the player out from under the click.
   function capWidthOf(tile) {
     const m = tile.querySelector('img');
-    if (!m || !m.naturalWidth) return 0;
+    if (!m || !m.naturalWidth || m.srcset) return 0; // beside a srcset it measures as its slot (settlePick)
     const src = m.currentSrc || m.src;
     const svg = src.startsWith('data:') ? /^data:image\/svg\+xml/i.test(src) : /\.svg(\?|#|$)/i.test(src);
     return svg ? 0 : m.naturalWidth;
@@ -1917,10 +1983,17 @@
     // shown gets a new tile: only a hidden one carries the Unhide button. Width and height are taken
     // as a pair: an unloaded page copy can measure 700x0, and a kept tile fires no load to correct it.
     const had = new Map(collected.map((im) => [im.url, im]));
-    collected = collect(true).map((im) => {
+    const now = collect(true), taken = new Set(now.map((im) => im.url));
+    collected = now.map((im) => {
       const old = had.get(im.url);
+      // A picture the page has loaded since goes by another of its URLs now, and takes its tick along:
+      // never the tick of another copy, whose tile still goes by that URL.
+      if (!old && im.ask) for (const raw of [im.ask.src || '', ...im.ask.sets.flatMap((s) => OBR.srcsetUrls(s))]) {
+        const u = resolveUrl(raw, location.href);
+        if (!taken.has(u) && selected.delete(u)) selected.add(im.url);
+      }
       if (!old || old.hidden !== im.hidden || old.auto !== im.auto) return im;
-      return Object.assign(old, im, im.w && im.h ? {} : { w: old.w, h: old.h });
+      return Object.assign(old, im, { pick: old.pick }, im.w && im.h ? {} : { w: old.w, h: old.h }); // its tile may still wait on that pick
     });
     showKind();
     relayoutActive(false);
@@ -2533,10 +2606,10 @@
       if (still) { t.muted = true; t.preload = 'metadata'; t.setAttribute('aria-label', OBR.t('galleryThumbnailAlt', [String(idx + 1)])); }
       else {
         t.loading = 'lazy';          // off-screen thumbs stay undecoded
-        if (!im.video) askAs(t, im);
         t.alt = OBR.t('galleryThumbnailAlt', [String(idx + 1)]);
       }
-      t.src = im.video && im.poster ? im.poster : im.url; // same URL the grid tile already loaded -> no new request
+      if (im.video) t.src = im.poster || im.url;
+      else showSmall(t, im); // the file the grid tile already loaded -> no new request
       t.dataset.idx = idx;
       t.addEventListener('click', (e) => { e.stopPropagation(); openLightbox(idx); });
       lbStrip.appendChild(t);
@@ -2709,6 +2782,16 @@
     if (!fromAuto) revealChrome(); // don't pop the controls/filmstrip up on every auto-advance
     if (slideOn) scheduleSlide();  // (re)arm the dwell after any navigation while playing
   }
+  // The file the big view shows: the narrowest one as wide as the screen, since a wider one looks the
+  // same there; the widest when none is. The one on show already, if that is wide enough. Only from the
+  // list that one is in: another of the page's can be another crop, or a format the browser cannot show.
+  // Page zoom below 100% makes the window wider than the screen, counted in the pixels a file is drawn in.
+  function bigFile(im) {
+    const here = im.pick ? null : im.shown || im.url, at = (u) => resolveUrl(u, location.href);
+    const set = im.pick ? im.pick.srcset : ((im.ask && im.ask.sets) || []).find((s) => OBR.srcsetUrls(s).some((u) => at(u) === here));
+    const wide = OBR.srcsetFrom(set, Math.max(screen.width, window.innerWidth) * Math.max(1, window.devicePixelRatio)).map(at);
+    return (wide.includes(here) ? here : wide[0] || (set && at(bestFromSrcset(set)))) || im.full || im.url;
+  }
   // Put slide `im` in the big view: the picture, or the video with its native controls, started
   // at `from` seconds (where its tile player stopped, else the beginning). The click (or key) that
   // got here is the gesture Chrome wants before it plays sound; a slideshow advance may have
@@ -2718,7 +2801,7 @@
     if (!im.video) {
       stopLbVideo();
       askAs(lbImg, im);
-      lbImg.src = im.full || im.url;
+      lbImg.src = bigFile(im);
       lbImg.alt = OBR.t('galleryImageAlt', [String(i + 1)]);
       return;
     }

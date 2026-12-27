@@ -602,6 +602,9 @@
     }
     return best;
   };
+  // The candidates a srcset lists as at least `px` pixels wide, narrowest first.
+  OBR.srcsetFrom = (srcset, px) => srcsetCandidates(srcset).filter((c) => c.d.endsWith('w') && parseFloat(c.d) >= px)
+    .sort((a, b) => parseFloat(a.d) - parseFloat(b.d)).map((c) => c.url);
   // Every candidate URL in a srcset, in order, by the same tokenizing.
   OBR.srcsetUrls = (srcset) => srcsetCandidates(srcset).map((c) => c.url);
 

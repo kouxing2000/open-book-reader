@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pictures no longer go missing from the grid.** In image mode, a picture that failed to load once
   was dropped until you switched the layout. It is now tried again, up to three times over about 12
   seconds. Pictures from sites that refuse requests from other pages now load as they do on the page.
+- **Image mode downloads less.** When a page offers a picture in several sizes, the grid no longer
+  downloads the largest. It shows the size the page uses, or one large enough for its tile. The big view
+  takes a size that fills your screen, and a download still gets the largest.
 - **The picture count in reading mode keeps up.** The number on the Images button was taken once, when
   reading mode opened. It now follows the pictures the page goes on loading. It also counts avatars if
   you turned off hiding them.

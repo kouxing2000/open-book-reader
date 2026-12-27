@@ -702,8 +702,9 @@ test.describe('asking for pictures', () => {
     await gotoFixture(page, 'thin-page.html'); // installs the shims for every later page
   });
   test.afterEach(() => { server.closeAllConnections(); server.close(); });
-  async function openPics(page, n, img) {
-    html = '<!doctype html>' + Array.from({ length: n }, (_, i) => `<p><img ${img(i)} width="400" height="300"></p>`).join('');
+  const openPics = (page, n, img) => openHtml(page, Array.from({ length: n }, (_, i) => `<p><img ${img(i)} width="400" height="300"></p>`).join(''));
+  async function openHtml(page, body) {
+    html = '<!doctype html>' + body;
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.evaluate(() => globalThis.chrome.storage.sync.set({ obr_settings: { galleryAutoLoad: false } }, () => {}));
     await injectGallery(page);
@@ -775,12 +776,232 @@ test.describe('asking for pictures', () => {
     expect(await page.evaluate(() => [...document.images].filter((i) => i.naturalWidth).length)).toBe(0);
   });
 
-  test('a picture that is gone is asked for four times, then its tile goes', async ({ page }) => {
+  test('a crossorigin picture the page has not loaded yet, which its host refuses, still shows in the grid and the big view', async ({ page }) => {
+    const N = 60, FAR = 48;
+    await openHtml(page, `<p style="height:6000px"></p>` + Array.from({ length: N }, (_, i) => `<img crossorigin="anonymous" loading="lazy" src="http://localhost:${server.address().port}/pics/${i}.png" width="400" height="300">`).join(''));
+    await press(page, `.tile[data-idx="${FAR}"]`); // its tile is too far down to have loaded
+    await expect.poll(() => bigView(page)).toEqual({ file: `${FAR}.png`, shown: true });
+    await expect.poll(() => thumbLoaded(page, FAR)).toBe(true);
+    await page.keyboard.press('Escape');
+    await seeAll(page);
+    await expect.poll(() => tiles(page)).toEqual({ n: N, loaded: N });
+  });
+
+  const seeAll = (page) => page.evaluate(async () => {
+    for (const t of document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.tile')) { t.scrollIntoView(); await new Promise((r) => setTimeout(r, 30)); }
+  });
+  const atDpr = async (page, context, deviceScaleFactor, width = 1280, height = 720) => (await context.newCDPSession(page)).send('Emulation.setDeviceMetricsOverride', { width, height, screenWidth: 1280, screenHeight: 720, deviceScaleFactor, mobile: false });
+  const bigView = (page) => page.evaluate(() => { const im = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.lb-img'); return { file: im.src.replace(/.*\//, ''), shown: im.naturalWidth > 0 }; });
+  // Scrolled to first: the strip's own scroll can stop short while the thumbs before this one are still growing.
+  const thumbLoaded = (page, i) => page.evaluate((i) => { const t = document.getElementById('obr-gallery-host').shadowRoot.querySelector(`.lb-thumb[data-idx="${i}"]`); t.scrollIntoView(); return t.naturalWidth > 0; }, i);
+  const press = (page, sel) => page.evaluate((sel) => document.getElementById('obr-gallery-host').shadowRoot.querySelector(sel).click(), sel);
+  const loadPage = async (page) => {
+    await page.evaluate(() => { for (const i of document.images) i.loading = 'eager'; });
+    await page.waitForFunction(() => [...document.images].every((i) => i.naturalWidth > 0));
+  };
+  const ticked = (page) => page.evaluate(() => [...document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.tile.sel')].map((t) => t.href.replace(/.*\//, '')).sort());
+  // The pictures asked for more than once, by their number, whatever the size.
+  const twice = () => { const pics = asked.map((a) => parseInt(a.url.slice(6), 10)); return pics.filter((n, i) => pics.indexOf(n) !== i); };
+
+  // A page that offers a picture in sizes loads the one its slot needs. The grid takes that same file,
+  // before the page has loaded it or after; the big view takes the next one as wide as the screen, 1600,
+  // and not the largest. (A tile here is about 300 pixels wide: by its own width it would pick the 320 one.)
+  const sizes = (i) => [200, 320, 400, 1600, 3200].map((w) => `/pics/${i}-${w}.png ${w}w`).join(', ');
+  // What lazysizes does: "auto" is the slot's width, or that of what holds it while the slot is under 40.
+  const LAZY_JS = `<script>addEventListener('scroll', () => document.querySelectorAll('img[data-sizes]').forEach((i) => {
+    if (i.done || i.getBoundingClientRect().top > innerHeight + 300) return;
+    let slot = i; while (slot.offsetWidth < 40) slot = slot.parentElement;
+    for (const e of [...i.closest('p').querySelectorAll('source'), i]) if (e.dataset.srcset) { e.sizes = slot.offsetWidth + 'px'; e.srcset = e.dataset.srcset; }
+    if (i.dataset.src) i.src = i.dataset.src;
+    i.done = true;
+  }));</script>`;
+  for (const [how, img] of [
+    ['srcset and sizes', (i) => `<img loading="lazy" sizes="400px" srcset="${sizes(i)}" src="/pics/${i}-1600.png" width="400" height="300">`],
+    ['sizes="auto"', (i) => `<img loading="lazy" sizes="auto" srcset="${sizes(i)}" width="400" height="300">`],
+    ['sizes that calculate', (i) => `<img loading="lazy" sizes="(max-width: 300px) 100vw, min(430px - 30px, 700px)" srcset="${sizes(i)}" width="400" height="300">`],
+    ['1.5x and 2x beside a src', (i) => `<img loading="lazy" src="/pics/${i}-400.png" srcset="/pics/${i}-800.png 1.5x, /pics/${i}-1600.png 2x" width="400" height="300">`],
+    ['1x and 2x', (i) => `<img loading="lazy" srcset="/pics/${i}-400.png 1x, /pics/${i}-1600.png 2x" width="400" height="300">`],
+    ['a <picture>, by type and screen', (i) => `<picture><source type="image/x-nope" srcset="/pics/${i}-1600.png"><source media="(max-width: 300px)" srcset="/pics/${i}-200.png">`
+      + `<source type="image/webp" sizes="400px" srcset="${sizes(i)}"><img loading="lazy" src="/pics/${i}-1600.png" width="400" height="300"></picture>`],
+    ['a lazy script\'s data-srcset', (i) => `<img src="${BLANK}" data-sizes="auto" data-srcset="${sizes(i)}" width="400" height="300">`],
+    ['a lazy script\'s data-src and data-srcset', (i) => `<img src="${BLANK}" data-sizes="auto" data-src="/pics/${i}-320.png" data-srcset="${sizes(i)}" width="400" height="300">`],
+    ['a lazy script\'s stand-in a pixel wide', (i) => `<span style="display:block;width:400px"><img src="${BLANK}" data-sizes="auto" data-srcset="${sizes(i)}"></span>`],
+    ['a lazy script\'s <picture> in two formats', (i) => `<picture><source type="image/webp" data-srcset="${sizes(i)}"><img src="${BLANK}" data-sizes="auto" data-srcset="/pics/${i}-1600.png 1600w" width="400" height="300"></picture>`],
+    ['a lazy script\'s <picture> over a data-src', (i) => `<picture><source data-srcset="${sizes(i)}"><img src="${BLANK}" data-sizes="auto" data-src="/pics/${i}-old.png" width="400" height="300"></picture>`],
+    ['crossorigin', (i) => `<img crossorigin="anonymous" loading="lazy" sizes="400px" srcset="${sizes(i)}" width="400" height="300">`],
+  ]) test(`the grid shows a picture in the size the page picks: ${how}`, async ({ page }) => {
+    const N = 16;
+    await openHtml(page, LAZY_JS + Array.from({ length: N }, (_, i) => `<p style="margin-bottom:300px">${img(i)}</p>`).join(''));
+    await page.evaluate(() => globalThis.OBR._galleryRescan()); // the page loads its own copies as the sweep passes them
+    await expect.poll(() => page.evaluate(() => [...document.images].filter((i) => i.naturalWidth > 1).length)).toBe(N);
+    await seeAll(page);
+    await expect.poll(() => tiles(page)).toEqual({ n: N, loaded: N });
+    const files = () => asked.map((a) => a.url).sort();
+    expect(files()).toEqual(Array.from({ length: N }, (_, i) => `/pics/${i}-400.png`).sort());
+    await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.tile').click());
+    await expect.poll(() => files().filter((u) => !/-400/.test(u))).toEqual(['/pics/0-1600.png']); // the one enlarged
+    await page.waitForTimeout(300);
+    expect(asked.length).toBe(N + 1); // the strip's thumbs asked for nothing new
+  });
+
+  // Hiding one collects the page again while the others' tiles still wait for theirs.
+  for (const dpr of [1, 2]) for (const hide of [false, true]) test(`pictures picked by size are drawn at their file's width, not at their slot's on the page, at ${dpr}x${hide ? ', after a hide' : ''}`, async ({ page, context }) => {
+    const N = 48, errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await atDpr(page, context, dpr);
+    await openHtml(page, `<p style="height:6000px"></p>` + Array.from({ length: N }, (_, i) => `<img loading="lazy" sizes="120px" srcset="/pics/${i}.png 400w" width="120" height="90">`).join(''));
+    await page.evaluate(() => globalThis.OBR._gallerySetLayout(true)); // Ordered: a tile is never wider than its picture
+    if (hide) await page.evaluate(() => globalThis.OBR._galleryHide(globalThis.OBR.hidePatternsFor(new URL('/pics/0.png', location.href).href).image));
+    await seeAll(page);
+    const n = N - (hide ? 1 : 0);
+    await expect.poll(() => tiles(page)).toEqual({ n, loaded: n });
+    await expect.poll(() => page.evaluate(() => [...new Set([...document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.tile')].map((t) => Math.round(t.getBoundingClientRect().width)))])).toEqual([402]); // 400 and its border
+    await page.setViewportSize({ width: 2400, height: 720 });
+    await page.waitForTimeout(300);
+    expect(twice()).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  const setSize = (page, end) => page.evaluate((end) => { const size = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.range'); size.value = size[end]; size.dispatchEvent(new Event('input', { bubbles: true })); }, end);
+  for (const [how, grow] of [['by Size', (page) => setSize(page, 'max')], ['by a wider window', (page) => page.setViewportSize({ width: 2560, height: 720 })]]) {
+    test(`tiles made larger ${how} before their pictures load get files for the larger size`, async ({ page }) => {
+      const FAR = 40;
+      await openHtml(page, `<p style="height:6000px"></p>` + Array.from({ length: 60 }, (_, i) => `<img loading="lazy" sizes="120px" srcset="${sizes(i)}" width="120" height="90">`).join(''));
+      await grow(page);
+      await page.waitForTimeout(400); // a resize lays the grid out after a pause
+      await page.evaluate((i) => document.getElementById('obr-gallery-host').shadowRoot.querySelector(`.tile[data-idx="${i}"]`).scrollIntoView(), FAR);
+      await expect.poll(() => asked.map((a) => a.url).filter((u) => u.startsWith(`/pics/${FAR}-`))).toEqual([`/pics/${FAR}-1600.png`]); // a tile here is about 600 pixels wide
+    });
+  }
+
+  test('tiles made smaller while a picture is on its way do not ask for a smaller file too', async ({ page }) => {
+    answer = (url, h, nth) => (nth === 1 ? 503 : 200); // its retry comes after the change
+    await page.setViewportSize({ width: 1600, height: 720 });
+    await openHtml(page, `<p style="height:6000px"></p><img loading="lazy" sizes="90px" srcset="${sizes(0)}" width="90" height="90">`);
+    await expect.poll(() => asked.length).toBe(1);
+    await setSize(page, 'min');
+    await expect.poll(() => tiles(page)).toEqual({ n: 1, loaded: 1 });
+    expect(new Set(asked.map((a) => a.url)).size).toBe(1);
+    const wide = await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.tile').getBoundingClientRect().width);
+    expect(wide).toBeLessThan(parseInt(asked[0].url.split('-')[1], 10) / 1.5); // a smaller one would have done
+  });
+
+  // The page's copies load meanwhile, and a picture then goes by the URL of the size it loaded.
+  for (const [how, img] of [
+    ['', (i) => `<img loading="lazy" sizes="400px" srcset="${sizes(i)}" width="400" height="300">`],
+    [' (a <picture> over a plain src)', (i) => `<picture><source type="image/webp" sizes="400px" srcset="${sizes(i)}"><img loading="lazy" src="/pics/${i}-old.png" width="400" height="300"></picture>`],
+  ]) test(`ticked pictures stay ticked when another is hidden${how}`, async ({ page }) => {
+    await openHtml(page, `<p style="height:6000px"></p>` + Array.from({ length: 6 }, (_, i) => img(i)).join(''));
+    await expect.poll(() => tiles(page)).toEqual({ n: 6, loaded: 6 });
+    await press(page, '.tile[data-idx="1"] .check');
+    await press(page, '.tile[data-idx="2"] .check');
+    await loadPage(page);
+    await page.evaluate(() => globalThis.OBR._galleryHide(globalThis.OBR.hidePatternsFor(new URL('/pics/5-400.png', location.href).href).image));
+    expect((await galleryState(page)).selCount).toBe('2 / 5 selected');
+    expect(await ticked(page)).toEqual(['1-400.png', '2-400.png']);
+  });
+
+  test('a tick stays with its picture when the page adds a small copy of it', async ({ page }) => {
+    await openHtml(page, '<img src="/pics/0-800.png" width="400" height="300"><img src="/pics/1.png" width="400" height="300">');
+    await expect.poll(() => tiles(page)).toEqual({ n: 2, loaded: 2 });
+    await press(page, '.tile[data-idx="0"] .check');
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<picture><source sizes="120px" srcset="/pics/0-200.png 200w"><img src="/pics/0-800.png" width="120" height="90"></picture>'));
+    await loadPage(page);
+    await page.evaluate(() => globalThis.OBR._galleryHide(globalThis.OBR.hidePatternsFor(new URL('/pics/1.png', location.href).href).image));
+    await expect.poll(() => tiles(page)).toEqual({ n: 2, loaded: 2 }); // the picture and its small copy
+    expect((await galleryState(page)).selCount).toBe('1 / 2 selected');
+    expect(await ticked(page)).toEqual(['0-800.png']);
+  });
+
+  // The last is page zoom at 50%: a window 2560 of its pixels wide, on a screen of 1280.
+  for (const [dpr, big, width] of [[1, 1280], [2, 2560], [3, 5000], [0.5, 2560, 2560]]) test(`the big view takes a file as wide as the screen, a download the largest, at ${dpr}x`, async ({ page, context }) => {
+    await atDpr(page, context, dpr, width);
+    // Two crops of one picture, as a page offers for a wide and a narrow screen: the big view stays with the one shown.
+    const list = (name, widths) => widths.map((w) => `/pics/${name}-${w}.png ${w}w`).join(', ');
+    await openHtml(page, [0, 1].map((i) => `<picture><source media="(min-width: 600px)" sizes="400px" srcset="${list(i, [400, 800, 1200, 5000, 2560, 1280])}"><img sizes="400px" srcset="${list(i + '-narrow', [1300, 2600, 4000])}" width="400" height="300"></picture>`).join(''));
+    await expect.poll(() => tiles(page)).toEqual({ n: 2, loaded: 2 });
+    await page.evaluate(() => { globalThis.sent = []; globalThis.chrome.runtime.sendMessage = (m, cb) => { globalThis.sent.push(m); if (cb) cb({ ok: true }); };
+      document.getElementById('obr-gallery-host').shadowRoot.querySelector('.tile').click(); });
+    await expect.poll(() => page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.lb-img').src.replace(/.*\//, ''))).toBe(`0-${big}.png`);
+    await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.lb-dl').click());
+    expect(await page.evaluate(() => globalThis.sent.filter((m) => m.type === 'obr-download-one').map((m) => m.url.replace(/.*\//, '')))).toEqual(['0-5000.png']);
+  });
+
+  test('the big view stays with the crop the page shows, for a picture not loaded yet too', async ({ page }) => {
+    const N = 60;
+    // An odd one has no file as wide as the screen; the crop for narrow screens has.
+    await openHtml(page, `<p style="height:6000px"></p>` + Array.from({ length: N }, (_, i) => `<picture><source media="(min-width: 600px)" sizes="400px" srcset="/pics/${i}-400.png 400w, /pics/${i}-1200.png 1200w${i % 2 ? '' : `, /pics/${i}-1300.png 1300w, /pics/${i}-3200.png 3200w`}"><img loading="lazy" sizes="400px" srcset="/pics/${i}-narrow.png 5000w" width="400" height="300"></picture>`).join(''));
+    await press(page, '.tile[data-idx="0"]');
+    await expect.poll(() => bigView(page)).toEqual({ file: '0-1300.png', shown: true });
+    for (const file of [`${N - 1}-1200.png`, `${N - 2}-1300.png`]) { // round to the last ones, which nothing has asked for yet
+      await page.keyboard.press('ArrowLeft');
+      await expect.poll(() => bigView(page)).toEqual({ file, shown: true });
+    }
+  });
+
+  test('the big view keeps the file on show when it is wider than the screen', async ({ page }) => {
+    await openHtml(page, [0, 1].map((i) => `<img sizes="200vw" srcset="/pics/${i}-400.png 400w, /pics/${i}-1600.png 1600w, /pics/${i}-2560.png 2560w" width="400" height="300">`).join(''));
+    await expect.poll(() => tiles(page)).toEqual({ n: 2, loaded: 2 });
+    await press(page, '.tile');
+    await expect.poll(() => bigView(page)).toEqual({ file: '0-2560.png', shown: true });
+    expect(twice()).toEqual([]);
+  });
+
+  // The page's own file would be enlarged there. The next size up is enough: the largest stays unasked.
+  for (const dpr of [1, 2]) test(`a picture whose slot is smaller than a tile comes in the size a tile needs, at ${dpr}x`, async ({ page, context }) => {
+    await atDpr(page, context, dpr);
+    await openHtml(page, `<p style="height:6000px"></p><img loading="lazy" sizes="(max-width: 400px) 50vw, calc(90px + 0px)" srcset="${sizes(0)}" width="90" height="90">`);
+    await expect.poll(() => tiles(page)).toEqual({ n: 1, loaded: 1 });
+    const wide = await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.tile').getBoundingClientRect().width);
+    expect(wide).toBeGreaterThan(200); // the page's own file is too narrow for it at 1x and at 2x
+    expect(wide).toBeLessThanOrEqual(320);
+    expect(asked.map((a) => a.url)).toEqual(['/pics/0-320.png']);
+  });
+
+  test('widening the window asks for no picture again, in the grid or in the big view\'s strip', async ({ page }) => {
+    const N = 60, FAR = 48, { width, height } = page.viewportSize();
+    const loaded = (sel) => page.evaluate((sel) => document.getElementById('obr-gallery-host').shadowRoot.querySelector(sel).naturalWidth > 0, sel);
+    const tile = `.tile[data-idx="${FAR}"]`;
+    await openHtml(page, `<p style="height:6000px"></p>` + Array.from({ length: N }, (_, i) => `<img loading="lazy" sizes="${Math.floor(38000 / width)}vw" srcset="${sizes(i)}" width="400" height="300">`).join(''));
+    expect(await loaded(`${tile} img`)).toBe(false); // too far down to have loaded: its thumb is first to ask
+    await press(page, tile);
+    await expect.poll(() => bigView(page)).toEqual({ file: `${FAR}-1600.png`, shown: true }); // as wide as the screen, not the largest
+    await expect.poll(() => thumbLoaded(page, FAR)).toBe(true);
+    await page.setViewportSize({ width: width * 2, height });
+    await page.keyboard.press('Escape');
+    await expect.poll(() => loaded(`${tile} img`)).toBe(true); // back in the grid, at that picture
+    await page.waitForTimeout(500);
+    expect(twice()).toEqual([FAR]); // the one enlarged: a second, wider file
+  });
+
+  test('a blurred set with the real one waiting beside it is not what the tile shows', async ({ page }) => {
+    await openHtml(page, `<p style="height:6000px"></p><picture><source srcset="/pics/blur.png" data-srcset="${sizes(0)}"><img loading="lazy" src="/pics/0-400.png" width="400" height="300"></picture>`);
+    await expect.poll(() => tiles(page)).toEqual({ n: 1, loaded: 1 });
+    expect(asked.map((a) => a.url)).toEqual(['/pics/0-400.png']);
+  });
+
+  test('a leftover data-srcset of another picture does not change what the tile shows', async ({ page }) => {
+    await openHtml(page, `<img src="${BLANK}" data-src="/pics/mine.png" data-srcset="/pics/other-400.png 400w, /pics/other-800.png 800w" width="400" height="300">`);
+    await expect.poll(() => tiles(page)).toEqual({ n: 1, loaded: 1 });
+    expect(asked.map((a) => a.url)).toEqual(['/pics/mine.png']);
+  });
+
+  test('a picture picked by size is tried again in that size', async ({ page }) => {
+    answer = (url, h, nth) => (nth === 1 ? 503 : 200);
+    await openHtml(page, `<p style="height:6000px"></p><img loading="lazy" sizes="400px" srcset="${sizes(0)}" width="400" height="300">`);
+    await expect.poll(() => tiles(page)).toEqual({ n: 1, loaded: 1 });
+    expect(asked.map((a) => a.url)).toEqual(['/pics/0-400.png', '/pics/0-400.png']);
+  });
+
+  // One asked for with CORS is asked for once more, at once, without: that is none of its retries.
+  for (const cors of [false, true]) test(`a picture that is gone is asked for four times, then its tile goes${cors ? ' (crossorigin)' : ''}`, async ({ page }) => {
     await page.clock.install({ time: 0 });
     await page.clock.pauseAt(1000);
     answer = (url) => (url === '/pics/1.png' ? 404 : 200);
-    await openPics(page, 3, (i) => `src="${BLANK}" data-src="/pics/${i}.png"`);
-    const tries = () => asked.filter((a) => a.url === '/pics/1.png').length;
+    if (cors) await openHtml(page, `<p style="height:6000px"></p>` + [0, 1, 2].map((i) => `<img crossorigin="anonymous" loading="lazy" src="/pics/${i}.png" width="400" height="300">`).join(''));
+    else await openPics(page, 3, (i) => `src="${BLANK}" data-src="/pics/${i}.png"`);
+    const tries = () => asked.filter((a) => a.url === '/pics/1.png').length - (cors ? 1 : 0);
+    if (cors) await expect.poll(tries).toBe(1);
     const slot = () => page.evaluate(() => {
       const t = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.tile[href$="/pics/1.png"]');
       return t && getComputedStyle(t.querySelector('img')).visibility;
@@ -3999,7 +4220,8 @@ test.describe('page scroll and the grid follow each other', () => {
   });
 
   // Lazy srcset photos: below the screen they stay unloaded, so each is collected as its largest
-  // candidate; once loaded, its own URL is the candidate its sizes picked.
+  // candidate; once loaded, its own URL is the candidate its sizes picked. The URL a tile was collected
+  // with is its link; its <img> shows the size the page picks.
   const lazySrcsetPhotos = (page) => page.evaluate(() => {
     const main = document.querySelector('main');
     main.textContent = '';
@@ -4014,9 +4236,9 @@ test.describe('page scroll and the grid follow each other', () => {
       main.appendChild(fig);
     }
   });
-  const tileSrc = (page, n) => page.evaluate((n) => {
+  const tileUrl = (page, n) => page.evaluate((n) => {
     const r = document.getElementById('obr-gallery-host').shadowRoot;
-    return Array.from(r.querySelectorAll('.tile img')).map((i) => i.src).find((u) => u.includes('n=' + n + '&'));
+    return Array.from(r.querySelectorAll('.tile')).map((t) => t.href).find((u) => u.includes('n=' + n + '&'));
   }, n);
   const loadLazyPhotos = async (page) => {
     await page.evaluate(() => { for (const i of document.images) i.loading = 'eager'; });
@@ -4031,13 +4253,13 @@ test.describe('page scroll and the grid follow each other', () => {
     await page.evaluate(() => globalThis.OBR.saveSettings({ galleryOrderedCols: 1 }));
     await openGallery(page); // the photos below the screen are still unloaded
     await page.evaluate(() => globalThis.OBR._gallerySetLayout(true));
-    const tile20 = await tileSrc(page, 20);
+    const tile20 = await tileUrl(page, 20);
     expect(tile20).toContain('w=2000');
     await loadLazyPhotos(page);
     await page.evaluate((src) => {
       const r = document.getElementById('obr-gallery-host').shadowRoot;
       const s = r.querySelector('.scroll');
-      const t = Array.from(r.querySelectorAll('.tile')).find((x) => x.querySelector('img').src === src);
+      const t = Array.from(r.querySelectorAll('.tile')).find((x) => x.href === src);
       s.scrollTop += t.getBoundingClientRect().top - s.getBoundingClientRect().top;
     }, tile20);
     await page.evaluate(() => globalThis.OBR.closeGallery());
@@ -4049,7 +4271,7 @@ test.describe('page scroll and the grid follow each other', () => {
     await page.waitForFunction(() => document.images[0].complete && document.images[0].naturalWidth > 0);
     await openGallery(page); // the photos below the screen are still unloaded
     expect((await galleryState(page)).tiles).toBe(40);
-    const tile1 = await tileSrc(page, 1), tile20 = await tileSrc(page, 20);
+    const tile1 = await tileUrl(page, 1), tile20 = await tileUrl(page, 20);
     expect(tile20).toContain('w=2000');
     await loadLazyPhotos(page);
     await page.evaluate(() => globalThis.OBR._galleryRescan()); // merges what the page shows now
@@ -4059,7 +4281,7 @@ test.describe('page scroll and the grid follow each other', () => {
     expect(await page.evaluate((u) => globalThis.OBR._gallerySelectorFor(u), tile20)).toBe('.photo img');
     // ...and hovering "Images in this spot" marks every tile that scope would hide.
     const idx = await page.evaluate((u) => +Array.from(document.getElementById('obr-gallery-host').shadowRoot
-      .querySelectorAll('.tile')).find((t) => t.querySelector('img').src === u).dataset.idx, tile20);
+      .querySelectorAll('.tile')).find((t) => t.href === u).dataset.idx, tile20);
     await page.locator('#obr-gallery-host >> .tile[data-idx="' + idx + '"]').hover();
     await page.locator('#obr-gallery-host >> .tile[data-idx="' + idx + '"] .tile-hide').click({ force: true });
     await page.locator('#obr-gallery-host >> .hide-menu .hm-opt').first().hover();
@@ -4073,22 +4295,22 @@ test.describe('page scroll and the grid follow each other', () => {
     for (const [k, v] of Object.entries(attrs)) img.setAttribute(k, v);
     document.images[19].replaceWith(img);
   }, attrs);
-  const tileSrcs = (page) => page.evaluate(() => Array.from(document.getElementById('obr-gallery-host').shadowRoot
-    .querySelectorAll('.tile img')).map((i) => i.src));
+  const tileUrls = (page) => page.evaluate(() => Array.from(document.getElementById('obr-gallery-host').shadowRoot
+    .querySelectorAll('.tile')).map((t) => t.href));
 
   test('hiding "this image" on a photo collected before it loaded hides the photo, and Unhide brings it back', async ({ page }) => {
     // Candidates that differ by path, as WordPress's do (photo.jpg, photo-1024x683.jpg): a hide
     // pattern ignores the query, so query variants would all be one image to it.
     await lazyPhoto20(page, { loading: 'lazy', sizes: '600px', srcset: 'pic.png 2000w, pic-700.png 700w' });
     await openGallery(page);
-    const tile = (await tileSrcs(page)).find((u) => /\/pic(-700)?\.png$/.test(u));
+    const tile = (await tileUrls(page)).find((u) => /\/pic(-700)?\.png$/.test(u));
     expect(tile).toMatch(/\/pic\.png$/); // collected unloaded, as its largest candidate
     await page.evaluate(() => { document.images[19].loading = 'eager'; });
     await page.waitForFunction(() => document.images[19].complete && /pic-700\.png$/.test(document.images[19].currentSrc));
     await page.evaluate(() => globalThis.OBR._galleryRevealHidden(false)); // re-collects: the photo under its loaded URL
-    expect((await tileSrcs(page)).filter((u) => /\/pic(-700)?\.png$/.test(u)).map((u) => u.replace(/^.*\//, ''))).toEqual(['pic-700.png']);
+    expect((await tileUrls(page)).filter((u) => /\/pic(-700)?\.png$/.test(u)).map((u) => u.replace(/^.*\//, ''))).toEqual(['pic-700.png']);
     await page.evaluate((u) => globalThis.OBR._galleryHide(globalThis.OBR.hidePatternsFor(u).image), tile);
-    expect((await tileSrcs(page)).filter((u) => /\/pic(-700)?\.png$/.test(u))).toEqual([]);
+    expect((await tileUrls(page)).filter((u) => /\/pic(-700)?\.png$/.test(u))).toEqual([]);
     expect((await galleryState(page)).tiles).toBe(39);
     await page.evaluate(() => globalThis.OBR._galleryRevealHidden(true));
     expect(await page.evaluate(() => Array.from(document.getElementById('obr-gallery-host').shadowRoot
@@ -4123,7 +4345,7 @@ test.describe('page scroll and the grid follow each other', () => {
     // copies them over.
     await lazyPhoto20(page, { 'data-src': 'tall.png?w=600', 'data-srcset': 'tall.png?w=300 300w, tall.png?w=600 600w, pic.png?w=900 900w', sizes: '900px' });
     await openGallery(page);
-    const tile = (await tileSrcs(page)).find((u) => /\/(pic|tall)\.png/.test(u));
+    const tile = (await tileUrls(page)).find((u) => /\/(pic|tall)\.png/.test(u));
     expect(tile).toMatch(/tall\.png\?w=600$/); // collected as its data-src
     await page.evaluate(() => {
       const img = document.images[19];
@@ -4133,7 +4355,7 @@ test.describe('page scroll and the grid follow each other', () => {
     await page.evaluate(() => globalThis.OBR._galleryRescan());
     expect((await galleryState(page)).tiles).toBe(40);
     const idx = await page.evaluate((u) => +Array.from(document.getElementById('obr-gallery-host').shadowRoot
-      .querySelectorAll('.tile')).find((t) => t.querySelector('img').src === u).dataset.idx, tile);
+      .querySelectorAll('.tile')).find((t) => t.href === u).dataset.idx, tile);
     await clickInGallery(page, '.tile[data-idx="' + idx + '"]');
     expect(await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.lb-img').src)).toMatch(/pic\.png\?w=900$/);
   });

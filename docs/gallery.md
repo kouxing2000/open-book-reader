@@ -56,12 +56,40 @@ does (`askAs`, from the entry's `ask`):
 - **Its referrer policy.** A host that refuses requests naming another site has its `<img>`s marked
   `no-referrer`; an unmarked request gets a 403. It bites on lazy `data-src` pictures: one already in
   the page's `src` shares the page's request.
-- **Its CORS mode**, and only of a picture that loaded with it. The browser does not share a picture
-  between two modes, so a `no-store` one would download again; one the page's own `crossorigin` made
-  fail can still load without it.
+- **Its CORS mode.** The browser does not share a picture between two modes, so one the page asks for
+  with `crossorigin` would download again. A picture that fails may fail because of it, so one
+  already failed on the page is asked for without it, and one that fails here is asked for again
+  without it at once.
 
 `askAs` drops `src` before changing either: the change alone makes the browser ask again for the
 picture the element still names, which in the big view is the one being left.
+
+**A tile shows the size the page shows, not the largest** (`showSmall`, its filmstrip thumb too). A
+picture the page has loaded gives its file (`currentSrc`), however small. One it has not is handed to
+the tile with the page's own `srcset` and `sizes` (`choiceOf`: the `<source>` the browser would take, a
+lazy script's `data-srcset`, `sizes="auto"` as the page's slot), so the tile and the page pick the same
+file whichever asks first, and it is downloaded once. Where that slot is narrower than a tile, the tile
+picks for its own width instead: one file pixel for each CSS pixel, the point past which Ordered would
+not enlarge it either. That can be a second file, the page's own being too small to fill the tile. A list
+by pixel density (1x, 2x) gives no widths to do this with. Tiles made larger while their pictures still
+wait pick anew (`sizePick`), and made smaller they do not, since a file may be on its way; a picture that
+has loaded keeps its file.
+
+Once a picked picture loads, its tile and its thumb name that file alone (`settlePick`). Left with the
+`srcset`, an `<img>` picks again when the window widens, and measures as its slot, which would cap an
+Ordered tile too narrow; until then no cap is read off it. The entry's `url`, which selection, hides and
+the tile's link go by, stays the one it was collected with.
+
+**The big view takes the narrowest file as wide as the screen** (`bigFile`), since a wider one looks the
+same there, or the widest when none is. The file on show stays if it is wide enough. It looks only in the
+list that file is in, since another `<source>` can be another crop of the picture. The screen, not the
+window, so a picture opened in a small window still fills it once maximised; magnified past the screen it
+can look soft, and a download is the way to the rest. A download takes the widest of all the lists
+(`full`), or a lazy picture's `data-src` until the page has loaded it.
+
+Two rare cases are left as they are. A `<source>` in a format `TYPES_SHOWN` does not name but the browser
+shows, or one placed after the `<img>`, makes the two pick differently: a second file. And a size that is
+missing on the server takes its tile with it, although another size would load.
 
 **A tile whose picture fails asks for it again** after 1, 3 and 8 seconds (`RETRY_MS`), its slot kept empty
 (`.retrying`), and only then loses its tile. One failure is often passing: a dropped connection, or a
