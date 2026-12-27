@@ -66,6 +66,9 @@ export const test = base.extend({
       hasTouch,
     });
 
+    const downloads = [];
+    context.on('download', (d) => downloads.push(d));
+
     await use(context);
 
     // BOUND THE TEARDOWN. Playwright closes a browser gracefully — SIGTERM, then wait for the
@@ -82,8 +85,10 @@ export const test = base.extend({
     // bound exists for a browser that will not exit, and must not also swallow a crashed
     // renderer or a page that blocked teardown, which are real signals about the code
     // under test.
+    // Downloads are cancelled first: closing Chrome with one still running opens its "Continue
+    // downloading?" dialog on the real screen, --headless=new included, and it waits there instead of exiting.
     const outcome = await Promise.race([
-      context.close().then(() => 'closed', (e) => e),
+      Promise.all(downloads.map((d) => d.cancel().catch(() => {}))).then(() => context.close()).then(() => 'closed', (e) => e),
       new Promise((r) => setTimeout(() => r('hung'), 1500)),
     ]);
     killByProfile(userDataDir);
