@@ -1222,8 +1222,9 @@ so the button hides and `X` does nothing.
 1. **Every element of the copy notes the live one it came from** (`noteCopy`, `data-obr-at`), and a
    `<div>`'s loose text notes it too, on a `<span>` of its own (`noteLooseText`): Readability unwraps a
    `<div>` around one paragraph and turns loose text into a new `<p>`, and either would drop the note.
-   Nothing leaves the copy before the parse and the notes change nothing in its result, so a rule can
-   never change which block Readability chooses.
+   No rule takes anything out of the copy before the parse and the notes change nothing in its result,
+   so a rule can never change which block Readability chooses. The notes go by position, so they are
+   made before `parseWholePage` takes the other stories out of a stacked page.
 2. **A box is matched on the live elements the notes name**, where the site's classes still exist. It
    takes everything in the copy that came out of the outermost box that matches, so a box that is itself
    one of a pick's blocks counts as well.
@@ -1284,7 +1285,8 @@ checks have no fixture of their own (the last is also covered by the duplicate-p
 - **One `<article>`.** The box must sit in an `<article>` and every peer in that same one — not in
   a nested `<article>` either. This is the story boundary, and it closes a whole class at once:
   forum replies (phpBB carries no `<article>`; Discourse gives each post its own), Q&A answers, the
-  next story of an infinite-scroll page (`split-body-false-{thread,stream}.html`; the nested case
+  next story of an infinite-scroll page (`split-body-false-{thread,stream}.html`; when Readability itself
+  returns several stories, see Stacked stories below; the nested case
   is `NESTED-MARKER` in `split-body-article.html`). Both Ars halves share one `<article>`. Cost: a
   split story on a site that uses no `<article>` stays unfixed.
 - **The nearest classed box, never a wrapper above it.** Identical layout wrappers
@@ -1324,6 +1326,58 @@ full-open tests first assert what bare Readability kept and missed, so they cann
 vacuously; the wrappers, stream, cards and pull-quote fixtures call `OBR._splitBodyParts` with a read that kept
 exactly the story, because Readability's own sibling rules already climb to the shared wrapper on
 those synthetic pages.
+
+## Stacked stories — a page that appends the next articles as you scroll
+
+Some news sites put the next stories under the one that was opened, each in its own `<article>`, side
+by side in one column. Every story adds its score to the box around them, so Readability picks that
+box and returns them all: measured on Engadget at 2580 words for a 609-word story, and on Looper at
+45,398 for 456. Neither its sibling merge nor `mergeSplitBody` is involved, so the page is cut down
+to one story BEFORE the parse (`parseWholePage`). The first story keeps the page around it, less
+everything from its end to the last story's, so what the site puts between two stories goes too. A
+later story is read from its own `<article>` alone (`scopedBaseDoc`). Whole-page reads only: a pick of
+the box around them still reads them all. ⊘ Remove works on the story that was read: its counts leave
+the others out, and a saved rule reaches whichever story is read next.
+
+**The story on screen is the one that is read** (`storyOnScreen`): the one taking up most of the
+screen, or, in the gap between two, the last one scrolled past. The page's address is no substitute:
+the sites measured do change it as the page scrolls, but near a headline it still names the story above.
+A page not scrolled since the reader closed keeps the story that was read (`lastClose.story`): closing
+scrolls the page to the paragraph being read, and near a story's end the next one has more of the screen.
+
+**When a page counts as stacked** (`stackedStories`). Losing real text is worse than keeping extra, so
+all of these must hold, and any other page is read as it is. `tests/fixtures/stacked-stories.html` is
+the shape; each rule has a "keeps every part when…" test that goes red without it:
+
+- **The page calls itself one article** (`og:type` is `article`). A blog's front page also stacks
+  whole posts, each with a headline and a date, and there they belong together (`ma.tt`,
+  `pluralistic.net`).
+- **At least two `<article>`s each look like a whole story**: exactly one `h1`, which is not a link (a
+  list of posts links its headlines); a `<time>`; a block of 20 words or more; not inside another
+  `<article>`; and a box, without which its place on screen is unknown. A live blog's updates and forum
+  posts have no `h1` of their own, and sections of one article carry no date.
+
+**A story other than the first** cannot use the page's metadata, which describes the first. The meta
+tags and JSON-LD are dropped from the clone, the title is the story's `h1`, and the author is the first
+author link with words in it ahead of the text. Its reading position goes by a fingerprint of the
+headline (`storyKey`, `wholeKey`) and not by the address, which would open it at the place saved for the
+story above and, as it changes, give one story several places. The cost: a place saved in a stacked
+story is not found when that story is later opened at its own address.
+
+The reading time and "Wrong content?" are worked out without the prose of the stories left out
+(`pageWordsFor`); they are often most of the page. `OBR._articleWordCount` still counts the whole page,
+since the toolbar icon's auto-mode uses it. In debug mode each such read logs `stacked stories: read N of M`.
+
+Known limits:
+
+- One article whose sections each have an unlinked `h1` and a date of their own, on a page of type
+  `article`, would show one section. None turned up on the pages checked.
+- Stories that are not in an `<article>` (livemint.com), or whose later headlines are an `h2` in an
+  `<article>` with no box (ladbible.com), are still read together. An `h2` and a date is also what a
+  live blog's updates carry.
+- Share links and the link in a print, Markdown or EPUB copy use the page's address, whichever story is
+  read.
+- What a later story keeps outside its own `<article>`, such as a lead picture, is not read.
 
 ## GOTCHA — tall images force blank pages
 

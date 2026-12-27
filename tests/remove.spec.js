@@ -688,6 +688,49 @@ test.describe('⊘ Remove: the rest of the reader', () => {
     expect(await shown(page)).toBe('P1 P2 Also: The P3 CARD-ONE P4 P5 P8');
   });
 
+  test('one story of a page that stacks several: the piece goes from it, and the reader stays in it', async ({ page }) => {
+    await gotoFixture(page, 'stacked-stories.html');
+    await page.evaluate(() => document.querySelectorAll('article .body').forEach((body, i) => {
+      body.children[1].insertAdjacentHTML('afterend',
+        `<div class="partner-card"><p>CARD-${['ONE', 'TWO', 'NEW'][i]} Our partner sells brass lamps and warm blankets for cold evenings by the sea.</p></div>`);
+      // Last in the second story, first in the third: both are on screen together.
+      body.insertAdjacentHTML(i === 2 ? 'afterbegin' : 'beforeend', '<p>Advertisement: the same words stand in every story of the page.</p>');
+    }));
+    await injectReader(page);
+    const toStory = (n) => page.evaluate((i) => document.querySelectorAll('article')[i].scrollIntoView({ behavior: 'instant' }), n);
+    const reads = async () => {
+      const { title, contentText, meta } = await readState(page);
+      return [title, meta, contentText.match(/STORY-\w+-START|CARD-\w+/g).join(' ')];
+    };
+    const orchard = ['Why the orchard was moved uphill', '~1 min'];
+    await toStory(1);
+    await openReader(page);
+    expect(await reads()).toEqual([...orchard, 'STORY-TWO-START CARD-TWO']);
+    await page.keyboard.press('x');
+    await page.locator('body > #content').getByText('CARD-NEW').click();     // in the third story
+    await expect(menu(page).locator('.n')).toHaveText('The reader already leaves this out.');
+    await page.keyboard.press('Escape');
+    await page.locator('body > #content').getByText('CARD-TWO').click();
+    await expect(redMarks(page)).toHaveCount(1);                     // the other stories' cards are not counted
+    await choice(page, 'This kind of box').locator('button').click();
+    await page.locator('body > #content').getByText('Advertisement:').nth(1).click();
+    await expect(page.locator('article').getByText('Advertisement:').nth(2)).toBeInViewport();
+    await expect(redMarks(page)).toHaveCount(1);                     // nor are their copies of a line
+    await page.keyboard.press('Escape');
+    await toStory(2);                                                // the page may be scrolled on while it is up
+    await back(page);
+    expect(await reads()).toEqual([...orchard, 'STORY-TWO-START']);
+    expect((await readStatus(page)).label).toBe('1 removed');
+    await clickStatusAction(page, 'cut-undo');
+    await expect.poll(reads).toEqual([...orchard, 'STORY-TWO-START CARD-TWO']);
+    // A saved rule reaches whichever story is read next.
+    await page.evaluate(() => new Promise((res) => chrome.storage.sync.set({ obr_removed: { localhost: { r: ['css:.partner-card'], t: 2 } } }, res)));
+    await page.evaluate(() => OBR.close());
+    await toStory(0);
+    await openReader(page);
+    expect(await reads()).toEqual(['Harbour lamp shines after nine dark years', '~1 min', 'STORY-ONE-START']);
+  });
+
   const position = (page) => page.evaluate(() => new Promise((res) => chrome.storage.local.get(
     'obr_positions', (d) => res(Object.values(d.obr_positions || {})[0] || null))));
 

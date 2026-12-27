@@ -96,7 +96,8 @@
   // FRACTION, or { first } — the page's top paragraph from pageSpot (see anchorSpread).
   let posKey = '', restoreAnchor = null, saveTimer = null;
   // This page's last close of the reader, as { key, f, p }: the article, its fraction and the
-  // page's spot, as close stored them. The next open here reads it before storage.
+  // page's spot, as close stored them. The next open here reads it before storage. On a page that stacks
+  // stories, also the one that was read and where its end stood on screen (storyOnScreen).
   let lastClose = null;
   // The article Readability last parsed (held so Print can reuse it without re-parsing).
   let lastArticle = null;
@@ -1869,9 +1870,85 @@
     return article;
   }
 
+  /* STACKED stories. Some sites append the next stories under the one the page was opened on, each
+   * in its own <article>. Every story adds its score to the box around them all, so Readability
+   * picks that box and the read runs several stories together. The page then has to be cut down to
+   * one story BEFORE the parse: the one on screen, since that is what the user is looking at.
+   * Dropping real text is worse than keeping extra, so a page counts as stacked only when it calls
+   * itself ONE article (a blog's front page does not) and two or more of its outermost <article>s
+   * each look like a whole story: one headline of its own, an h1 that is not a link (a list of
+   * posts links its headlines), a date, prose, and a box, or its place on screen is unknown. A live
+   * blog's updates, forum posts and an article's sections fail that and are read as before. */
+  function stackedStories() {
+    if (!document.querySelector('meta[property="og:type"][content="article" i]')) return [];
+    const stories = Array.from(document.querySelectorAll('article')).filter((a) => {
+      const h1 = a.querySelectorAll('h1');
+      return h1.length === 1 && !h1[0].closest('a[href]') && !h1[0].querySelector('a[href]')
+        && a.querySelector('time') && !a.parentElement.closest('article')
+        && a.getBoundingClientRect().height > 0 && proseBlocks(a).length > 0;
+    });
+    return stories.length > 1 ? stories : [];
+  }
+  // The story taking up most of the screen; between two stories, the last one scrolled past. A page not
+  // scrolled since the reader closed keeps the story read then: that close scrolled it to the paragraph
+  // being read, and near a story's end the next one has more of the screen.
+  function storyOnScreen(stories) {
+    const last = lastClose && lastClose.story;
+    if (stories.includes(last) && Math.abs(last.getBoundingClientRect().bottom - lastClose.bottom) < 2) return last;
+    let best = null, most = 0, passed = stories[0];
+    for (const a of stories) {
+      const r = a.getBoundingClientRect();
+      const shown = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
+      if (shown > most) { most = shown; best = a; }
+      if (r.bottom <= 0) passed = a;
+    }
+    return best || passed;
+  }
+  // The whole-page parse, of one story when several are stacked. `story` is that story's box on the page,
+  // and `otherWords` counts the prose left out, for pageWordsFor. The first story keeps the page round it,
+  // less all from its end to the last story's. A later one is read from its own box alone: what stands
+  // round it, and the page's metadata, belong to the first. So its title is its own headline, and
+  // `storyKey` keeps its reading position (wholeKey).
+  function parseWholePage() {
+    const stories = stackedStories();
+    const story = stories.length ? storyOnScreen(stories) : null, at = stories.indexOf(story);
+    let doc;
+    if (at > 0) {
+      doc = scopedBaseDoc(story);
+      doc.querySelectorAll('meta, script[type="application/ld+json"]').forEach((el) => el.remove());
+    } else {
+      doc = noteCopy(document, document.cloneNode(true)); // before anything is taken out: it notes by position
+      if (story) {
+        const live = Array.from(document.querySelectorAll('article')), copies = doc.querySelectorAll('article');
+        const rest = doc.createRange();
+        rest.setStartAfter(copies[live.indexOf(story)]);
+        rest.setEndAfter(copies[live.indexOf(stories[stories.length - 1])]);
+        rest.deleteContents();
+      }
+    }
+    const article = parseBaseDoc(doc);
+    if (!article || !story) return article;
+    if (OBR._debug) console.log('[OBR reader] stacked stories: read ' + (at + 1) + ' of ' + stories.length);
+    const words = (a) => proseBlocks(a).reduce((n, el) => n + countWords(el.textContent), 0);
+    article.story = story;
+    article.otherWords = stories.reduce((n, a) => n + (a === story ? 0 : words(a)), 0);
+    if (at > 0) {
+      const line = (el) => el.textContent.replace(/\s+/g, ' ').trim();
+      article.title = line(story.querySelector('h1'));
+      article.storyKey = location.origin + '/#' + OBR.fingerprint(article.title);
+      // Readability takes the first box named like a byline, which can hold only the word "By". An author
+      // link with words in it (a portrait can be linked too), ahead of the text, which can link to anyone.
+      const text = proseBlocks(story)[0];
+      const author = Array.from(story.querySelectorAll('a[rel~="author"], a[href*="/author/"]'))
+        .find((a) => line(a) && a.compareDocumentPosition(text) === Node.DOCUMENT_POSITION_FOLLOWING);
+      if (author) article.byline = line(author);
+    }
+    return article;
+  }
+
   function extractArticle() {
     try {
-      const article = parseBaseDoc(noteCopy(document, document.cloneNode(true)));
+      const article = parseWholePage();
       try { return mergeSplitBody(article) || article; } catch (e) { return article; } // never lose the read
     } catch (e) {
       console.warn('[OpenBookReader] Readability failed:', e);
@@ -2986,11 +3063,11 @@
     put(inRed, 'obr-mark', '');
   }
   // The page's own elements for some pieces, as they are now. A paragraph matched by its wording is
-  // found by its text.
+  // found by its text, in the story being read when the page stacks several.
   function onPage(pieces) {
-    const keys = new Set(pieces.filter((p) => !p.el).map((p) => p.key));
+    const keys = new Set(pieces.filter((p) => !p.el).map((p) => p.key)), story = lastArticle.story;
     return pieces.filter((p) => p.el).map(({ el }) => (el.isConnected ? el : Array.from(document.getElementsByTagName(el.tagName)).find((now) => now.isEqualNode(el)) || el))
-      .concat(keys.size ? textBlocks(document.body).filter((el) => keys.has(blockKey(el))) : []);
+      .concat(keys.size ? textBlocks(story && story.isConnected ? story : document.body).filter((el) => keys.has(blockKey(el))) : []);
   }
 
   /* What was removed, back in its place in grey, each piece with a button that stops the rule. */
@@ -3134,7 +3211,7 @@
       });
     }
     if (action === 'report') {
-      const words = (() => { try { return proseWordCount(); } catch (e) { return 0; } })();
+      const words = (() => { try { return pageWordsFor(lastArticle); } catch (e) { return 0; } })();
       return OBR.reportBroken && OBR.reportBroken({
         source: 'pick-hint', mode: 'text', proseWords: words,
         failure: { state: 'suspect-extraction', by: lastArticle
@@ -3226,6 +3303,13 @@
   OBR._extractFromSelector = extractFromSelector;
 
 
+  // The reading-position key of a whole-page read. A stacked story other than the first goes by its
+  // headline (storyKey), not by the page's address: that changes as the page scrolls, and near a
+  // headline it is still the story's above, whose place this one must neither open at nor overwrite.
+  function wholeKey() {
+    return (lastArticle && lastArticle.storyKey) || (OBR.positionKey ? OBR.positionKey() : '');
+  }
+
   // Re-render with the whole-page extraction (the "Use full page" affordance). Does
   // NOT clear a saved pick — it's a one-shot escape for this session.
   function reExtractWholePage() {
@@ -3234,7 +3318,7 @@
     pickNode = null;
     contentSource = 'whole';
     extractionSuspect = false; // the user explicitly chose the full page — don't second-guess it
-    posKey = OBR.positionKey ? OBR.positionKey() : '';
+    posKey = wholeKey();
     restoreAnchor = null;
     navigated = false; // new content: no page of it has been turned yet
     openedByAuto = false; // choosing the content is reading it, however the reader opened
@@ -3280,6 +3364,9 @@
   // the gallery, and the verdicts always agree.
   function proseWordCount() { return OBR._proseStats().words; }
   OBR._articleWordCount = proseWordCount;
+  // The same count without the prose of the stacked stories `article` left out: what the reading
+  // time and the "Wrong content?" check go by. The icon's auto-mode judges the whole page.
+  function pageWordsFor(article) { return proseWordCount() - ((article && article.otherWords) || 0); }
 
   // CJK-aware word count of a plain string — same TOKENIZATION as _proseStats (so the ratio
   // below isn't skewed by a Latin-vs-CJK scoring mismatch). Note it counts ALL of the extracted
@@ -3299,7 +3386,7 @@
   function wholeExtractionSuspect(article) {
     if (!article || !article.content) return true;
     let live = 0;
-    try { live = proseWordCount(); } catch (e) { live = 0; }
+    try { live = pageWordsFor(article); } catch (e) { live = 0; }
     const kept = countWords(article.textContent);
     return live >= SUSPECT_MIN_PROSE && kept < live * SUSPECT_KEEP_RATIO;
   }
@@ -3384,7 +3471,7 @@
          </div>`;
     titleEl.textContent = title || '';
     // Estimated reading time from the live-DOM prose word count (handles CJK too).
-    const words = OBR._articleWordCount ? OBR._articleWordCount() : 0;
+    const words = pageWordsFor(article);
     const mins = OBR.readingTimeMin ? OBR.readingTimeMin(words) : 0;
     if (metaEl) metaEl.textContent = mins ? OBR.t('readerReadingTime', [String(mins)]) : '';
     fitControls(); // the title and meta just changed width (a no-op until the host is shown)
@@ -5969,7 +6056,7 @@
       lastArticle = readPage(extractArticle);
       pickNode = null;
       contentSource = 'whole';
-      posKey = OBR.positionKey ? OBR.positionKey() : '';
+      posKey = wholeKey();
       extractionSuspect = wholeExtractionSuspect(lastArticle); // only auto-nag when it looks wrong
     }
     if (t) t.mark('extract'); // clone + Readability (+ loadPick storage read on the saved-pick path)
@@ -6225,8 +6312,9 @@
     // Flush now, not after the debounce (the tab may go away) — and after the sync, so the saved
     // position carries the page's new spot.
     flushPosition();
+    const story = lastArticle && lastArticle.story;
     lastClose = posKey && totalColumns >= 1
-      ? { key: posKey, f: (currentSpread * pagesPerSpread) / totalColumns, p: pagePk } : null;
+      ? { key: posKey, f: (currentSpread * pagesPerSpread) / totalColumns, p: pagePk, story, bottom: story && story.getBoundingClientRect().bottom } : null;
     active = false;
     const userClose = !(opts && opts.suppress === false);
     // Closing an auto-open untouched (no page turned, no content chosen) is what someone who did

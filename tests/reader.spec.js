@@ -8,7 +8,7 @@
 
 import fs from 'node:fs';
 import { test, expect } from './fixtures.js';
-import { gotoArticle, gotoPictureArticle, gotoWrongContent, gotoThinPage, gotoTallFigures, gotoFixture, injectReader, openReader, readState, clickInReader, clickReaderAction, readStatus, clickStatusAction, holdReaderChrome, seedSettings, readerPicture, turnToPicture, zoomViewer, READER_JS } from './helpers.js';
+import { gotoArticle, gotoPictureArticle, gotoWrongContent, gotoThinPage, gotoTallFigures, gotoFixture, injectReader, injectAll, openReader, readState, clickInReader, clickReaderAction, readStatus, clickStatusAction, holdReaderChrome, seedSettings, readerPicture, turnToPicture, zoomViewer, READER_JS } from './helpers.js';
 
 test.beforeEach(async ({ page }) => {
   await gotoArticle(page);
@@ -261,6 +261,200 @@ for (const [fixture, markers, absent] of [
     }
   });
 }
+
+// Pages that append the next stories under the one that was opened (stacked-stories.html).
+const STORIES = ['STORY-ONE', 'STORY-TWO', 'STORY-THREE'];
+async function gotoStacked(page) {
+  await gotoFixture(page, 'stacked-stories.html');
+  await injectReader(page);
+}
+/** Which stories the open reader holds, and what it says about them. */
+const readStories = async (page) => {
+  const { title, contentText } = await readState(page);
+  const byline = await page.evaluate(() =>
+    document.getElementById('obr-host').shadowRoot.querySelector('.obr-byline')?.textContent || '');
+  return { title, byline, held: STORIES.filter((m) => contentText.includes(m + '-START') && contentText.includes(m + '-END')),
+    touched: STORIES.filter((m) => contentText.includes(m)) };
+};
+/** Scroll the page so that story `n` (from 0) starts `y` px below the top of the screen. */
+const scrollStoryTo = (page, n, y) => page.evaluate(([n, y]) => {
+  window.scrollTo({ top: window.scrollY + document.querySelectorAll('article.post')[n].getBoundingClientRect().top - y, behavior: 'instant' });
+}, [n, y]);
+
+for (const [where, place, story] of [
+  ['the page is at its top', async () => {}, 0],
+  ['the second story fills the screen', (page) => scrollStoryTo(page, 1, -200), 1],
+  // the second story still shows at the top, but the third has most of the screen
+  ['two stories share the screen', (page) => scrollStoryTo(page, 2, 250), 2],
+  // nothing but the gap under the first story is on screen
+  ['the screen is between two stories', (page) => scrollStoryTo(page, 1, 1000), 0],
+  ['the screen is between two later stories', async (page) => {
+    await page.evaluate(() => { document.querySelectorAll('article.post')[1].style.marginBottom = '1300px'; });
+    await scrollStoryTo(page, 2, 1000);
+  }, 1],
+]) {
+  test(`reads one story of a page that stacks several: ${where}`, async ({ page }) => {
+    await gotoStacked(page);
+    const bare = await page.evaluate(() => new Readability(document.cloneNode(true)).parse().textContent);
+    for (const m of STORIES) expect(bare, 'the fixture must reproduce the defect').toContain(m);
+    await place(page);
+    await openReader(page);
+    const r = await readStories(page);
+    expect(r.held, 'the whole story').toEqual([STORIES[story]]);
+    expect(r.touched, 'and nothing of the others').toEqual([STORIES[story]]);
+    const text = (await readState(page)).contentText;
+    expect(text, 'nor of what the site puts between them').not.toMatch(/Next up|GAP-TEXT/);
+    const headline = await page.locator('article.post > h1').nth(story).textContent();
+    expect(text.split(headline).length - 1, 'the headline once').toBe(1);
+    // The first story keeps the page's own metadata; a later one goes by its headline and author.
+    expect(r.title).toBe(['Harbour lamp shines after nine dark years', 'Why the orchard was moved uphill', 'A choir that meets on the ferry'][story]);
+    expect(r.byline).toBe(['Ada Marsh', 'Ben Holt', 'Cora Lind'][story]);
+    // Each story is about 200 words of prose, the page about 600: 1 minute at 220 a minute, not 3.
+    expect((await readState(page)).meta).toBe('~1 min');
+    // The stories left out are most of the page's prose, which must not read as a bad extraction.
+    expect((await readStatus(page)).label).not.toContain('Wrong content?');
+  });
+}
+
+for (const [shape, change] of [
+  ['the page does not call itself one article', () => document.querySelector('meta[property="og:type"]').setAttribute('content', 'website')],
+  ['each headline links to its own page, as on a blog', () => document.querySelectorAll('article h1').forEach((h) => { h.innerHTML = '<a href="/p">' + h.textContent + '</a>'; })],
+  ['each headline sits in a link', () => document.querySelectorAll('article h1').forEach((h) => { h.outerHTML = '<a href="/p">' + h.outerHTML + '</a>'; })],
+  ['a part holds a second h1, as a chapter with sections does', () => document.querySelectorAll('article .body').forEach((b) => b.insertAdjacentHTML('beforeend', '<h1>Notes</h1>'))],
+  ['the parts have no h1 of their own, as in a live blog or a thread', () => document.querySelectorAll('article h1').forEach((h) => { h.outerHTML = '<h2>' + h.textContent + '</h2>'; })],
+  ['the parts carry no date, as sections of one article', () => document.querySelectorAll('article time').forEach((t) => t.remove())],
+  ['the parts hold no paragraphs to know a story by', () => document.querySelectorAll('article p').forEach((p) => { p.outerHTML = '<div>' + p.innerHTML + '</div>'; })],
+  ['one <article> holds every part', () => {
+    const all = document.createElement('article'), box = document.getElementById('content');
+    box.before(all); all.append(box);
+  }],
+  ['the parts have no box to place on screen', () => document.querySelectorAll('article').forEach((a) => { a.style.display = 'contents'; })],
+]) {
+  test(`keeps every part when ${shape}`, async ({ page }) => {
+    await gotoStacked(page);
+    await page.evaluate(change);
+    await scrollStoryTo(page, 1, 0);
+    await openReader(page);
+    expect((await readStories(page)).held).toEqual(STORIES);
+  });
+}
+
+test('a stacked story with no author link is not put down to the first story\'s author', async ({ page }) => {
+  await gotoStacked(page);
+  await page.evaluate(() => document.querySelectorAll('.byline').forEach((b) => b.remove()));
+  await page.evaluate(() => document.querySelectorAll('article h1').forEach((h) => h.insertAdjacentHTML('afterend', '<time>2026</time>')));
+  await scrollStoryTo(page, 1, 0);
+  await openReader(page);
+  expect(await readStories(page)).toMatchObject({ held: ['STORY-TWO'], byline: '' });
+});
+
+test('a stacked story\'s author is the link that names them, not a portrait or a link in the text', async ({ page }) => {
+  await gotoStacked(page);
+  await page.evaluate(() => {
+    const [, second, third] = document.querySelectorAll('article.post');
+    second.querySelector('.byline').insertAdjacentHTML('afterbegin', '<a href="/author/ben-holt/"><img src="/tall.png" width="20" height="20" alt=""></a>');
+    third.querySelector('.byline').innerHTML = '<span>Cora Lind</span> <time>2026</time>';
+    third.querySelector('.body p').insertAdjacentHTML('beforeend', ' The words are by <a href="https://books.example/author/mo">Mary Oliver</a>.');
+  });
+  for (const [n, name] of [[1, 'Ben Holt'], [2, 'Cora Lind']]) {
+    await scrollStoryTo(page, n, 0);
+    await openReader(page);
+    expect((await readStories(page)).byline).toContain(name);
+    await page.evaluate(() => OBR.close());
+  }
+});
+
+const savedPlaces = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('__obr_test_store_local') || '{}').obr_positions || {});
+
+for (const [n, story] of [[0, 'STORY-ONE'], [1, 'STORY-TWO']]) {
+  test(`closing near the end of a stacked story and opening again returns to it: ${story}`, async ({ page }) => {
+    // The page then stands at the paragraph being read, with more of the next story on screen than of this one.
+    await seedSettings(page, { fontSize: 40 });
+    await gotoFixture(page, 'stacked-stories.html');
+    await injectAll(page);
+    await page.evaluate(() => document.querySelector('.next-up').remove());
+    await scrollStoryTo(page, n, 0);
+    await openReader(page);
+    await page.keyboard.press('End');
+    await page.waitForTimeout(500);
+    const before = await readState(page);
+    expect(before.translateX).toBeLessThan(0);
+    await page.evaluate(() => OBR.close());
+    const [mine, next] = await page.evaluate((n) => [n, n + 1].map((i) => {
+      const r = document.querySelectorAll('article.post')[i].getBoundingClientRect();
+      return Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+    }), n);
+    expect(next, 'the fixture must reproduce the defect').toBeGreaterThan(mine);
+
+    const back = async (how) => {
+      expect((await readStories(page)).held, how).toEqual([story]);
+      expect((await readState(page)).indicator, how).toBe(before.indicator);
+    };
+    await openReader(page);
+    await back('closed and opened');
+    await page.evaluate(() => OBR.toggleGallery());
+    await expect.poll(() => page.evaluate(() => document.getElementById('obr-gallery-host')?.style.display)).toBe('');
+    await openReader(page);
+    await back('to the pictures and back');
+
+    await page.evaluate(() => OBR.close());
+    await page.evaluate(() => window.scrollBy({ top: 60, behavior: 'instant' }));
+    await openReader(page);
+    expect((await readStories(page)).held, 'a scrolled page goes by the screen again').toEqual([STORIES[n + 1]]);
+  });
+}
+
+test('a stacked story keeps one saved place while the page\'s address changes, also after "Use full page"', async ({ page }) => {
+  await seedSettings(page, { fontSize: 40 });
+  await gotoStacked(page);
+  await scrollStoryTo(page, 1, 0);
+  await openReader(page);
+  await page.keyboard.press('End');
+  await page.evaluate(() => OBR.close());
+  await page.waitForTimeout(600);
+  const one = Object.keys(await savedPlaces(page));
+  expect(one).toHaveLength(1);
+  await page.evaluate(() => history.replaceState({}, '', '/the-orchard-story'));
+  await openReader(page);
+  await page.keyboard.press('Home');
+  await page.evaluate(() => OBR.close());
+  await page.waitForTimeout(600);
+  expect(Object.keys(await savedPlaces(page))).toEqual(one);
+
+  // From a saved pick on the site, "Use full page" reads the story too, at the same place.
+  await page.evaluate(() => new Promise((r) => chrome.storage.sync.set({ obr_picks: { localhost: { sel: 'article:nth-of-type(2) .body', t: 1 } } }, r)));
+  await openReader(page);
+  await clickStatusAction(page, 'fullpage');
+  await expect.poll(async () => (await readStories(page)).title).toBe('Why the orchard was moved uphill');
+  await page.keyboard.press('End');
+  await page.evaluate(() => OBR.close());
+  await page.waitForTimeout(600);
+  expect(Object.keys(await savedPlaces(page)).filter((k) => !k.endsWith('#pick'))).toEqual(one);
+});
+
+test('a stacked story does not open at the place saved for the story above it', async ({ page }) => {
+  // Near a headline the address is still that of the story above, so the plain key is its key.
+  await seedSettings(page, { fontSize: 40 });
+  await gotoStacked(page);
+  await openReader(page);
+  await page.keyboard.press('End');
+  expect((await readState(page)).translateX, 'the first story must be left deep').toBeLessThan(0);
+  await page.evaluate(() => OBR.close());
+  await page.waitForTimeout(600); // the position write is debounced
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('__obr_test_store_local')).obr_positions);
+  expect(Object.keys(saved)).toHaveLength(1);
+
+  await gotoStacked(page); // a fresh visit: only the stored position remains
+  await scrollStoryTo(page, 1, 100);
+  await openReader(page);
+  expect((await readStories(page)).held).toEqual(['STORY-TWO']);
+  expect((await readState(page)).translateX, 'the second story opens on its first page').toBeCloseTo(0);
+  await page.evaluate(() => OBR.close());
+  await page.waitForTimeout(600);
+  const after = await page.evaluate(() => JSON.parse(localStorage.getItem('__obr_test_store_local')).obr_positions);
+  const [first] = Object.keys(saved);
+  expect(after[first].f, "the first story's place is left alone").toBe(saved[first].f);
+});
 
 test('caps an over-tall image to the column height so it is not clipped', async ({ page }) => {
   // tall.png is 40x1400 — taller than a column. Wait for it to load, then assert
