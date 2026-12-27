@@ -23,6 +23,7 @@
          appended when the reader opens, i.e. later in the document than the page's own
          furniture. tests/silent-failure.spec.js pins it. */
       position: fixed; inset: 0; z-index: 2147483647;
+      outline: none; /* initial focus is on the surface. Its controls keep their focus rings. */
       /* A host page without a width-device-width viewport meta keeps Android's double-tap-to-zoom
          alive, which puts a ~300ms delay on every page-turn tap and zooms the page on a fast
          double turn. manipulation drops double-tap only; pinch-zoom is unaffected. */

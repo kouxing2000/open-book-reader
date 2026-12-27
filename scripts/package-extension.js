@@ -54,14 +54,21 @@ const REQUIRED_FILES = [
   'src/content/zip.js',
   'src/content/epub.js',
   'src/content/gallery.js',
+  'src/content/notice.js',
   'src/content/sentinel.js', // auto-open: registered by the SW; missing = silent dead feature
   // Vendored third-party licenses must ship BESIDE their code (Apache-2.0 / MIT both require
   // the notice); missing = a license-compliance break that packaging would otherwise wave through.
   'src/content/READABILITY-LICENSE.md',
   'src/content/QRCODE-LICENSE.md',
   'src/content/TURNDOWN-LICENSE.md',
+  'src/blocked.html',
+  'src/blocked.js',
   'src/permission.html',
   'src/permission.js',
+  'src/report.html',
+  'src/report.js',
+  'src/welcome.html',
+  'src/welcome.js',
   'src/options/options.html',
   'src/options/options.js',
   'icons/icon16.png',

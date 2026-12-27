@@ -17,7 +17,7 @@
     "verify:locales": "node scripts/verify-locales.mjs",
     "pretest": "node scripts/verify-locales.mjs",
     "test": "playwright test",
-    "test:headed": "HEADED=true playwright test --project=chromium",
+    "test:headed": "HEADED=true playwright test",
     "test:ui": "playwright test --ui",
     "test:manual": "node tests/manual-site-proxy.mjs",
     "sweep": "node scripts/sweep-sites.mjs",

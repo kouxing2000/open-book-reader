@@ -221,6 +221,97 @@ test('a saved pick selector is editable: valid edits persist, invalid ones are r
   expect(stored).toBe('.article-body');
 });
 
+test('a live pick change updates open Options without disturbing another selector draft', async ({ page, context, extensionId }) => {
+  await page.goto(optionsUrl(extensionId));
+  await openSections(page);
+  await expect(page.locator('#picks .site-empty')).toBeVisible();
+  const writer = await context.newPage();
+  await writer.goto(`chrome-extension://${extensionId}/src/welcome.html`);
+  await writer.evaluate(() => OBR.savePick('blog.test', 'article'));
+  const draft = page.locator('#picks .pick-row', { hasText: 'blog.test' }).locator('input');
+  await expect(draft).toHaveValue('article');
+  await page.bringToFront();
+  await draft.fill('#pending');
+  await writer.evaluate(() => OBR.savePick('a.test', 'main'));
+  const other = page.locator('#picks .pick-row', { hasText: 'a.test' }).locator('input');
+  await expect(other).toHaveValue('main');
+  await writer.evaluate(() => OBR.savePick('a.test', '#post'));
+  await expect(other).toHaveValue('#post');
+  await writer.evaluate(() => OBR.clearPick('a.test'));
+  await expect(other).toHaveCount(0);
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue('#pending');
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await writer.evaluate(() => OBR.clearPick('blog.test'));
+  await expect(draft).toHaveCount(0);
+  expect(await page.evaluate(() => OBR.loadPick('blog.test'))).toBeNull();
+  expect(errors).toEqual([]);
+});
+
+test('removing a hidden image keeps a newer gallery entry while the list is refreshing', async ({ page, extensionId }) => {
+  await page.goto(optionsUrl(extensionId));
+  await openSections(page);
+  await page.evaluate(() => OBR.saveHidden('blog.test', ['css:.old']));
+  await expect(page.locator('#hidden .pick-sel-input')).toHaveText('css:.old');
+  await page.evaluate(() => {
+    // The save has arrived from the gallery, but its updated list is still loading.
+    OBR.loadHiddenMap = () => new Promise(() => {});
+    return OBR.saveHidden('blog.test', ['css:.old', 'css:.new']);
+  });
+  await page.locator('#hidden .site-remove').click();
+  await expect.poll(() => page.evaluate(() => OBR.loadHidden('blog.test'))).toEqual(['css:.new']);
+});
+
+test('a failed pick edit or deletion keeps the last saved selector and reports failure', async ({ page, extensionId }) => {
+  await page.goto(optionsUrl(extensionId));
+  await page.evaluate(() => OBR.savePick('blog.test', 'article'));
+  await page.reload();
+  await openSections(page);
+  const input = page.locator('#picks .pick-sel-input');
+  await expect(input).toHaveValue('article');
+  await page.evaluate(() => {
+    const set = chrome.storage.sync.set.bind(chrome.storage.sync);
+    chrome.storage.sync.set = (items, cb) => set({ ...items, obr_picks: 'x'.repeat(9000) }, cb);
+  });
+  await input.fill('main');
+  await input.blur();
+  await expect(page.locator('#saved')).toHaveClass(/error/);
+  await input.press('Escape');
+  await expect(input).toHaveValue('article');
+  await page.evaluate(() => document.getElementById('saved').classList.remove('error'));
+  await page.locator('#picks .site-remove').click();
+  await expect(page.locator('#saved')).toHaveClass(/error/);
+  await expect(input).toHaveValue('article');
+  expect(await page.evaluate(() => OBR.loadPick('blog.test'))).toBe('article');
+});
+
+test('reverting a selector while its blur save is pending restores the original', async ({ page, extensionId }) => {
+  await page.goto(optionsUrl(extensionId));
+  await openSections(page);
+  await page.evaluate(() => OBR.savePick('blog.test', 'article'));
+  const input = page.locator('#picks .pick-sel-input');
+  await expect(input).toHaveValue('article');
+  await page.evaluate(() => {
+    const sync = chrome.storage.sync;
+    const set = sync.set.bind(sync);
+    sync.set = (items, cb) => {
+      sync.set = set;
+      window.finishBlur = () => set(items, cb);
+    };
+  });
+  await input.fill('main');
+  await page.locator('#picks .pick-revert').click();
+  await page.waitForFunction(() => !!window.finishBlur);
+  await page.evaluate(async () => {
+    window.finishBlur();
+    // Wait for the pick write queue, including any save from the click.
+    await OBR.clearPick('unused.test');
+  });
+  expect(await page.evaluate(() => OBR.loadPick('blog.test'))).toBe('article');
+  await expect(input).toHaveValue('article');
+});
+
 test('a wrongly-edited selector can be cancelled with Escape or reverted with ↶', async ({ page, extensionId }) => {
   await page.goto(optionsUrl(extensionId));
   await page.evaluate(() => new Promise((res) => chrome.storage.sync.set({
@@ -477,6 +568,43 @@ test('reset whose settings write fails keeps the rules, their site access and th
   expect(await page.evaluate(() => window.__removed)).toEqual([]);
 });
 
+const failNextSettingsWrite = (page) => page.evaluate(() => {
+  const realSet = chrome.storage.sync.set;
+  // Oversize the item so Chrome itself rejects the write with a real runtime.lastError.
+  chrome.storage.sync.set = function (items, cb) {
+    this.set = realSet;
+    return realSet.call(this, { ...items, obr_settings: { ...items.obr_settings, padding: 'x'.repeat(9000) } }, cb);
+  };
+  return chrome.i18n.getMessage('optSaveFailed');
+});
+
+for (const sameRow of [false, true]) {
+  test(`a failed rename rolls back only its own draft, keeping new text in ${sameRow ? 'the same' : 'another'} row`, async ({ page, extensionId }) => {
+    await page.goto(optionsUrl(extensionId));
+    const rules = [{ match: 'a.test', mode: 'text' }, { match: 'other.test', mode: 'images' }];
+    await page.evaluate(siteRules => chrome.storage.sync.set({ obr_settings: { siteRules } }), rules);
+    await openSections(page);
+    const failedText = await failNextSettingsWrite(page);
+    await page.evaluate(() => {
+      chrome.permissions.contains = (_, cb) => { window.finishCheck = () => cb(false); };
+    });
+    const inputs = page.locator('#sites .site-pat-input');
+    await inputs.first().fill('b.test');
+    await inputs.first().press('Enter');
+    const draft = sameRow ? inputs.first() : inputs.last();
+    await draft.fill('newer.test');
+    await page.evaluate(() => window.finishCheck());
+    await expect(page.locator('#saved')).toHaveText(failedText);
+    if (!sameRow) {
+      await expect(inputs.first()).toHaveValue('a.test');
+      await expect(page.locator('#sites .pick-revert').first()).toBeHidden();
+    }
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue('newer.test');
+    expect((await storedRaw(page)).siteRules).toEqual(rules);
+  });
+}
+
 // The site access goes back only once the rule write has landed: a refused write leaves the
 // rule auto in storage, and it still needs its access.
 test('unchecking Auto-open when the settings write fails keeps the site access', async ({ page, extensionId }) => {
@@ -487,17 +615,42 @@ test('unchecking Auto-open when the settings write fails keeps the site access',
   await stubGrants(page, ['*://keep.test/*', '*://www.keep.test/*']);
   await page.reload();
   await openSections(page);
-  const failedText = await page.evaluate(() => {
-    const realSet = chrome.storage.sync.set;
-    // Oversize the item so Chrome itself rejects the write with a real runtime.lastError.
-    chrome.storage.sync.set = function (items, cb) {
-      return realSet.call(this, { ...items, obr_settings: { ...items.obr_settings, padding: 'x'.repeat(9000) } }, cb);
-    };
-    return chrome.i18n.getMessage('optSaveFailed');
-  });
+  const failedText = await failNextSettingsWrite(page);
   await page.locator('.site-row .site-auto input').click();
   await expect(page.locator('#saved')).toHaveText(failedText);
+  await expect(page.locator('.site-row .site-auto input')).toBeChecked();
+  // A later successful edit must not silently commit the failed one.
+  await page.fill('#siteHost', 'other.test');
+  await page.click('#siteAddBtn');
+  await expect.poll(async () => (await storedRaw(page)).siteRules).toEqual([
+    { match: 'keep.test', mode: 'auto', auto: true }, { match: 'other.test', mode: 'auto' },
+  ]);
   expect(await page.evaluate(() => window.__granted)).toEqual(['*://keep.test/*', '*://www.keep.test/*']);
+});
+
+test('adding a rule after a failed initial read keeps rules missing from the editor', async ({ page, extensionId }) => {
+  await page.goto(optionsUrl(extensionId));
+  const existing = { match: 'old.test', mode: 'text' };
+  await page.evaluate(rule => chrome.storage.sync.set({ obr_settings: { siteRules: [rule] } }), existing);
+  await page.addInitScript(() => {
+    const sync = chrome.storage.sync;
+    const get = sync.get;
+    sync.get = function (key, cb) {
+      if (key !== 'obr_settings') return get.call(this, key, cb);
+      this.get = get;
+      throw new Error('one failed settings read');
+    };
+  });
+  await page.reload();
+  await openSections(page);
+  await expect(page.locator('#sites .site-empty')).toBeVisible();
+  expect((await storedRaw(page)).siteRules).toEqual([existing]);
+  await page.fill('#siteHost', 'new.test');
+  await page.click('#siteAddBtn');
+  await expect.poll(async () => (await storedRaw(page)).siteRules).toEqual([
+    existing, { match: 'new.test', mode: 'auto' },
+  ]);
+  await expect(page.locator('#sites .site-row')).toHaveCount(2);
 });
 
 test('reset to defaults hands back the site access its auto-open rules used', async ({ page, extensionId }) => {

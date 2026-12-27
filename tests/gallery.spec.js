@@ -1126,6 +1126,24 @@ test.describe('gallery downloads', () => {
     expect(fetchMsg.urls).toHaveLength(6); // all collected images
   });
 
+  test('ZIP names stay distinct when a suffix is also a filename, in either order', async ({ page }, testInfo) => {
+    const names = ['photo.jpg', 'photo.jpg', 'PHOTO-1.jpg', 'tile-1.jpg', 'tile.jpg', 'tile.jpg'];
+    await page.evaluate((names) => {
+      OBR.fetchPictures = (urls, use) => Promise.all(urls.map((_, i) =>
+        use(new Uint8Array([i]), new URL('/' + i + '/' + names[i], location.href).href)));
+      OBR.saveBlob = (blob) => { window.archive = blob; };
+    }, names);
+    await clickInGallery(page, '.selall-cb');
+    await clickInGallery(page, '.dl-zip');
+    await page.waitForFunction(() => window.archive);
+    const zip = testInfo.outputPath('images.zip');
+    fs.writeFileSync(zip, Buffer.from(await page.evaluate(async () => [...new Uint8Array(await window.archive.arrayBuffer())])));
+    const entries = execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' }).trim().split('\n');
+    expect(entries).toHaveLength(names.length);
+    expect(new Set(entries.map((name) => name.toLowerCase())).size).toBe(names.length);
+    entries.forEach((name, i) => expect([...execFileSync('unzip', ['-p', zip, name])]).toEqual([i]));
+  });
+
   test('the ZIP anchor never enters the page DOM', async ({ page }) => {
     // The blob URL saveBlob mints belongs to the PAGE's origin, so an <a download>
     // carrying it in the page's light DOM is a readable handle on an archive the worker
@@ -2068,10 +2086,12 @@ test.describe('lazy / late images', () => {
     await page.evaluate(() => globalThis.OBR.saveSettings({ galleryAutoLoad: false }));
     await page.evaluate(() => globalThis.OBR.openGallery());
     await expect.poll(() => galleryState(page).then((s) => s.tiles)).toBe(3);
-    const tileSrcs = await page.locator('#obr-gallery-host >> .tile img').evaluateAll((els) => els.map((e) => e.getAttribute('src')));
-    expect(tileSrcs[0]).toMatch(/c=real$/);
-    expect(tileSrcs[1]).toMatch(/c=set$/);
-    expect(tileSrcs[2]).toMatch(/c=gray$/);
+    // A tile exists before its srcset has loaded. settlePick replaces the fallback
+    // GIF with the chosen file on load, so check the final sources of all three.
+    const tiles = page.locator('#obr-gallery-host .tile img');
+    await expect.poll(() => tiles.evaluateAll((els) => els.map((e) => e.getAttribute('src')))).toEqual([
+      expect.stringMatching(/c=real$/), expect.stringMatching(/c=set$/), expect.stringMatching(/c=gray$/),
+    ]);
   });
 
   // Pictures whose URL only the page's own loader knows (built in script from an id), one per
@@ -2392,6 +2412,23 @@ test.describe('lazy / late images', () => {
     // Give any in-flight sweep step time to (not) clobber the restored position.
     await page.evaluate(() => new Promise((r) => setTimeout(r, 600)));
     expect(await page.evaluate(() => window.scrollY)).toBe(0); // restored, not left mid-sweep
+  });
+
+  test('an interrupted Load all cannot scroll a reopened gallery or block the next scan', async ({ page }) => {
+    await openManual(page);
+    await page.evaluate(async () => {
+      const old = OBR._galleryRescan();
+      OBR.closeGallery();
+      document.getElementById('obr-gallery-host').remove();
+      await OBR.openGallery();
+      await old;
+    });
+    await expect(page.locator('#obr-gallery-host .rescan')).toBeVisible();
+    await expect(page.locator('#obr-gallery-host .rescan')).toBeEnabled();
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect((await galleryState(page)).tiles).toBe(4);
+    await page.evaluate(() => OBR._galleryRescan());
+    expect((await galleryState(page)).tiles).toBe(10);
   });
 
   // Regression: an infinite-scroll page that keeps GROWING but mounts no new gallery
@@ -2862,6 +2899,67 @@ test.describe('gallery image filter', () => {
     return new Promise((res) => { img.onload = () => res(img.src); });
   }, query || '?v=1');
 
+  for (const action of ['Hide', 'Unhide']) {
+    test(`${action} at the site limit keeps the picture and all saved rules unchanged`, async ({ page }) => {
+      const url = await addServedImg(page);
+      const seed = await page.evaluate(async (unhide) => {
+        if (unhide) document.getElementById('served-img').className = 'avatar';
+        const rules = Array.from({ length: OBR.HIDDEN_PER_HOST_MAX }, (_, i) => 'css:.old-' + i);
+        await OBR.saveHidden(OBR.normalizeHost(location.href), rules);
+        return rules;
+      }, action === 'Unhide');
+      await openGallery(page);
+      expect(await page.evaluate(() => OBR._galleryHiddenPatterns())).toEqual(seed);
+      if (action === 'Unhide') {
+        await clickInGallery(page, '.hidden-toggle');
+        await clickInGallery(page, '.tile-is-hidden .tile-unhide');
+      } else {
+        await clickInGallery(page, `.tile:has(img[src="${url}"]) .tile-hide`);
+        await page.locator('#obr-gallery-host .hm-opt').filter({ hasText: 'Just this image' }).click();
+      }
+      await expect.poll(() => galleryState(page).then((s) => s.status)).toBe("Couldn't save — try again");
+      expect((await galleryState(page)).tiles).toBe(7);
+      expect(await page.evaluate(() => OBR._galleryHiddenPatterns())).toEqual(seed);
+      expect(await page.evaluate(() => OBR.loadHidden(OBR.normalizeHost(location.href)))).toEqual(seed);
+    });
+  }
+
+  test('a Hide confirmed under the lightbox keeps Download on the displayed picture', async ({ page }) => {
+    const url = await addServedImg(page);
+    await openGallery(page);
+    await page.evaluate(() => {
+      const edit = OBR.editHidden;
+      OBR.editHidden = (...args) => new Promise((done) => { window.finishHide = () => done(edit(...args)); });
+      document.images[0].classList.add('first-photo');
+      window.save = OBR._galleryHide('css:img.first-photo');
+    });
+    await clickInGallery(page, '.tile[href="' + url + '"]');
+    await page.evaluate(() => { window.finishHide(); return window.save; });
+    await clickInGallery(page, '.lb-dl');
+    expect(await sentMessages(page)).toContainEqual(expect.objectContaining({ type: 'obr-download-one', url }));
+    await page.keyboard.press('Escape');
+    expect((await galleryState(page)).tiles).toBe(6);
+    await clickInGallery(page, '.tile[data-idx="0"]');
+    const first = page.locator('#obr-gallery-host .lb-thumb').first();
+    expect(await first.getAttribute('src')).toBe(await page.locator('#obr-gallery-host .lb-img').getAttribute('src'));
+  });
+
+  test('a hide retried after Options freed a slot uses the remaining rules', async ({ page }) => {
+    const url = await addServedImg(page);
+    const old = await page.evaluate(() => Array.from({ length: OBR.HIDDEN_PER_HOST_MAX }, (_, i) => 'css:.old-' + i));
+    const replace = (rules) => page.evaluate((r) => OBR.saveHidden(OBR.normalizeHost(location.href), r), rules);
+    const hide = () => page.evaluate((u) => OBR._galleryHide(OBR.hiddenTarget(u)), url);
+    await replace(old);
+    await openGallery(page);
+    await hide();
+    expect((await galleryState(page)).status).toBe("Couldn't save — try again");
+    await replace(old.slice(1));
+    await hide();
+    expect(await galleryState(page)).toMatchObject({ tiles: 6, status: '' });
+    const saved = await page.evaluate(() => OBR.loadHidden(OBR.normalizeHost(location.href)));
+    expect(saved).toEqual([...old.slice(1), new URL(url).hostname + '/pic.png']);
+  });
+
   test('⊘ Hide drops the image + persists per-site; reveal→unhide restores it', async ({ page }) => {
     const url = await addServedImg(page);
     await openGallery(page);
@@ -2879,12 +2977,12 @@ test.describe('gallery image filter', () => {
     await expect.poll(() => page.evaluate(() => globalThis.OBR._galleryHiddenPatterns().length)).toBe(0);
   });
 
-  test('a count taken while the gallery is open keeps its Hide rules, saved or not', async ({ page }) => {
+  test('a count taken while the gallery is open keeps its visible filter', async ({ page }) => {
     const url = await addServedImg(page);
     await openGallery(page);
     await page.evaluate((u) => globalThis.OBR._galleryHide(globalThis.OBR.hiddenTarget(u)), url);
     await expect.poll(() => galleryState(page).then((s) => s.tiles)).toBe(6);
-    // Storage that has not caught up with that Hide yet: reloading from it would drop the Hide.
+    // Another view cleared the rule. A count must still reflect the current grid.
     await page.evaluate(() => {
       globalThis.OBR.loadHidden = () => Promise.resolve([]);
       return globalThis.OBR._loadImageFilter();

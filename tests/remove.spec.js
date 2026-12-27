@@ -651,6 +651,19 @@ test.describe('⊘ Remove: the rest of the reader', () => {
     expect(await page.evaluate(() => [...document.getElementById('obr-host').shadowRoot.querySelectorAll('[data-act="remove"]')].every((b) => b.hidden))).toBe(true);
     await page.keyboard.press('x');
     expect(await pageShows(page)).toBe(false);
+
+    // An Options edit still belongs to the site. It reaches a later Pick and the full page.
+    await page.evaluate(() => OBR.saveRemoved(location.hostname, ['css:.partner-card', 'css:.signup-box']));
+    expect(await shown(page)).toBe('P3 CARD-ONE P4');
+    await clickReaderAction(page, 'pick');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Enter');
+    const kept = 'P1 P2 Also: The P3 P4 P5 P6 Also: A P7 P8';
+    await expect.poll(() => shown(page)).toBe(kept);
+    await clickStatusAction(page, 'save');
+    await clickStatusAction(page, 'fullpage');
+    await expect.poll(() => readStatus(page).then((s) => s.label)).toBe('3 removed');
+    expect(await shown(page)).toBe(kept);
   });
 
   test('rules reach a saved pick and the whole page alike', async ({ page }) => {

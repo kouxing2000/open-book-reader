@@ -571,23 +571,24 @@
   }
 
   /* ------------------------------------------------ per-site rules */
-  // Local mirror of settings.siteRules; always read-modify-WRITE a fresh clone (settings.js
-  // shallow-merges, so a new array replaces the saved rules wholesale).
+  // Only the committed rules are displayed. A read failure or an edit in another tab can
+  // leave this list incomplete, so every edit targets a pattern in the queued, fresh read.
   let rules = [];
-  const cloneRules = () => JSON.parse(JSON.stringify(rules || []));
 
-  // Every rule edit on this page saves here, and so hands back the site access the edit leaves
-  // unused (OBR.releaseRuleChange) — only AFTER the write is known to have landed. A release
-  // running beside a failed write would report a green toast over "Save failed", with the rule
-  // still auto in storage and its permission gone. `then` receives the save's success boolean.
-  function persistRules(next, then) {
-    const before = rules;
-    rules = next;
-    OBR.saveSettings({ siteRules: next }).then((ok) => {
+  function persistRules(match, edit) {
+    let before, after;
+    return OBR.updateSettings((raw) => {
+      after = raw.siteRules;
+      const rule = after.find((r) => r.match === match);
+      if (match && !rule) return false; // removed or renamed while a prompt was open
+      before = after.map((r) => ({ ...r }));
+      return edit(rule, after);
+    }).then((ok) => {
+      if (ok) rules = after;
+      renderSites(true); // restore controls on failure, retain drafts in other rows
       flashSaved(ok);
-      const saved = ok !== false;
-      if (then) then(saved);
-      if (saved) OBR.releaseRuleChange(before, next).then(reportRelease);
+      if (ok) OBR.releaseRuleChange(before, after).then(reportRelease);
+      return ok;
     });
   }
 
@@ -623,7 +624,7 @@
   // <all_urls> grant the per-site removal is a no-op, and claiming "removed" then would lie.
   // Rules whose host part can't form a Chrome match pattern (a mid-host `*`) can't auto-open:
   // disabled box + a title explaining why.
-  function autoCheckbox(rule, onCommit) {
+  function autoCheckbox(rule) {
     const label = document.createElement('label');
     label.className = 'site-auto';
     const cb = document.createElement('input');
@@ -638,12 +639,9 @@
     } else {
       label.title = OBR.t('optAutoHint');
       cb.addEventListener('change', () => {
-        // Persist the flag, then let the caller refresh the row's plain-English gloss.
-        // `after` receives the save's success boolean (see persistRules).
-        const commit = (on, after) => persistRules(
-          OBR.setRuleAuto(cloneRules(), rule.match, on),
-          (saved) => { if (onCommit) onCommit(on); if (after) after(saved); }
-        );
+        const commit = (on) => persistRules(rule.match, (current) => {
+          if (on) current.auto = true; else delete current.auto;
+        });
         if (!cb.checked) { commit(false); return; } // persistRules releases once the write lands
         // Don't ask for access we already have. A broad all-sites grant (from a picture prompt)
         // already covers this site, and requesting anyway makes Chrome record a REDUNDANT
@@ -682,14 +680,6 @@
     if (rule.auto === true) act = specificMode ? OBR.t('optRuleActAutoMode', [modeName]) : OBR.t('optRuleActAutoSmart');
     else act = specificMode ? OBR.t('optRuleActManualMode', [modeName]) : OBR.t('optRuleActManualSmart');
     return scope + ' · ' + act;
-  }
-
-  // Deleting a rule releases its site permission too (persistRules), on the same terms as
-  // unchecking Auto-open: otherwise the grant outlives the only thing that asked for it.
-  function removeRule(i) {
-    const next = cloneRules();
-    next.splice(i, 1);
-    persistRules(next, renderSites);
   }
 
   // Report a release + refresh the card. `null` = we deliberately kept the grant for a sibling
@@ -749,18 +739,28 @@
     });
   }
 
-  function renderSites() {
+  // During a sync update, keep controls for surviving keys in place so an edit or a save
+  // elsewhere cannot discard a draft, its selection or its revert target.
+  function keepRows(wrap, keys, reuse) {
+    const rows = new Map();
+    for (const row of Array.from(wrap.children)) {
+      const key = row.dataset.ruleMatch || row.dataset.pickHost;
+      if (reuse && keys.includes(key)) rows.set(key, row);
+      else row.remove();
+    }
+    return rows;
+  }
+
+  function renderSites(reuse = false) {
     const wrap = document.getElementById('sites');
-    wrap.textContent = '';
-    // Keep each rule's ORIGINAL index (removeRule / mode-change splice by index) when the
-    // site filter hides the rest. A rule matches the filtered site if its glob would apply.
-    let list = rules.map((rule, i) => ({ rule, i }));
-    if (filterSite) list = list.filter(({ rule }) =>
+    let list = rules;
+    if (filterSite) list = list.filter((rule) =>
       // Show a rule if its glob matches the site host (whole-site / subdomain rules) OR its
       // pattern's host-part equals the site (so PATH-scoped rules like `host/blog/*` show too —
       // filterSite is always a bare host, which `host/blog/*` wouldn't otherwise match).
       OBR.matchSiteRule('http://' + filterSite + '/', [rule])
       || OBR.normalizeHost(String(rule.match).split('/')[0]) === filterSite);
+    const rows = keepRows(wrap, list.map((r) => r.match), reuse);
     if (!list.length) {
       const empty = document.createElement('div');
       empty.className = 'site-empty';
@@ -769,7 +769,14 @@
       renderFocus();
       return;
     }
-    list.forEach(({ rule, i }) => {
+    list.forEach((rule, i) => {
+      const existing = rows.get(rule.match);
+      if (existing) {
+        existing.querySelector('.site-mode').value = rule.mode;
+        existing.querySelector('.site-auto input').checked = rule.auto === true;
+        existing.querySelector('.site-sub').textContent = ruleSummary(rule);
+        return;
+      }
       const row = document.createElement('div');
       row.className = 'site-row';
       row.dataset.ruleMatch = String(rule.match || ''); // lets refreshPausedLines find its rule
@@ -779,17 +786,6 @@
       const sub = document.createElement('div');
       sub.className = 'site-sub';
       sub.textContent = ruleSummary(rule);
-
-      // Auto-open needs a site permission that lives outside our settings and can be revoked
-      // without us (chrome://extensions, the Site access card). Checking it is async, so patch
-      // the row when it resolves rather than blocking this synchronous render — same shape as
-      // patCommit's check. The stored `auto` flag is deliberately KEPT (background.js re-arms
-      // the sentinel if the permission comes back), so the box stays checked and only the
-      // gloss tells the truth: on, but paused.
-      if (rule.auto === true) {
-        const gOrigins = OBR.originsForRule(rule.match);
-        if (gOrigins.length) permsContains(gOrigins).then((has) => { if (!has) markPaused(row, gOrigins); });
-      }
 
       // Editable URL pattern — mirrors the saved-pick selector editor (live ✓/✗, ↶ revert,
       // Esc to cancel). Committing renames the rule's `match`, so you can refine a whole-site
@@ -807,7 +803,7 @@
       // A pattern is invalid if it can't normalize OR it duplicates ANOTHER rule's `match`
       // (editing A to equal B would shadow-collide — matchSiteRuleEx keeps only the first —
       // and leave two identical, independently-editable rows). addRule dedups too.
-      const patCollides = (norm) => rules.some((r, j) => j !== i && String(r.match || '') === norm);
+      const patCollides = (norm) => norm !== original && rules.some((r) => r.match === norm);
       const patValidity = () => {
         const v = pat.value.trim();
         const norm = v ? OBR.normalizePattern(v) : '';
@@ -819,27 +815,22 @@
       };
       const patRefresh = () => { patValidity(); revert.style.display = pat.value.trim() === original ? 'none' : ''; };
       const patCommit = () => {
-        const norm = OBR.normalizePattern(pat.value);
+        const draft = pat.value;
+        const norm = OBR.normalizePattern(draft);
         if (!norm || norm === original) { pat.value = norm || original; patRefresh(); return; } // empty/broken/unchanged
         if (patCollides(norm)) { patRefresh(); return; } // duplicate of another rule — keep ✗ shown, don't persist
-        const next = cloneRules();
-        next[i] = Object.assign({}, next[i], { match: norm });
-        const finish = () => persistRules(next, renderSites); // structural change -> full re-render
         // Origins are HOST-scoped, so a path-only edit keeps the same grant. Only a HOST
         // change (or an un-grantable pattern) can leave an auto rule ungranted — turn auto
         // OFF then, so re-checking the box runs the tested permission prompt in a click gesture.
-        if (next[i].auto === true) {
-          const origins = OBR.originsForRule(norm);
-          if (!origins.length) { delete next[i].auto; return finish(); }
-          if (chrome.permissions && chrome.permissions.contains) {
-            return chrome.permissions.contains({ origins }, (has) => {
-              void chrome.runtime.lastError;
-              if (!has) delete next[i].auto;
-              finish();
-            });
-          }
-        }
-        finish();
+        permsContains(OBR.originsForRule(norm)).then((has) => {
+          persistRules(original, (current, next) => {
+            if (next.some((r) => r.match === norm)) return false;
+            current.match = norm;
+            if (!has) delete current.auto;
+          }).then((ok) => {
+            if (!ok && pat.value === draft) { pat.value = original; patRefresh(); }
+          });
+        });
       };
       pat.addEventListener('input', patRefresh);
       pat.addEventListener('change', patCommit); // blur / Enter when the value changed
@@ -852,30 +843,26 @@
 
       const mode = modeSelect(rule.mode);
       mode.addEventListener('change', () => {
-        const next = cloneRules();
-        next[i] = Object.assign({}, next[i], { mode: mode.value });
-        persistRules(next);
-        sub.textContent = ruleSummary(next[i]);
+        const value = mode.value;
+        persistRules(original, (current) => { current.mode = value; });
       });
 
-      // persistRules sets rules = next before this runs, so rules[i] carries the latest MODE
-      // (from an in-place mode change this row) as well as the new auto flag — read it rather
-      // than rebuild from the stale render-time `rule`, which would repaint an old mode.
-      const auto = autoCheckbox(rule, () => {
-        sub.textContent = ruleSummary(rules[i]);
-      });
+      const auto = autoCheckbox(rule);
 
       const remove = document.createElement('button');
       remove.className = 'ghost site-remove'; remove.textContent = '✕'; remove.title = OBR.t('optRemove');
-      remove.addEventListener('click', () => removeRule(i));
+      remove.addEventListener('click', () => persistRules(original, (current, next) => {
+        next.splice(next.indexOf(current), 1);
+      }));
 
       const top = document.createElement('div');
       top.className = 'site-top';
       top.append(pat, mark, revert, mode, auto, remove);
 
       row.append(top, sub);
-      wrap.appendChild(row);
+      wrap.insertBefore(row, wrap.children[i] || null);
     });
+    refreshPausedLines();
     renderFocus();
   }
 
@@ -885,15 +872,15 @@
     if (!match) return;
     const modeVal = document.getElementById('siteMode').value;
     const autoCb = document.getElementById('siteAuto');
-    const finish = (auto) => {
-      const next = cloneRules();
+    const finish = (auto) => persistRules(null, (_, next) => {
       const existing = next.find((r) => r.match === match); // update in place if same pattern
       if (existing) { existing.mode = modeVal; if (auto) existing.auto = true; }
       else { const r = { match, mode: modeVal }; if (auto) r.auto = true; next.push(r); }
-      persistRules(next, renderSites);
+    }).then((ok) => {
+      if (!ok || OBR.normalizePattern(input.value) !== match) return;
       input.value = '';
       if (autoCb) autoCb.checked = false;
-    };
+    });
     if (autoCb && autoCb.checked) {
       // Auto-open needs the site permission; a denied prompt (or an un-grantable
       // pattern) still adds the rule, just without the auto flag — the row's checkbox
@@ -916,12 +903,12 @@
   // they're created in the reader.
   let picks = {}; // { host: { sel, t } }
 
-  function renderPicks() {
+  function renderPicks(previous) {
     renderFocus(); // keep the "focus on a site" list in sync with pick hosts
     const wrap = document.getElementById('picks');
-    wrap.textContent = '';
     let hosts = Object.keys(picks).sort();
     if (filterSite) hosts = hosts.filter((h) => h === filterSite); // picks are keyed by exact host
+    const rows = keepRows(wrap, hosts, previous);
     const countEl = document.getElementById('picksCount');
     if (countEl) countEl.textContent = hosts.length ? '(' + hosts.length + ')' : '';
     if (!hosts.length) {
@@ -933,9 +920,18 @@
       wrap.appendChild(empty);
       return;
     }
-    hosts.forEach((host) => {
+    hosts.forEach((host, i) => {
+      const old = rows.get(host);
+      if (old) {
+        // Only replace a changed selector if the user hasn't typed a draft over it.
+        // This also keeps the original ↶ target across a successful save from this page.
+        const prior = previous[host].sel;
+        if (picks[host].sel === prior || old.querySelector('input').value.trim() !== prior) return;
+        old.remove();
+      }
       const row = document.createElement('div');
       row.className = 'pick-row';
+      row.dataset.pickHost = host;
 
       // Head line: host + remove.
       const head = document.createElement('div');
@@ -945,7 +941,7 @@
       const remove = document.createElement('button');
       remove.className = 'ghost site-remove'; remove.textContent = '✕'; remove.title = OBR.t('optRemovePick');
       remove.addEventListener('click', () => {
-        OBR.clearPick(host).then(() => { delete picks[host]; renderPicks(); flashSaved(); });
+        OBR.clearPick(host).then(flashSaved);
       });
       head.append(h, remove);
 
@@ -979,10 +975,20 @@
       };
       // Show ↶ only when the field differs from the load-time value (something to undo).
       const refresh = () => { validity(); revert.style.display = input.value.trim() === original ? 'none' : ''; };
-      const save = (v) => { picks[host].sel = v; OBR.savePick(host, v).then((ok) => { if (ok !== false) flashSaved(); }); };
+      // Blur can queue an edit just before a click on ↶. Compare with the last
+      // queued value until it settles, without treating it as a confirmed save.
+      let pending;
+      const save = (v) => {
+        if (!picks[host] || v === (pending ? pending.value : picks[host].sel)) return;
+        const edit = pending = { value: v };
+        OBR.savePick(host, v).then((ok) => {
+          if (pending === edit) pending = null;
+          flashSaved(ok);
+        });
+      };
       const commit = () => {
         const v = input.value.trim();
-        if (v && validity() && v !== (picks[host].sel || '')) save(v); // skip empty / broken / unchanged
+        if (v && validity()) save(v);
         refresh();
       };
       input.addEventListener('input', refresh);
@@ -997,7 +1003,7 @@
       });
       revert.addEventListener('click', () => {
         input.value = original;
-        if (original !== (picks[host].sel || '')) save(original); // re-persist the original
+        save(original);
         refresh();
         input.focus();
       });
@@ -1005,7 +1011,7 @@
 
       editLine.append(input, mark, revert);
       row.append(head, editLine);
-      wrap.appendChild(row);
+      wrap.insertBefore(row, wrap.children[i] || null);
     });
   }
 
@@ -1135,9 +1141,8 @@
         const remove = document.createElement('button');
         remove.className = 'ghost site-remove'; remove.textContent = '✕'; remove.title = OBR.t('optRemoveHidden');
         remove.addEventListener('click', () => {
-          const next = (hiddenMap[host] || []).filter((p) => p !== pat);
-          OBR.saveHidden(host, next).then((ok) => {
-            if (ok === false) return; // write failed (quota?) — keep the list truthful
+          OBR.editHidden(host, (pats) => pats.filter((p) => p !== pat)).then((next) => {
+            if (!next) return flashSaved(false);
             if (next.length) hiddenMap[host] = next; else delete hiddenMap[host];
             renderHidden(); flashSaved();
           });
@@ -1410,24 +1415,27 @@
       if (area === 'local' && changes[SITE_STASH] && changes[SITE_STASH].newValue) consumeStashedSite();
       if (area === 'local' && changes[PREFILL_STASH] && changes[PREFILL_STASH].newValue) consumePrefill();
       if (area === 'local' && changes[FOCUS_STASH] && changes[FOCUS_STASH].newValue) consumeFocus();
-      // Site rules can change under an open Options tab — a context-menu "Always open as…" on
-      // another tab, or a sync from another device. Without this refresh, a later edit here would
-      // write back a STALE rules array and silently drop those. Reload + re-render only when they
-      // actually differ, so our own writes don't trigger a self re-render.
+      // The event carries the committed snapshot. Another read could fail and replace
+      // the editor's live rules with defaults.
       if (area === 'sync' && changes[OBR.STORAGE_KEY]) {
-        OBR.loadSettings().then((s) => {
-          langSel.value = s.uiLanguage || ''; // picked here, in another tab, or cleared by Reset
-          applyLanguage(s.uiLanguage);
-          setFonts(s); // a font picked in a reader's Aa menu, or a list edited in another tab
-          setSiteFonts(s);
-          const next = s.siteRules || [];
-          // renderSiteAccess too: the card attributes each grant to a rule, so a rule change
-          // from another tab/device can flip a row between "for auto-open" and "unused".
-          if (JSON.stringify(next) !== JSON.stringify(rules)) { rules = next; renderSites(); renderSiteAccess(); }
-        });
+        const s = OBR.migrateSiteRules({ ...OBR.DEFAULTS, ...changes[OBR.STORAGE_KEY].newValue });
+        langSel.value = s.uiLanguage || '';
+        applyLanguage(s.uiLanguage);
+        setFonts(s);
+        setSiteFonts(s);
+        if (JSON.stringify(s.siteRules) !== JSON.stringify(rules)) {
+          rules = s.siteRules;
+          renderSites(true);
+          renderSiteAccess();
+        }
       }
       // Our own saves come back here too, already on screen: a redraw would take the caret out of
       // a list being edited.
+      if (area === 'sync' && changes[OBR.PICKS_KEY]) {
+        const previous = picks;
+        picks = changes[OBR.PICKS_KEY].newValue || {};
+        renderPicks(previous);
+      }
       if (area === 'sync' && changes[OBR.REMOVED_KEY] && !removedSaving) {
         OBR.loadRemovedMap().then((m) => {
           if (JSON.stringify(m) !== JSON.stringify(removedMap)) { removedMap = m; renderRemoved(); }

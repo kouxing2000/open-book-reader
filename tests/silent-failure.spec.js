@@ -15,7 +15,8 @@
  */
 
 import { test, expect } from './fixtures.js';
-import { gotoFixture, injectReader, ALL_FILES } from './helpers.js';
+import { gotoFixture, injectReader, injectAll, openReader, openGallery, clickInGallery,
+  turnToPicture, holdReaderChrome, ALL_FILES } from './helpers.js';
 
 /** What the user sees after a trigger — painted reality, not DOM presence. */
 function observe(page) {
@@ -132,6 +133,71 @@ test('wipe: a re-render of <html> deletes the reader host — and it puts itself
   expect(o.body).toContain('unhurried act'); // and still showing the article, not a fresh open
 });
 
+async function countNotices(page) {
+  await page.evaluate(() => {
+    const notice = OBR._notice;
+    window.noticeCalls = 0;
+    OBR._notice = (...args) => {
+      // Let repeated warnings count, but bound the DOM mutations from a broken recovery loop.
+      if (++window.noticeCalls <= 2) return notice(...args);
+    };
+  });
+}
+
+test('reopening twice after closed-host removal restores painted columns and position', async ({ page }) => {
+  await gotoFixture(page, 'article.html');
+  await injectReader(page);
+  await countNotices(page);
+  await openReader(page);
+  await page.keyboard.press('End');
+  const before = await observe(page);
+  expect(before.topmostId).toBe('obr-host');
+  expect(before.diag.cols).toBeGreaterThan(1);
+  expect(before.diag.spread).toBeGreaterThan(0);
+  const fraction = before.diag.spread * before.diag.perSpread / before.diag.cols;
+  const stored = () => page.evaluate(() => OBR.loadPosition(OBR.positionKey()));
+  await expect.poll(stored).toBeCloseTo(fraction, 5);
+
+  for (let cycle = 0; cycle < 2; cycle++) {
+    await page.evaluate(() => {
+      OBR.close();
+      document.getElementById('obr-host').remove();
+    });
+    expect((await observe(page)).diag.active).toBe(false);
+    await openText(page);
+    await page.waitForTimeout(650); // let the paint recovery and layout save run
+    const after = await observe(page);
+    expect(after.topmostId).toBe('obr-host');
+    expect(after.diag.cols).toBe(before.diag.cols);
+    expect(after.diag.spread).toBe(before.diag.spread);
+    expect(await stored()).toBeCloseTo(fraction, 5);
+  }
+  expect(await page.evaluate(() => window.noticeCalls)).toBe(0);
+});
+
+test('a second open-host removal retires the reader, unlocks the page and warns once', async ({ page }) => {
+  await gotoFixture(page, 'hostile-page.html');
+  await injectReader(page);
+  await countNotices(page);
+  await openText(page);
+  expect((await observe(page)).topmostId).toBe('obr-host');
+  expect((await observe(page)).scrollLocked).toBe(true);
+
+  const removeHost = () => page.evaluate(() => document.getElementById('obr-host').remove());
+  await removeHost();
+  await expect.poll(() => observe(page).then((o) => o.topmostId)).toBe('obr-host');
+
+  await removeHost();
+  await expect.poll(() => page.evaluate(() => window.noticeCalls)).toBeGreaterThan(0);
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(await page.evaluate(() => window.noticeCalls)).toBe(1);
+  expect(await noticeText(page)).not.toBe('');
+  const after = await observe(page);
+  expect(after.readerAttached).toBe(false);
+  expect(after.diag.active).toBe(false);
+  expect(after.scrollLocked).toBe(false);
+});
+
 test('iframe: the reader opens on the page chrome — visible, but wrong and unflagged', async ({ page }) => {
   await gotoFixture(page, 'hostile-page.html?mode=iframe');
   await injectReader(page);
@@ -189,4 +255,112 @@ test('image-heavy post: the toolbar icon opens the GALLERY, which reads as "no r
   await page.evaluate(() => globalThis.OBR.toggleGallery());
   await openText(page);
   expect((await observe(page)).topmostId).toBe('obr-host');
+});
+
+async function focusPageButton(page) {
+  await page.evaluate(() => {
+    const controls = document.createElement('nav');
+    controls.innerHTML = '<button id="page-first">Page A</button><button id="page-next">Page B</button>';
+    document.body.prepend(controls);
+    window.pageActivations = [];
+    controls.addEventListener('click', (event) => window.pageActivations.push(event.target.id));
+    controls.firstElementChild.focus();
+  });
+  await expect(page.locator('#page-first')).toBeFocused();
+}
+
+const focusedHost = (page) => page.evaluate(() => document.activeElement.id);
+
+for (const { mode, fixture, host, open } of [
+  { mode: 'reader', fixture: 'article.html', host: 'obr-host', open: openReader },
+  { mode: 'gallery', fixture: 'images.html', host: 'obr-gallery-host', open: openGallery },
+]) {
+  test(`${mode} owns keyboard focus until Escape returns it to the page`, async ({ page }) => {
+    await gotoFixture(page, fixture);
+    await injectAll(page);
+    await focusPageButton(page);
+    await open(page);
+    expect((await observe(page)).topmostId).toBe(host);
+    if (mode === 'reader') await holdReaderChrome(page);
+    await page.keyboard.press('Tab');
+    const tabOwner = await focusedHost(page);
+    if (tabOwner !== host) {
+      await page.keyboard.press('Enter');
+      expect(await page.evaluate(() => window.pageActivations)).toEqual([]);
+    }
+    expect(tabOwner).toBe(host);
+
+    // Walk the actual tab order until it cycles, without assuming which control is first.
+    const active = () => page.evaluateHandle((id) => document.getElementById(id).shadowRoot.activeElement, host);
+    const first = await active();
+    expect(await first.evaluate((node) => node?.tabIndex >= 0)).toBe(true);
+    let previous;
+    for (let i = 0; i < 60; i++) {
+      previous = await active();
+      await page.keyboard.press('Tab');
+      expect(await focusedHost(page)).toBe(host);
+      if (await first.evaluate((node) => node.getRootNode().activeElement === node)) break;
+      await previous.dispose();
+      previous = undefined;
+    }
+    expect(previous).toBeDefined();
+    await page.keyboard.press('Shift+Tab');
+    expect(await previous.evaluate((node) => node !== null && node.getRootNode().activeElement === node)).toBe(true);
+    await page.keyboard.press('Tab');
+    expect(await first.evaluate((node) => node.getRootNode().activeElement === node)).toBe(true);
+
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#page-first')).toBeFocused();
+
+    // Enter may legitimately activate a mode switch in the toolbar.
+    await open(page);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    expect(await page.evaluate(() => window.pageActivations)).toEqual([]);
+  });
+}
+
+test('reader picker and zoom keep Tab within the active surface', async ({ page }) => {
+  await gotoFixture(page, 'long-picture.html');
+  await injectAll(page);
+  await focusPageButton(page);
+  await openReader(page);
+
+  await page.keyboard.press('i');
+  await expect(page.locator('#obr-pick-host .obr-pickbar')).toBeVisible();
+  await page.keyboard.press('Tab');
+  expect(await focusedHost(page)).toBe('obr-pick-host');
+  await page.keyboard.press('Escape');
+  expect(await focusedHost(page)).toBe('obr-host');
+
+  const picture = await turnToPicture(page, 'Linked photo');
+  await page.mouse.click((picture.left + picture.right) / 2, (picture.top + picture.bottom) / 2);
+  const zoom = page.locator('#obr-host .obr-zoom');
+  await expect(zoom).toBeVisible();
+  await page.keyboard.press('Tab');
+  expect(await zoom.evaluate((node) => {
+    const focus = node.getRootNode().activeElement;
+    return focus === node || node.contains(focus);
+  })).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(zoom).toBeHidden();
+  expect(await focusedHost(page)).toBe('obr-host');
+});
+
+test('gallery lightbox keeps Tab within the big view', async ({ page }) => {
+  await gotoFixture(page, 'images.html');
+  await injectAll(page);
+  await focusPageButton(page);
+  await openGallery(page);
+  await clickInGallery(page, '.tile >> nth=0');
+  const lightbox = page.locator('#obr-gallery-host .lb');
+  await expect(lightbox).toBeVisible();
+  await page.keyboard.press('Tab');
+  expect(await lightbox.evaluate((node) => {
+    const focus = node.getRootNode().activeElement;
+    return focus === node || node.contains(focus);
+  })).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(lightbox).toBeHidden();
+  expect(await focusedHost(page)).toBe('obr-gallery-host');
 });

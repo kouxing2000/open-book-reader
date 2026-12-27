@@ -1384,6 +1384,57 @@ test('resumes the saved reading position when reopened on the same article', asy
   expect(back.translateX).toBe(left.translateX);
 });
 
+for (const action of ['fullpage', 'clear']) {
+  test(`leaving a saved pick via ${action} resumes the whole article before any page turn`, async ({ page }) => {
+    await page.evaluate(async () => {
+      await OBR.savePosition(OBR.positionKey(), 0.66);
+      await OBR.savePick(OBR.normalizeHost(location.href), 'article');
+    });
+    await openReader(page);
+    expect((await readState(page)).translateX).toBe(0);
+    await clickStatusAction(page, action);
+    await expect.poll(() => page.evaluate(() => OBR._diagReader().spread)).toBeGreaterThan(0);
+    const resumed = await readState(page);
+    expect(Math.abs(progress(resumed) - 0.66)).toBeLessThanOrEqual(1 / resumed.totalColumns);
+    await page.evaluate(() => OBR.close());
+    await expect.poll(() => page.evaluate(() => OBR.loadPosition(OBR.positionKey()))).toBeCloseTo(progress(resumed));
+    expect(await page.evaluate(() => OBR.loadPosition(OBR.positionKey() + '#pick'))).toBe(0);
+  });
+}
+
+test('returning from a pick keeps the latest turn even if an earlier close saved a different page', async ({ page }) => {
+  await openReader(page);
+  await page.evaluate(() => OBR.close());
+  await openReader(page);
+  await page.keyboard.press('End');
+  const latest = progress(await readState(page));
+  expect(latest).toBeGreaterThan(0);
+  await clickReaderAction(page, 'pick');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await clickStatusAction(page, 'save');
+  await expect.poll(() => readStatus(page).then((s) => s.acts)).toContain('fullpage');
+  await clickStatusAction(page, 'fullpage');
+  await expect.poll(() => readState(page).then(progress)).toBeCloseTo(latest);
+  await page.evaluate(() => OBR.close());
+  await expect.poll(() => storedFraction(page)).toBeCloseTo(latest);
+});
+
+test('a new saved pick remembers turns on its very first read', async ({ page }) => {
+  await openReader(page);
+  await clickReaderAction(page, 'pick');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await clickStatusAction(page, 'save');
+  await expect.poll(() => readStatus(page).then((s) => s.acts)).toContain('fullpage');
+  await page.keyboard.press('End');
+  const f = progress(await readState(page));
+  expect(f).toBeGreaterThan(0);
+  await page.evaluate(() => OBR.close());
+  await expect.poll(() => page.evaluate(() => OBR.loadPosition(OBR.positionKey() + '#pick'))).toBeCloseTo(f);
+  expect(await page.evaluate(() => OBR.loadPosition(OBR.positionKey()))).toBe(0);
+});
+
 test('threads one pathname apart only by their query keep separate reading positions', async ({ page }) => {
   // Query-routed sites put every thread on one pathname (news.ycombinator.com/item?id=, phpBB
   // viewtopic.php?t=). A fresh visit to a page at its top takes the saved position as the better
@@ -1637,6 +1688,85 @@ test('closing right after a resize keeps the saved reading position', async ({ p
     'obr_positions', (d) => { const v = Object.values(d.obr_positions || {}); res(v.length ? v[0].f : null); })));
   expect(at).toBeGreaterThan(0.3);
   expect(stored).toBeCloseTo(at, 2);
+});
+
+const storedFraction = (page) => page.evaluate(() => OBR.loadPosition(OBR.positionKey()));
+
+test('font completion during Pick preserves the spread and saved position after Escape', async ({ page }) => {
+  await openReader(page);
+  await page.keyboard.press('End');
+  const before = await readState(page);
+  const fraction = progress(before);
+  expect(fraction).toBeGreaterThan(0);
+  await expect.poll(() => storedFraction(page)).toBeCloseTo(fraction, 5);
+
+  await clickReaderAction(page, 'pick');
+  await expect(page.locator('#obr-pick-host .obr-pickbar')).toBeVisible();
+  await page.evaluate(() => document.fonts.dispatchEvent(new Event('loadingdone')));
+  await page.waitForTimeout(600); // past both the media relayout and the save it can queue
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#obr-host .obr-overlay')).toBeVisible();
+
+  const after = await readState(page);
+  expect(after.totalColumns).toBe(before.totalColumns);
+  expect(progress(after)).toBeCloseTo(fraction, 5);
+  expect(await storedFraction(page)).toBeCloseTo(fraction, 5);
+  await page.evaluate(() => OBR.close());
+  await openReader(page);
+  expect(progress(await readState(page))).toBeCloseTo(fraction, 5);
+});
+
+test('closing before first layout preserves the saved position across reopen', async ({ page }) => {
+  const fraction = 0.65;
+  await page.evaluate((fraction) => OBR.savePosition(OBR.positionKey(), fraction), fraction);
+  expect(await storedFraction(page)).toBe(fraction);
+  const opened = await page.evaluate(async () => {
+    await OBR.open();
+    const shown = document.getElementById('obr-host').style.display !== 'none';
+    OBR.close(); // same task as open's completion, before its scheduled frame
+    return shown;
+  });
+  expect(opened).toBe(true);
+  await expect(page.locator('#obr-host .obr-overlay')).toBeHidden();
+  await page.waitForTimeout(600); // past the queued frame and any save it schedules
+  expect(await storedFraction(page)).toBe(fraction);
+
+  await openReader(page);
+  const resumed = await readState(page);
+  expect(resumed.totalColumns).toBeGreaterThan(1);
+  expect(progress(resumed)).toBeGreaterThan(0);
+  expect(Math.abs(progress(resumed) - fraction)).toBeLessThanOrEqual(1 / resumed.totalColumns);
+});
+
+test('a settings read that finishes after close preserves the saved position', async ({ page }) => {
+  await openReader(page);
+  await page.keyboard.press('End');
+  const fraction = progress(await readState(page));
+  expect(fraction).toBeGreaterThan(0);
+  await expect.poll(() => storedFraction(page)).toBeCloseTo(fraction, 5);
+
+  await page.evaluate(async () => {
+    const loadSettings = OBR.loadSettings;
+    const nextSettings = { ...await loadSettings(), theme: 'dark' };
+    let finishRead;
+    const pending = new Promise((resolve) => {
+      OBR.loadSettings = () => new Promise((finish) => {
+        finishRead = finish;
+        resolve();
+      });
+    });
+    try {
+      await new Promise((resolve) => chrome.storage.sync.set({ obr_settings: nextSettings }, resolve));
+      await pending;
+      OBR.close();
+      finishRead(nextSettings);
+    } finally {
+      OBR.loadSettings = loadSettings;
+    }
+  });
+  await expect(page.locator('#obr-host .obr-overlay')).toBeHidden();
+  await page.waitForTimeout(600); // past a save queued by the stale settings callback
+  expect(await storedFraction(page)).toBeCloseTo(fraction, 5);
 });
 
 test('closing after turning pages scrolls the page to the paragraph the reader is on', async ({ page }) => {
@@ -5472,6 +5602,18 @@ test.describe('back-cover colophon', () => {
     })).toEqual({ link: true, focused: true, selected: true });
   });
 
+  test('a local article can be read but has no outgoing article share actions', async ({ page }) => {
+    await page.goto(new URL('./fixtures/article.html', import.meta.url).href);
+    await injectReader(page);
+    await openReader(page);
+    expect((await readState(page)).contentText).toContain('unhurried act');
+    await page.keyboard.press('End');
+    await expect(page.locator('#obr-host .obr-colophon')).toHaveCount(1);
+    await expect(page.locator('#obr-host :is([data-act="share"], .obr-colo-share-article, .obr-endmark-share)')).toHaveCount(0);
+    expect(await page.evaluate(() => [OBR.shareableArticleUrl(location.href), OBR.sharedArticleLink(location.href, 'Local')]))
+      .toEqual([null, null]);
+  });
+
   test('the shared address drops tracking tags and the fragment; the read link round-trips', async ({ page }) => {
     const r = await page.evaluate(() => {
       const clean = OBR.shareableArticleUrl;
@@ -5484,6 +5626,7 @@ test.describe('back-cover colophon', () => {
         onlyTracking: clean('https://a.test/story?utm_campaign=z'),
         u: p.get('u'), t: p.get('t'),
         capped: new URLSearchParams(new URL(OBR.sharedArticleLink('https://a.test/', long)).hash.slice(1)).get('t').length,
+        boundary: new URLSearchParams(new URL(OBR.sharedArticleLink('https://a.test/', 'a'.repeat(199) + '📚')).hash.slice(1)).get('t'),
         noTitle: OBR.sharedArticleLink('https://a.test/', '  '),
       };
     });
@@ -5493,6 +5636,7 @@ test.describe('back-cover colophon', () => {
     expect(r.u).toBe('https://a.test/p?q=1&r=a%26b#sec');
     expect(r.t).toBe('Rock & Roll #1: 长 = 100%');
     expect(r.capped).toBe(200);
+    expect(r.boundary).toBe('a'.repeat(199));
     expect(r.noTitle).toBe('https://openbook.peach-studio.com/read#u=' + encodeURIComponent('https://a.test/'));
   });
 
@@ -5519,15 +5663,20 @@ test.describe('back-cover colophon', () => {
       cols: d.cols, perSpread: d.perSpread,
     };
   });
+  // Reader resize is debounced. Wait for the columns to have the new height before
+  // comparing them, including on a busy machine where a frame can arrive late.
+  async function atHeight(page, height) {
+    await page.setViewportSize({ width: 1280, height });
+    if (!(await page.evaluate(() => OBR._diagReader().active))) await openReader(page);
+    await expect(page.locator('#obr-host .obr-viewport')).toHaveCSS('height', (height - 52) + 'px');
+  }
   // The column parity follows the window (and the platform's fonts), so walk the height down and
   // keep every state: a rule is checked against all of them, never against the first one found.
   // `full`/`free` are the first full-spread state that kept its mark and the first free-page one.
   async function findEndings(page) {
     const all = [];
     for (let h = 800; h >= 300; h -= 16) {
-      await page.setViewportSize({ width: 1280, height: h });
-      if (!(await page.evaluate(() => OBR._diagReader().active))) await openReader(page);
-      await page.waitForTimeout(350); // the resize relayout
+      await atHeight(page, h);
       await page.keyboard.press('End');
       all.push({ h, ...(await endState(page)) });
     }
@@ -5585,8 +5734,7 @@ test.describe('back-cover colophon', () => {
     }
     expect(seen.full, 'a window height where the short text fills its spread and the mark fit').not.toBeNull();
     expect(seen.full).toMatchObject({ share: 'Share this article' });
-    await page.setViewportSize({ width: 1280, height: seen.full.h });
-    await page.waitForTimeout(350);
+    await atHeight(page, seen.full.h);
     await page.keyboard.press('End');
     await page.evaluate(() =>
       document.getElementById('obr-host').shadowRoot.querySelector('.obr-endmark-share').click());
@@ -5612,8 +5760,7 @@ test.describe('back-cover colophon', () => {
   test('the end mark never takes a page of its own', async ({ page }) => {
     await resetEngagement(page);
     const seen = await findEndings(page);
-    await page.setViewportSize({ width: 1280, height: seen.full.h });
-    await page.waitForTimeout(350);
+    await atHeight(page, seen.full.h);
     const before = await endState(page);
     expect(before.mark).toBe(true);
     // Stand in for a last page with no room left: a mark taller than any page.
@@ -5622,8 +5769,8 @@ test.describe('back-cover colophon', () => {
       st.textContent = '.obr-endmark { height: 4000px; }';
       document.getElementById('obr-host').shadowRoot.appendChild(st);
     });
-    await page.setViewportSize({ width: 1270, height: seen.full.h }); // relayout
-    await page.waitForTimeout(400);
+    await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+    await expect(page.locator('#obr-host .obr-endmark')).toHaveCount(0);
     const after = await endState(page);
     expect({ mark: after.mark, cols: after.cols }).toEqual({ mark: false, cols: before.cols });
   });
@@ -6367,7 +6514,8 @@ test.describe('letter shortcuts', () => {
     await openReader(page);
     await page.evaluate(() => {
       window.__seen = [];
-      document.body.addEventListener('keydown', (e) => window.__seen.push(e.key));
+      // Both the focused shadow host and the page body bubble to document.
+      document.addEventListener('keydown', (e) => window.__seen.push(e.key));
     });
     for (const key of ['l', 'j', 'z']) await page.keyboard.press(key);
     expect(await page.evaluate(() => window.__seen)).toEqual(['z']);

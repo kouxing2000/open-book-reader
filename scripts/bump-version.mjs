@@ -25,11 +25,13 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
+import { isDeepStrictEqual } from 'node:util';
 
 const rootDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifestPath = path.join(rootDir, 'manifest.json');
 const pkgPath = path.join(rootDir, 'package.json');
+const lockPath = path.join(rootDir, 'package-lock.json');
 const changelogPath = path.join(rootDir, 'CHANGELOG.md');
 
 const args = process.argv.slice(2);
@@ -72,9 +74,17 @@ if (cmp(next, current) <= 0) {
 
 const tag = `v${next}`;
 if (!noGit) {
-  const existing = execSync('git tag -l', { cwd: rootDir, encoding: 'utf8' }).split('\n');
+  const existing = execFileSync('git', ['tag', '-l'], { cwd: rootDir, encoding: 'utf8' }).split('\n');
   if (existing.includes(tag)) {
     console.error(`❌ Tag ${tag} already exists. Aborting.`);
+    process.exit(1);
+  }
+  // Check even optional files before deciding which ones to stamp. A pending deletion
+  // would otherwise leave the previous version's lockfile or notes in the tag.
+  const inputs = [manifestPath, pkgPath, lockPath, changelogPath].map((file) => path.basename(file));
+  const dirty = execFileSync('git', ['status', '--porcelain', '--', ...inputs], { cwd: rootDir, encoding: 'utf8' });
+  if (dirty) {
+    console.error(`Release files have pending changes. Aborting before the bump.\n${dirty}`);
     process.exit(1);
   }
 }
@@ -106,36 +116,29 @@ if (fs.existsSync(changelogPath) && !allowEmptyChangelog) {
   }
 }
 
-// Replace ONLY the top-level "version" field so the files' hand-authored
-// formatting (compact arrays etc.) is preserved — never re-serialize the whole JSON.
-const bumpField = (text, file) => {
-  const re = /("version"\s*:\s*)"\d+\.\d+\.\d+"/;
-  if (!re.test(text)) throw new Error(`No "version" field found in ${file}`);
-  return text.replace(re, `$1"${next}"`);
-};
-fs.writeFileSync(manifestPath, bumpField(manifestText, 'manifest.json'));
-fs.writeFileSync(pkgPath, bumpField(pkgText, 'package.json'));
-console.log(`✓ Version ${current} -> ${next}  (manifest.json + package.json)`);
-
-// package-lock.json mirrors package.json's version in exactly two places (the top-level
-// field and packages[""].version), both at the very top before any dependency entry. Bump
-// just those first two so the lock stops drifting behind releases — never touch dependency
-// versions further down, and never re-serialize (preserve npm's formatting).
-const lockPath = path.join(rootDir, 'package-lock.json');
-let lockStamped = false;
-if (fs.existsSync(lockPath)) {
-  let lockText = fs.readFileSync(lockPath, 'utf8');
+// Prepare every edit before writing. Preserve formatting and verify that the text
+// replacement changed exactly the intended fields, including both lockfile versions.
+const edits = new Map();
+function planVersion(file, text) {
+  const expected = JSON.parse(text);
+  const targets = file === lockPath ? [expected, expected.packages?.['']] : [expected];
+  for (const target of targets) {
+    if (target?.version !== current) throw new Error(`Expected version ${current} in ${path.basename(file)}`);
+    target.version = next;
+  }
   let seen = 0;
-  lockText = lockText.replace(/("version"\s*:\s*)"\d+\.\d+\.\d+"/g, (m, p1) => (seen++ < 2 ? `${p1}"${next}"` : m));
-  fs.writeFileSync(lockPath, lockText);
-  lockStamped = true;
-  console.log(`✓ Version ${current} -> ${next}  (package-lock.json)`);
+  const updated = text.replace(/("version"\s*:\s*)"\d+\.\d+\.\d+"/g,
+    (m, prefix) => seen++ < targets.length ? `${prefix}"${next}"` : m);
+  if (!isDeepStrictEqual(JSON.parse(updated), expected)) throw new Error(`Unexpected version fields in ${path.basename(file)}`);
+  edits.set(file, updated);
 }
+planVersion(manifestPath, manifestText);
+planVersion(pkgPath, pkgText);
+if (fs.existsSync(lockPath)) planVersion(lockPath, fs.readFileSync(lockPath, 'utf8'));
 
 // Roll CHANGELOG.md: the entries under "## [Unreleased]" become the new version's section.
 // Leaves an empty [Unreleased] on top and updates the compare link to point at the new tag.
 // (Emptiness was already gated above, before any file write.)
-let changelogStamped = false;
 if (fs.existsSync(changelogPath)) {
   let cl = fs.readFileSync(changelogPath, 'utf8');
   const today = new Date().toISOString().slice(0, 10);
@@ -149,25 +152,24 @@ if (fs.existsSync(changelogPath)) {
       (_m, label, base) =>
         `${label}${base}${tag}...HEAD\n[${next}]: ${base.replace(/\/compare\/$/, '/releases/tag/')}${tag}`
     );
-    fs.writeFileSync(changelogPath, cl);
-    changelogStamped = true;
-    console.log(`✓ CHANGELOG.md: [Unreleased] -> [${next}] (${today})`);
+    edits.set(changelogPath, cl);
   } else {
     console.warn('⚠️  CHANGELOG.md has no "## [Unreleased]" section — skipping changelog roll.');
   }
 }
+
+const files = [...edits.keys()].map((file) => path.basename(file));
+for (const [file, text] of edits) fs.writeFileSync(file, text);
+console.log(`✓ Version ${current} -> ${next}  (${files.join(', ')})`);
 
 if (noGit) {
   console.log('ℹ️  --no-git: files edited, no commit/tag created.');
   process.exit(0);
 }
 
-execSync(`git add manifest.json package.json${lockStamped ? ' package-lock.json' : ''}${changelogStamped ? ' CHANGELOG.md' : ''}`, {
-  cwd: rootDir,
-  stdio: 'inherit',
-});
-execSync(`git commit -m "chore(release): ${tag}"`, { cwd: rootDir, stdio: 'inherit' });
-execSync(`git tag -a ${tag} -m "Open Book Reader ${tag}"`, { cwd: rootDir, stdio: 'inherit' });
+// --only includes the named working-tree files and leaves other staged changes alone.
+execFileSync('git', ['commit', '--only', '-m', `chore(release): ${tag}`, '--', ...files], { cwd: rootDir, stdio: 'inherit' });
+execFileSync('git', ['tag', '-a', tag, '-m', `Open Book Reader ${tag}`], { cwd: rootDir, stdio: 'inherit' });
 
 console.log(`\n✓ Committed and tagged ${tag}.`);
 console.log(`\nNext steps — push master, wait for its CI, then push the tag to start the release:`);

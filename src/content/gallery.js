@@ -111,16 +111,19 @@
 
   // Make filenames unique by suffixing -1, -2, … on (case-insensitive) collision.
   function uniquifyNames(names) {
-    const seen = new Map();
+    const next = new Map(); // every emitted name reserves its spelling, including generated ones
     return names.map((raw) => {
       const key = raw.toLowerCase();
-      const n = seen.get(key) || 0;
-      seen.set(key, n + 1);
-      if (n === 0) return raw;
+      let n = next.get(key);
+      if (!n) { next.set(key, 1); return raw; }
       const dot = raw.lastIndexOf('.');
       const stem = dot > 0 ? raw.slice(0, dot) : raw;
       const ext = dot > 0 ? raw.slice(dot) : '';
-      return `${stem}-${n}${ext}`;
+      let name;
+      do { name = `${stem}-${n++}${ext}`; } while (next.has(name.toLowerCase()));
+      next.set(key, n);
+      next.set(name.toLowerCase(), 1);
+      return name;
     });
   }
 
@@ -134,6 +137,7 @@
   let fsBtn; // the bar's full-screen toggle (OBR.syncFullscreenBtn keeps it current)
   const syncFs = () => OBR.syncFullscreenBtn(fsBtn);
   let active = false, built = false;
+  let restoreFocus = null;
   let openedByAuto = false; // this session was sentinel-opened (tempers the chip's ask moment)
   let collected = [];        // [{url, full, w, h, ...}]; a video also carries {video: true, poster, loop}
   let images = [];           // the ones shown, in the same order: all of them, or one kind (showKind)
@@ -532,8 +536,7 @@
   // count taken before the gallery opens (the toolbar auto-pick, the reader's badge) — without
   // it the count ignores the site's Hide rules and Unhide allows.
   function loadImageFilter() {
-    // An open gallery's list is already current, and may hold a Hide whose save has not landed:
-    // reloading it from storage would drop that Hide. open() loads before it sets `active`.
+    // A count must agree with the open grid. open() loads before it sets `active`.
     if (active) return Promise.resolve();
     const h = OBR.normalizeHost ? OBR.normalizeHost(location.href) : '';
     return (OBR.loadHidden ? OBR.loadHidden(h) : Promise.resolve([]))
@@ -576,6 +579,7 @@
     return `
     :host { all: initial; }
     * { box-sizing: border-box; }
+    .wrap, .lb { outline: none; } /* only the surfaces, never their controls */
     .wrap {
       /* CSS maximum — see the note in reader.style.js: one below it loses to any site layer
          that takes the max, and the gallery then opens invisibly. */
@@ -692,7 +696,7 @@
     .tile-open:hover { background: #7c6cff; }
     .tile-open svg { width: 16px; height: 16px; }
     .tile-ctl { position: absolute; top: 8px; z-index: 2; opacity: 0; transition: opacity .12s ease; }
-    .tile:hover .tile-ctl, .tile.sel .check { opacity: 1; }
+    .tile:hover .tile-ctl, .tile-ctl:focus-visible, .tile.sel .check { opacity: 1; }
     .check { left: 8px; width: 20px; height: 20px; margin: 0; cursor: pointer; accent-color: #7c6cff; }
     .tile-dl { right: 8px; width: 30px; height: 30px; border: none; border-radius: 8px; cursor: pointer;
       color: #fff; background: rgba(20,20,24,.78); padding: 0; display: flex; align-items: center; justify-content: center; }
@@ -905,6 +909,7 @@
     rangeEl = wrap.querySelector('.range');
     autoSpeedEl = wrap.querySelector('.autospeed-in');
     lbEl = wrap.querySelector('.lb');
+    lbEl.tabIndex = -1;
     lbImg = wrap.querySelector('.lb-img');
     lbVideo = wrap.querySelector('.lb-video');
     lbCounter = wrap.querySelector('.lb-counter');
@@ -1958,7 +1963,6 @@
   function render() {
     collected = collect(true); // initial render: include the CSS background-image scan
     showKind();
-    if (lbStrip && lightboxIndex < 0) lbStrip.replaceChildren(); // rebuild the strip fresh on next open
     if (scrollerEl) scrollerEl.scrollTop = 0;
     syncSizeSlider(); // reflect the stored column count (max + value) for this screen + layout
     relayoutActive(false);
@@ -1975,9 +1979,14 @@
   }
 
   /* -------------------------------------------------- image filter (Hide) */
+  let filterPending = false;
   // Re-collect with the current filter state and re-lay-out, preserving scroll position. Used
   // after a hide / undo / unhide / reveal toggle (all infrequent, so a full re-collect is fine).
   function refreshFilter() {
+    // A Hide can finish saving after a picture opened. The viewer and its download
+    // button must keep the same index until the grid takes over again.
+    if (lightboxIndex >= 0) { filterPending = true; return; }
+    filterPending = false;
     const sy = scrollerEl ? scrollerEl.scrollTop : 0;
     // A picture that stays keeps its entry, and with it its tile (tileFor). One that turns hidden or
     // shown gets a new tile: only a hidden one carries the Unhide button. Width and height are taken
@@ -2020,7 +2029,11 @@
     }
     if (kindEl.hidden === both) { kindEl.hidden = !both; fitBar(); } // the bar's room changed
   }
-  function showKind() { syncKind(); images = collected.filter(ofKind); }
+  function showKind() {
+    syncKind();
+    images = collected.filter(ofKind);
+    lbStrip.replaceChildren(); // a filter can change the picture at every index
+  }
   function setKind(next) {
     if (!active || next === kind) return;
     // Stay about where the grid was: at the tile on top, or the first one shown after it.
@@ -2104,31 +2117,35 @@
   }
   function closeHideMenu() { if (hideMenuEl) hideMenuEl.style.display = 'none'; clearHidePreview(); }
   function hideMenuOpen() { return !!hideMenuEl && hideMenuEl.style.display === 'block'; }
-  // Persist the current pattern list. saveHidden resolves FALSE on a failed write (quota /
-  // storage unavailable) — surface it in the console instead of silently losing the hide.
-  function persistHidden() {
-    if (!galleryHost || !OBR.saveHidden) return;
-    OBR.saveHidden(galleryHost, hiddenPatterns).then((ok) => {
-      if (ok === false) { try { console.warn('[OpenBookReader] hidden-image save failed (storage quota?) — the filter applies this session only'); } catch (e) { /* */ } }
-    });
+  // The visible filter and its Undo belong to the gallery that started the save.
+  async function persistHidden(edit, added) {
+    const gen = openGen;
+    const saved = await OBR.editHidden(galleryHost, edit);
+    if (!active || gen !== openGen) return;
+    if (!saved) {
+      setStatus(OBR.t('optSaveFailed'));
+      clearStatusIn(6000);
+      return;
+    }
+    if (wrap.querySelector('.status').textContent === OBR.t('optSaveFailed')) setStatus('');
+    hiddenPatterns = saved;
+    if (added) {
+      lastHide = added;
+      revealHidden = false;
+      flashUndo();
+    } else if (lastHide && !saved.includes(lastHide)) {
+      lastHide = null;
+      hideUndo();
+    }
+    refreshFilter();
   }
   function applyHide(pattern) {
     if (!pattern) return;
-    if (!hiddenPatterns.includes(pattern)) hiddenPatterns.push(pattern);
-    lastHide = pattern;
-    persistHidden();
-    revealHidden = false;
-    refreshFilter();
-    flashUndo();
+    return persistHidden((rules) => rules.concat(pattern), pattern);
   }
   function undoLastHide() {
-    if (!lastHide) return;
-    const i = hiddenPatterns.indexOf(lastHide);
-    if (i >= 0) hiddenPatterns.splice(i, 1);
-    lastHide = null;
-    persistHidden();
-    hideUndo();
-    refreshFilter();
+    const pattern = lastHide;
+    if (pattern) return persistHidden((rules) => rules.filter((p) => p !== pattern));
   }
   // Un-hide a specific revealed image. Auto-hidden (avatar filter) → store a per-image '+'
   // allow entry; manual hides → drop every stored pattern that matches it (usually one) —
@@ -2137,20 +2154,15 @@
     if (im.auto) {
       const t = OBR.hiddenTarget && OBR.hiddenTarget(im.url);
       if (!t) return; // no stable key to allow (data: avatar) — the Options toggle remains
-      if (!hiddenPatterns.includes('+' + t)) hiddenPatterns.push('+' + t);
-    } else {
-      const imgEl = findImgFor(im.url);
-      hiddenPatterns = hiddenPatterns.filter((p) => {
-        if (typeof p === 'string' && p.startsWith('css:')) return !(imgEl && matchesCssHidden(imgEl, [p.slice(4)]));
-        if (typeof p === 'string' && p.startsWith('+')) return true; // allows are unhide state — keep
-        if (!OBR.urlMatchesHidden) return true;
-        return !(OBR.urlMatchesHidden(im.url, [p]) || (imgEl && loadedAs(imgEl).some((u) => OBR.urlMatchesHidden(u, [p]))));
-      });
+      return persistHidden((rules) => rules.concat('+' + t));
     }
-    // If this unhide removed the pattern Undo points at, retire the stale Undo button.
-    if (lastHide && !hiddenPatterns.includes(lastHide)) { lastHide = null; hideUndo(); }
-    persistHidden();
-    refreshFilter();
+    const imgEl = findImgFor(im.url);
+    return persistHidden((rules) => rules.filter((p) => {
+      if (typeof p === 'string' && p.startsWith('css:')) return !(imgEl && matchesCssHidden(imgEl, [p.slice(4)]));
+      if (typeof p === 'string' && p.startsWith('+')) return true; // allows are unhide state — keep
+      if (!OBR.urlMatchesHidden) return true;
+      return !(OBR.urlMatchesHidden(im.url, [p]) || (imgEl && loadedAs(imgEl).some((u) => OBR.urlMatchesHidden(u, [p]))));
+    }));
   }
   function toggleReveal() { revealHidden = !revealHidden; refreshFilter(); }
   function updateHiddenToggle() {
@@ -2263,6 +2275,12 @@
     clearTimeout(mergeTimer);
     hydrateTimers.forEach(clearTimeout);
     hydrateTimers = [];
+    filterPending = false;
+    if (sweeping) {
+      sweeping = allWanted = false;
+      wrap.querySelector('.rescan').disabled = false;
+      if (!busy) setStatus('');
+    }
   }
 
   /* ---- progressive hydration: load the page's lazy images on demand ----
@@ -2302,9 +2320,16 @@
   }
 
   async function hydratePage(toBottom) {
+    const gen = openGen;
     // Load all while a chunk runs (the end-of-grid chain runs them back to back for seconds):
     // stop that chunk at its next step, then sweep the whole page, rather than drop the click.
-    if (toBottom && sweeping === 'chunk') { allWanted = true; await sweepRun; allWanted = false; return hydratePage(true); }
+    if (toBottom && sweeping === 'chunk') {
+      allWanted = true;
+      await sweepRun;
+      if (gen !== openGen) return 0;
+      allWanted = false;
+      return hydratePage(true);
+    }
     if (!active || busy || sweeping) return 0;
     // Load all is explicit, so it is honoured even after "All images loaded": a loader slower than
     // the sweep can have left pictures behind, so page through the whole page again from the top.
@@ -2342,7 +2367,7 @@
         }
         window.scrollTo(0, y);
         await wait(DWELL); // let native lazy / IntersectionObserver loaders fire + mount
-        if (!active) break; // closed mid-sweep: stop scrolling so close() can restore position
+        if (gen !== openGen) return added;
         let got = mergeNewImages();
         const h1 = de.scrollHeight;
         const atBottom = y + window.innerHeight >= h1 - 2;
@@ -2351,7 +2376,7 @@
           rewaits++;
           const had = collected.length; // the page observer's own merge may collect them first
           await wait(SLOW_DWELL - DWELL);
-          if (!active) break;
+          if (gen !== openGen) return added;
           got = mergeNewImages();
           dryRewaits = collected.length > had ? 0 : dryRewaits + 1;
         }
@@ -2370,12 +2395,14 @@
     } catch (e) {
       /* ignore — partial hydration is fine */
     } finally {
+      endRun();
+    }
+    if (gen === openGen) {
       // Re-lock while the gallery is open. Once closed, close() has unlocked the page, and the
       // reader may have locked it again since: a closed gallery's sweep leaves it alone.
       if (active) de.style.overflow = 'hidden';
       sweeping = false;
       scheduleProgress(); // busy dot off; the sweep may have reached the page's end (drops the +)
-      endRun();
       // A progressive chunk that surfaced NO new images means there's nothing more to
       // pull here right now — pause auto-prefetch and let auto-scroll reach its stop
       // condition. The atBottom/no-growth check inside the loop misses the nasty case
@@ -2394,7 +2421,7 @@
       }
     }
     // The chunk may not have filled the screen, or may have found nothing with the grid's end in view.
-    if (!toBottom && active && !allWanted) setTimeout(fillAhead, 0);
+    if (!toBottom && active && !allWanted) setTimeout(() => { if (gen === openGen) fillAhead(); }, 0);
     return added;
   }
 
@@ -2629,6 +2656,7 @@
     if (lbControls) lbControls.classList.remove('is-hidden');
     clearTimeout(stripTimer);
     stripTimer = setTimeout(() => {
+      if (root.activeElement?.matches(':focus-visible') && root.activeElement.closest('.lb-slideshow, .lb-strip')) return;
       if (lbStrip) lbStrip.classList.add('is-hidden');
       if (lbControls) lbControls.classList.add('is-hidden');
     }, STRIP_IDLE_MS);
@@ -2771,6 +2799,7 @@
     showLbMedia(images[i], i, from);
     lbCounter.textContent = OBR.t('galleryLightboxCounter', [String(i + 1), String(images.length)]);
     lbEl.classList.add('open');
+    if (!lbEl.contains(root.activeElement)) lbEl.focus({ preventScroll: true });
     const multi = images.length > 1;                          // a slideshow needs >1 image
     const play = wrap.querySelector('.lb-play');
     const secs = wrap.querySelector('.lb-secs');
@@ -2840,9 +2869,11 @@
     stopLbVideo();
     lightboxIndex = -1;
     clearTimeout(stripTimer);
+    if (active && lastIdx >= 0) wrap.focus({ preventScroll: true });
     stopSlideshow();
     stopChain();
     scrollGridToIndex(lastIdx); // carry that position back so the just-viewed image is on screen
+    if (filterPending) refreshFilter();
   }
   function step(dir) {
     if (lightboxIndex < 0 || !images.length) return;
@@ -2917,10 +2948,12 @@
     sweepY = savedPageY; topY = savedPageY > 0 ? 0 : null; fullyHydrated = false; softDone = false; endSweeps = 0; rewaits = 0; dryRewaits = 0; pageGrew = false;
     autoScroll = false; autoFrac = 0; autoRetriedAtBottom = false; // fresh auto-scroll state
     slideOn = false; clearTimeout(slideTimer); slideTimer = 0; // fresh slideshow state
+    if (!host.isConnected) document.documentElement.appendChild(host);
     host.style.display = '';
     document.documentElement.style.overflow = 'hidden';
     watchCtx();
     active = true;
+    restoreFocus = OBR.focusOverlay(wrap);
     OBR.refreshWindowFs(syncFs); // the reader, or the browser, may have changed it while this was closed
     openedByAuto = trigger === 'auto';
     if (OBR.bumpUsage) OBR.bumpUsage(); // engagement counters: opens + distinct days (local)
@@ -2973,6 +3006,8 @@
     try { document.documentElement.style.overflow = ''; } catch (e) { /* */ }
     try { OBR.leaveFullscreen(); } catch (e) { /* */ }
     try { if (host) host.remove(); } catch (e) { /* */ }
+    restoreFocus?.();
+    restoreFocus = null;
     // Progressive hydration physically scrolls the host page; without this the user is left
     // hundreds of screens down a page they never scrolled. Pure DOM — nothing stops us doing it.
     try { window.scrollTo(savedPageX, savedPageY); } catch (e) { /* */ }
@@ -3022,6 +3057,8 @@
     closeSpot = target ? { url: url, offset: at.offset, top: target.getBoundingClientRect().top } : !moved ? openBack : null;
     closeWhy = (target ? 'synced:' : why ? why + ' at ' : url ? 'no live copy:' : 'unmoved:') + at.idx;
     active = false;
+    restoreFocus?.();
+    restoreFocus = null;
     // Engagement chip moment — user-initiated closes only, mirroring reader.js close().
     // An AUTO-opened gallery the user closes is skipped outright (the gallery has no
     // "finished" signal to tell a satisfied close from a dismissal — err quiet).
@@ -3115,6 +3152,12 @@
   document.addEventListener('keydown', (e) => {
     if (!active) return;
     if (OBR._ctxDead()) return void OBR._ctxLost(hardTeardown); // same three doors as reader.js
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (hideMenuOpen()) return OBR.tabWithin(e, hideMenuEl);
+      if (lightboxIndex >= 0) revealChrome();
+      return OBR.tabWithin(e, lightboxIndex >= 0 ? lbEl : wrap);
+    }
+    if (e.key === 'Enter' && !root.activeElement) { e.preventDefault(); e.stopPropagation(); return; }
     if (hideMenuOpen()) { // the Hide popover owns keys while it's up
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeHideMenu(); }
       return;

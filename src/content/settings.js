@@ -272,7 +272,10 @@
   OBR.READ_URL = OBR.SITE_URL + 'read';
   // Campaign tags: also dropped from the reading-position key (OBR.positionKey).
   const TRACKING_PARAM = /^(utm_.*|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|_ga|_gl|source|smid|cmp|ref_src|mibextid)$/i;
+  // Only web addresses work on the receiving end. A local path is private even in a fragment.
+  OBR.canShareArticle = (href) => /^https?:\/\//i.test(href);
   OBR.shareableArticleUrl = function (href) {
+    if (!OBR.canShareArticle(href)) return null;
     const u = new URL(href);
     u.hash = '';
     const drop = [...u.searchParams.keys()].filter((k) => TRACKING_PARAM.test(k));
@@ -280,7 +283,9 @@
     return u.href;
   };
   OBR.sharedArticleLink = function (url, title) {
-    const t = String(title || '').trim().slice(0, 200);
+    if (!OBR.canShareArticle(url)) return null;
+    // A split surrogate pair makes encodeURIComponent throw.
+    const t = String(title || '').trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
     return OBR.READ_URL + '#u=' + encodeURIComponent(url) + (t ? '&t=' + encodeURIComponent(t) : '');
   };
 
@@ -888,6 +893,38 @@
     return { host, root: host.attachShadow({ mode: 'open' }) };
   };
 
+  // An overlay covers the page visually, but the page's last button still owns Enter
+  // until focus moves. Restore the actual control (including one inside an open shadow)
+  // without undoing either engine's page-scroll sync.
+  OBR.focusOverlay = function (surface) {
+    let previous = document.activeElement;
+    while (previous?.shadowRoot?.activeElement) previous = previous.shadowRoot.activeElement;
+    surface.tabIndex = -1;
+    surface.focus({ preventScroll: true });
+    return () => {
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  };
+
+  // Tab stays on the frontmost surface. Find the next usable control lazily: a gallery
+  // can have thousands of buttons, and the reader has links on other spreads.
+  OBR.tabWithin = function (e, scope, inView) {
+    e.preventDefault();
+    e.stopPropagation();
+    const controls = Array.from(scope.querySelectorAll('button, input, select, textarea, a[href], summary, video[controls], audio[controls], [tabindex], [contenteditable="true"]'));
+    const n = controls.length;
+    let i = controls.indexOf(scope.getRootNode().activeElement);
+    if (i < 0 && e.shiftKey) i = n;
+    for (let left = n; left > 0; left--) {
+      i = (i + (e.shiftKey ? -1 : 1) + n) % n;
+      const el = controls[i];
+      if (el.tabIndex < 0 || el.matches(':disabled') || el.closest('[inert], [hidden]')) continue;
+      if (!el.getClientRects().length || getComputedStyle(el).visibility !== 'visible' || (inView && !inView(el))) continue;
+      el.focus({ preventScroll: !!inView });
+      return;
+    }
+  };
+
   // The page-scroll helpers both engines use to put the page where the overlay was on close.
   // Is `el` cut off by an ancestor that clips without scrolling — a collapsed "Read more" box,
   // a carousel? Its box is real, so a height test cannot see it, but neither can the user.
@@ -1431,7 +1468,7 @@
   // Set / clear the auto-open flag on the EXACT rule `match` in a fresh copy of `rules`
   // (no mutation — callers hand the result to saveSettings). Used by the auto chip's
   // "stop auto-opening" (which must clear `auto` on whichever rule matched — possibly a
-  // path rule — while KEEPING its mode) and the options page checkbox.
+  // path rule — while KEEPING its mode).
   OBR.setRuleAuto = function (rules, match, on) {
     return (Array.isArray(rules) ? rules : []).map((r) => {
       if (!r || r.match !== match) return r;
@@ -1600,8 +1637,8 @@
     // Merge-update entry k via `fn(existing || {}) -> next` inside the same serialized
     // read-modify-write (so concurrent patches to DIFFERENT fields of one entry — e.g. the
     // debounced position fraction vs. the reading-time accumulator — can't clobber each
-    // other the way two replace-writes would). A null from `fn` deletes the entry. Same pruning
-    // + confirmed-write contract.
+    // other the way two replace-writes would). A null from `fn` deletes the entry. A false
+    // rejects the edit without touching the stored map.
     const update = (k, fn, now) => {
       const run = () => new Promise((resolve) => {
         const a = area();
@@ -1612,6 +1649,7 @@
             if (globalThis.chrome && chrome.runtime && chrome.runtime.lastError) return resolve(false); // see write()
             const map = (d && d[key]) || {};
             const next = fn(map[k] || {});
+            if (next === false) return resolve(false);
             if (next == null) delete map[k]; else map[k] = Object.assign({}, next, { t: stamp });
             const byAge = () => Object.keys(map).sort((x, y) => (map[x].t || 0) - (map[y].t || 0));
             let keys = byAge();
@@ -1799,7 +1837,8 @@
   const hiddenStore = makeMapStore({ area: syncArea, key: OBR.HIDDEN_KEY, max: OBR.HIDDEN_HOSTS_MAX, maxBytes: OBR.HIDDEN_MAX_BYTES });
 
   // Read the hidden-pattern list for `host` (a fresh array copy), or [] when none.
-  OBR.loadHidden = (host) => hiddenStore.read(host).then((e) => (e && Array.isArray(e.p) ? e.p.slice() : []));
+  const hiddenRules = (e) => (e && Array.isArray(e.p) ? e.p.slice() : []);
+  OBR.loadHidden = (host) => hiddenStore.read(host).then(hiddenRules);
 
   // The whole hidden map { host: [pattern,...] } — for the Options list view.
   OBR.loadHiddenMap = () => hiddenStore.readAll().then((map) => {
@@ -1808,19 +1847,24 @@
     return out;
   });
 
-  // Replace the WHOLE pattern list for `host` (empty list removes the host). De-dupes, caps
-  // each pattern's length (quota-poison backstop: a data: payload smuggled in as a pattern
-  // would sink every later write for the host) and the per-host count; the store then
-  // LRU-prunes hosts by count AND bytes. Resolves TRUE on a confirmed write.
-  OBR.saveHidden = function (host, pats, now) {
-    if (!host) return Promise.resolve(false);
+  // Apply one edit to the current list, even if Options or another gallery changed it.
+  // Return the confirmed list, or null on failure. Truncating would report a successful
+  // Hide or Unhide while dropping a new rule or evicting one the user still needs.
+  OBR.editHidden = async function (host, edit, now) {
+    if (!host) return null;
     const clean = [];
-    for (const p of (pats || [])) {
-      const s = String(p || '').trim();
-      if (s && s.length <= OBR.HIDDEN_PAT_MAX_LEN && !clean.includes(s)) clean.push(s);
-    }
-    return hiddenStore.write(host, clean.length ? { p: clean.slice(0, OBR.HIDDEN_PER_HOST_MAX) } : null, now);
+    const saved = await hiddenStore.update(host, (entry) => {
+      for (const p of edit(hiddenRules(entry))) {
+        const s = String(p || '').trim();
+        if (s.length > OBR.HIDDEN_PAT_MAX_LEN) return false;
+        if (s && !clean.includes(s)) clean.push(s);
+        if (clean.length > OBR.HIDDEN_PER_HOST_MAX) return false;
+      }
+      return clean.length ? { p: clean } : null;
+    }, now);
+    return saved ? clean : null;
   };
+  OBR.saveHidden = (host, pats, now) => OBR.editHidden(host, () => pats || [], now).then(Boolean);
 
   /* ------------------------------------------------- pieces removed from articles
    * Per-site rules for the pieces the reader leaves out of an article (the ⊘ Remove result).

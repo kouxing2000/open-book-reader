@@ -43,6 +43,7 @@
   // box / instruction bar can't disturb the reader's styles, plus the live hover target.
   let pickerActive = false, pickHost = null, pickRoot = null, pickBox = null, pickLabel = null, pickHoverNode = null;
   let active = false, built = false;
+  let restoreFocus = null;
   let chromeTimer = null, overControls = false;
   let openPop = null; // the open popover: 'type' (Aa) | 'more' (⋯) | 'status' (the status pill) | null
   let autoOpened = false; // this open came from auto-open; cleared by its Stop (handlePickHint)
@@ -90,12 +91,13 @@
   // real strip is already at its destination (see bookFlip/curlFlip), so this is purely the
   // transient overlay; endActiveFlip() tears it down at any moment (finish, relayout, close).
   let activeFlip = null;
-  // Per-article resume: posKey identifies the article; restoreAnchor holds where to open
+  // Per-article resume: a new reading owns each source, even within one open.
+  // restoreAnchor holds where to open
   // until the first relayout positions us there (it keeps re-anchoring through the
   // late-image settle window, then a user nav clears it). Either the saved progress
   // FRACTION, or { first } — the page's top paragraph from pageSpot (see anchorSpread).
-  let posKey = '', restoreAnchor = null, saveTimer = null;
-  // This page's last close of the reader, as { key, f, p }: the article, its fraction and the
+  let reading = null, restoreAnchor = null, saveTimer = null;
+  // This page's last close or switch away from the whole article, as { key, f, p }: its fraction and the
   // page's spot, as close stored them. The next open here reads it before storage. On a page that stacks
   // stories, also the one that was read and where its end stood on screen (storyOnScreen).
   let lastClose = null;
@@ -254,7 +256,7 @@
         <div class="obr-pop" data-for="more" role="menu" hidden>
           ${FLEX_ACTS.map((a) => `<button class="obr-menuitem" role="menuitem" data-act="${a.act}" title="${OBR.t(a.title)}">${OBR.t(a.label)}</button>`).join('')}
           <button class="obr-menuitem" role="menuitem" data-act="epub" title="${OBR.t('readerBtnEpubTitle')}">${OBR.t('readerBtnEpubLabel')}</button>
-          <button class="obr-menuitem" role="menuitem" data-act="share">${OBR.t('shareArticle')}</button>
+          ${OBR.canShareArticle(location.href) ? `<button class="obr-menuitem" role="menuitem" data-act="share">${OBR.t('shareArticle')}</button>` : ''}
           <div class="obr-share-menu" hidden></div>
           <hr>
           <button class="obr-menuitem" role="menuitem" data-act="settings" title="${OBR.t('readerBtnSettingsTitle')}">${OBR.t('readerBtnSettingsLabel')}</button>
@@ -551,6 +553,7 @@
     zoomEl.hidden = true;
     zoomImg.onload = zoomImg.onerror = null;
     zoomImg.removeAttribute('src'); // a long picture can be tens of megapixels once decoded
+    overlay.focus({ preventScroll: true });
   }
 
   function showChrome() {
@@ -576,6 +579,7 @@
     clearTimeout(chromeTimer);
     if (overControls || openPop) return; // an open popover holds the chrome up
     chromeTimer = setTimeout(() => {
+      if (root.activeElement?.matches(':focus-visible') && root.activeElement.closest('.obr-topbar, .obr-footer')) return;
       if (!overControls && !openPop) hideChrome();
     }, touchMode ? CHROME_HIDE_TOUCH_MS : CHROME_HIDE_MS);
   }
@@ -2679,6 +2683,9 @@
   };
   const pickKeysDown = new Set(); // outlives the picker: Enter and Esc are let go after it has closed
   function onPickKey(e) {
+    if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      return OBR.tabWithin(e, cutMenuOpen() ? pickRoot.querySelector('.obr-cutmenu') : pickRoot);
+    }
     const act = !e.ctrlKey && !e.altKey && !e.metaKey && PICK_KEYS[e.key];
     if (pickRoot.activeElement && pickRoot.activeElement.tagName === 'INPUT') { // the wording in the Remove menu
       e.stopImmediatePropagation(); // typed text is not the page's shortcuts
@@ -2750,6 +2757,7 @@
     // Restore the reader: re-lock scroll and show the host again.
     document.documentElement.style.overflow = 'hidden';
     host.style.display = '';
+    overlay.focus({ preventScroll: true });
     fitControls(); // a resize during the pick was skipped while the host was hidden
     OBR.refreshWindowFs(syncFsBtn); // and so was the browser's own full screen coming or going
     if (cut && cut.article) {
@@ -2757,23 +2765,19 @@
       showArticle(cut.article, cut.place);
       if (cut.unsaved) flashStatus(OBR.t('readerCutSaveFailed'));
     } else if (node) {
+      beginArticle(''); // a one-shot pick has no saved position
       lastArticle = readPage(() => extractFromNode(node));
       showCut = false;
       pickNode = node;
       contentSource = 'pick-manual';
-      posKey = ''; // a one-shot manual pick: don't resume/persist the whole-page position
-      restoreAnchor = null;
-      navigated = false; // new content: no page of it has been turned yet
-      openedByAuto = false; // choosing the content is reading it, however the reader opened
-      currentSpread = 0;
       renderContent(lastArticle);
       renderStatus();
-      requestAnimationFrame(() => layout(false));
+      articleFrame(() => layout(false));
       watchMedia();
     } else {
       // Cancelled: content is unchanged, but a window resize may have been skipped while
       // the overlay was hidden — re-paginate for the current viewport, keeping the place.
-      requestAnimationFrame(relayoutKeepingPlace);
+      articleFrame(relayoutKeepingPlace);
     }
     if (rulesStale) syncRules();
     showChrome();
@@ -2804,18 +2808,15 @@
     }
     return { keys, f: readingFraction() };
   }
-  // Put `article`, what is on screen with other pieces left out, in its place without losing the page or
-  // the reading record of this open, both of which renderContent resets.
+  // A change to the pieces left out is a new layout of the same reading.
   function showArticle(article, place) {
     if (!article.cut.length) showCut = false;
-    const [ms, fin, finished, held] = [priorMs, priorFin, finishedThisOpen, heldMs];
     lastArticle = article;
     renderContent(article);
-    [priorMs, priorFin, finishedThisOpen, heldMs] = [ms, fin, finished, held];
     const blocks = renderedBlocks(), key = place.keys.find((k) => blocks.has(k));
     restoreAnchor = key ? { first: blocks.get(key) } : place.f;
     renderStatus();
-    requestAnimationFrame(() => layout(false));
+    articleFrame(() => layout(false));
     watchMedia();
   }
   const recut = () => showArticle(leaveOut(lastArticle, cuts), placeNow());
@@ -2827,10 +2828,11 @@
   // the page, so there it waits for the reader to be back.
   let rulesStale = false;
   function syncRules() {
-    rulesStale = pickerActive;
-    if (pickerActive || !canCut()) return;
+    rulesStale = pickerActive || !canCut(); // a literal selection can become a pick later
+    if (rulesStale) return;
+    const owner = reading;
     rulesSaved.then(() => OBR.loadRemoved(siteHost())).then((rules) => {
-      if (!active || !canCut()) return;
+      if (!active || reading !== owner || !canCut()) return;
       if (pickerActive) { rulesStale = true; return; }
       if (rules.join('\n') === cuts.filter((c) => c.rule).map((c) => c.rule).join('\n')) return; // this page's own change
       cuts = rules.map((rule) => ({ rule })).concat(cuts.filter((c) => c.el));
@@ -3306,36 +3308,31 @@
   // The reading-position key of a whole-page read. A stacked story other than the first goes by its
   // headline (storyKey), not by the page's address: that changes as the page scrolls, and near a
   // headline it is still the story's above, whose place this one must neither open at nor overwrite.
-  function wholeKey() {
-    return (lastArticle && lastArticle.storyKey) || (OBR.positionKey ? OBR.positionKey() : '');
+  function wholeKey(article) {
+    return (article && article.storyKey) || (OBR.positionKey ? OBR.positionKey() : '');
   }
+  const pickKey = () => OBR.positionKey ? OBR.positionKey() + '#pick' : '';
 
   // Re-render with the whole-page extraction (the "Use full page" affordance). Does
   // NOT clear a saved pick — it's a one-shot escape for this session.
-  function reExtractWholePage() {
-    lastArticle = readPage(extractArticle);
+  async function reExtractWholePage() {
+    const owner = reading;
+    const article = readPage(extractArticle);
+    const key = wholeKey(article);
+    const entry = key && OBR.loadPositionEntry ? await OBR.loadPositionEntry(key) : null;
+    if (!active || pickerActive || owner !== reading) return;
+    beginArticle(key);
+    lastArticle = article;
     showCut = false;
     pickNode = null;
     contentSource = 'whole';
     extractionSuspect = false; // the user explicitly chose the full page — don't second-guess it
-    posKey = wholeKey();
-    restoreAnchor = null;
-    navigated = false; // new content: no page of it has been turned yet
-    openedByAuto = false; // choosing the content is reading it, however the reader opened
-    currentSpread = 0;
+    restoreAnchor = lastClose && lastClose.key === key ? lastClose.f : entry && entry.f;
+    priorMs = entry && entry.ms || 0;
+    priorFin = !!(entry && entry.fin);
     renderContent(lastArticle);
-    // renderContent zeroed the per-article time/finish state; re-fill it for the restored
-    // whole-page key so the colophon shows the article's accumulated time, not just this
-    // session's. (The finish COUNT is safe either way — the stored fin flag is authoritative.)
-    if (posKey && OBR.loadPositionEntry) {
-      OBR.loadPositionEntry(posKey).then((e) => {
-        if (contentSource !== 'whole') return; // superseded by another content switch
-        priorMs = e && typeof e.ms === 'number' ? e.ms : 0;
-        priorFin = !!(e && e.fin);
-      });
-    }
     renderStatus();
-    requestAnimationFrame(() => layout(false));
+    articleFrame(() => layout(false));
     watchMedia();
   }
 
@@ -3344,15 +3341,24 @@
     const sel = cssPathFor(pickNode);
     if (!sel) return flashStatus(OBR.t('readerPickSaveNoSelector'));
     if (!OBR.savePick) return;
+    const owner = reading;
+    const key = pickKey();
     OBR.savePick(OBR.normalizeHost(location.href), sel).then((ok) => {
+      if (!active || owner !== reading) return;
       if (ok === false) return flashStatus(OBR.t('readerPickSaveStorageFull'));
       contentSource = 'pick-saved'; // now the durable per-site pick
+      reading.key = key;
+      persistPosition();
+      if (finishedThisOpen) recordFinish();
       renderStatus();
     });
   }
 
-  function clearCurrentPick() {
-    if (OBR.clearPick) OBR.clearPick(OBR.normalizeHost(location.href));
+  async function clearCurrentPick() {
+    const owner = reading;
+    const ok = await OBR.clearPick(OBR.normalizeHost(location.href));
+    if (!active || owner !== reading || pickerActive) return;
+    if (!ok) return flashStatus(OBR.t('optSaveFailed'));
     reExtractWholePage();
   }
 
@@ -3440,7 +3446,31 @@
   }
   OBR._dropTitleEcho = dropTitleEcho;
 
+  // Switch keys only after the old article's pending page turn and clock have been
+  // charged to it. A re-render after Remove keeps the same key and clock.
+  function beginArticle(key) {
+    if (active) {
+      flushPosition();
+      if (contentSource === 'whole') rememberPosition();
+      flushReadingTime();
+      openedByAuto = false; // choosing content counts as reading it
+    }
+    reading = { key, measured: false };
+    keptPlace = restoreAnchor = null;
+    currentSpread = 0;
+    navigated = finishedThisOpen = priorFin = false;
+    priorMs = readMs = heldMs = 0;
+  }
+
+  function articleFrame(run) {
+    const owner = reading;
+    requestAnimationFrame(() => {
+      if (active && reading === owner && !pickerActive) run();
+    });
+  }
+
   function renderContent(article) {
+    reading.measured = false;
     clearSpotlight(); // its ranges point into the content being replaced
     // Mutates the article itself, so print and the Markdown export read the same body the
     // page shows. Once: a second pass could take the next heading for the title.
@@ -3533,17 +3563,12 @@
     });
     // Colophon inputs reset with every content render: the word count is of the EXTRACTED
     // text (what the user actually reads — selections and picks count too); the cached
-    // colophon element died with pagesEl.innerHTML above; per-article time/finish state
-    // belongs to the previous content (open() re-fills it from the saved entry).
+    // colophon element died with pagesEl.innerHTML above.
     articleWords = article ? countWords(article.kept != null ? article.kept : article.textContent) : 0;
     articleTitle = title;
     hasArticle = !!article;
     colophonEl = null;
     endMarkEl = null;
-    finishedThisOpen = false;
-    priorMs = 0;
-    priorFin = false;
-    heldMs = 0;
   }
 
   /* ------------------------------------------------------------ back-cover colophon
@@ -3580,7 +3605,7 @@
     priorMs += ms;
     if (lifetimeStats) lifetimeStats.ms = (lifetimeStats.ms || 0) + ms;
     if (untouchedAutoOpen()) heldMs += ms;
-    else if (posKey && OBR.addReadingTime) { OBR.addReadingTime(posKey, ms + heldMs); heldMs = 0; }
+    else if (reading.key && OBR.addReadingTime) { OBR.addReadingTime(reading.key, ms + heldMs); heldMs = 0; }
     if (OBR.bumpLifetime && ms) OBR.bumpLifetime({ ms });
   }
 
@@ -3686,7 +3711,9 @@
     x.title = OBR.t('colophonAskDismiss');
     x.addEventListener('click', recordAskDone);
     ask.append(q, rate, document.createTextNode('·'), share, document.createTextNode('·'), fb, x);
-    el.append(fin, stats, life, shareArt, shareMenu, ask);
+    el.append(fin, stats, life);
+    if (OBR.canShareArticle(location.href)) el.append(shareArt, shareMenu);
+    el.append(ask);
     colophonEl = el;
     return el;
   }
@@ -3752,7 +3779,7 @@
       if (openPop !== 'more') togglePop('more');
       openShareInPop();
     });
-    parts.push(share);
+    if (OBR.canShareArticle(location.href)) parts.push(share);
     endMarkEl.replaceChildren(...parts);
     return endMarkEl;
   }
@@ -3773,6 +3800,7 @@
   // place, and so does a sheet that failed, which falls back to copying.
   function fillShareMenu(menu, done) {
     const link = OBR.sharedArticleLink(OBR.shareableArticleUrl(location.href), articleTitle);
+    if (!link) return;
     const row = document.createElement('div');
     row.className = 'obr-share-row';
     if (typeof navigator.share === 'function') {
@@ -3882,9 +3910,13 @@
     if (finishedThisOpen || articleWords < COLOPHON_MIN_WORDS) return;
     if (Math.ceil(contentColumns / pagesPerSpread) < 2) return;
     finishedThisOpen = true;
-    if (posKey && !priorFin && OBR.markPositionFinished) {
+    recordFinish();
+  }
+
+  function recordFinish() {
+    if (reading.key && !priorFin && OBR.markPositionFinished) {
       priorFin = true;
-      OBR.markPositionFinished(posKey).then((newlyFinished) => {
+      OBR.markPositionFinished(reading.key).then((newlyFinished) => {
         if (!newlyFinished) return; // finished before, in some earlier session or path
         if (OBR.bumpLifetime) OBR.bumpLifetime({ articles: 1 });
         if (lifetimeStats) lifetimeStats.articles = (lifetimeStats.articles || 0) + 1;
@@ -4611,7 +4643,12 @@
   }
 
   /* ---------------------------------------------------------------- layout */
+  function canMeasure() {
+    return active && !pickerActive && host.isConnected && pagesEl.getClientRects().length > 0;
+  }
+
   function layout(keepSpread, anchorFraction) {
+    if (!canMeasure()) return;
     endActiveFlip(); // abort any in-flight 3D turn and snap to its (already-correct) end
     const vw = window.innerWidth, vh = window.innerHeight;
     const cols = Math.max(2, Math.min(4, settings.columns || 2)); // 2, 3, or 4 per spread
@@ -4728,7 +4765,7 @@
       contentRoot.appendChild(colo);
       void pagesEl.offsetWidth;
       totalColumns = Math.max(1, Math.round((pagesEl.scrollWidth + colGap) / (colW + colGap)));
-    } else if (contentRoot) {
+    } else if (contentRoot && (substantial || OBR.canShareArticle(location.href))) {
       // No back cover: end with the inline mark instead — unless it would spill into a column of
       // its own, which would bring the blank page back. The footer's "End of article" still
       // answers a turn past the end there.
@@ -4757,6 +4794,7 @@
     }
     currentSpread = Math.max(0, Math.min(currentSpread, totalSpreads - 1));
 
+    reading.measured = true;
     requestAnimationFrame(() => { pagesEl.style.transition = ''; });
     applySpread();
     // Removing focused furniture clears focus; reattaching it does not restore it. A focus
@@ -4769,6 +4807,8 @@
   }
 
   function applySpread() {
+    const focused = root.activeElement;
+    if (focused && pagesEl.contains(focused) && offSpread(focused)) overlay.focus({ preventScroll: true });
     const stride = pagesPerSpread * (colW + colGap);
     // Vertical text runs right to left: the later pages lie to the left, so the strip moves right.
     pagesEl.style.transform = `translateX(${(vertical ? 1 : -1) * currentSpread * stride}px)`;
@@ -4819,10 +4859,8 @@
 
   // Save the current reading position (debounced) so the reader can resume here.
   function persistPosition() {
-    if (!posKey || totalColumns < 1 || !OBR.savePosition || untouchedAutoOpen()) return;
-    const f = (currentSpread * pagesPerSpread) / totalColumns;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => OBR.savePosition(posKey, f, undefined, pagePk), 400);
+    if (reading.key && reading.measured && !untouchedAutoOpen()) saveTimer = setTimeout(flushPosition, 400);
   }
 
   // Persist the position NOW, skipping the 400ms debounce. close() and the
@@ -4831,9 +4869,17 @@
   // (resume would otherwise land a page early).
   function flushPosition() {
     clearTimeout(saveTimer);
-    if (active && posKey && totalColumns >= 1 && OBR.savePosition && !untouchedAutoOpen()) {
-      OBR.savePosition(posKey, (currentSpread * pagesPerSpread) / totalColumns, undefined, pagePk);
+    if (active && reading.key && reading.measured && OBR.savePosition && !untouchedAutoOpen()) {
+      OBR.savePosition(reading.key, readingFraction(), undefined, pagePk);
     }
+  }
+
+  // A return from Pick can beat the storage write. In incognito there is no write.
+  function rememberPosition() {
+    if (!reading.measured) return;
+    const story = lastArticle && lastArticle.story;
+    lastClose = reading.key
+      ? { key: reading.key, f: readingFraction(), p: pagePk, story, bottom: story && story.getBoundingClientRect().bottom } : null;
   }
 
   /* ------------------------------------------------- page scroll <-> reader position
@@ -5499,6 +5545,7 @@
     // The flip layer covers the WHOLE paper (margins included).
     const layer = document.createElement('div');
     layer.className = 'obr-flip-layer';
+    layer.inert = true; // the turning leaf copies links and buttons from the live spread
     layer.style.left = '0px';
     layer.style.top = '0px';
     layer.style.width = g.paperW + 'px';
@@ -6025,38 +6072,38 @@
     // what's highlighted (gated by the readSelection setting). Otherwise the whole
     // page. (A saved per-site pick slots in between these in Phase 3.) An ad-hoc
     // selection is transient, so it doesn't resume or persist the whole-page
-    // reading position (posKey stays empty → no load, no save).
+    // reading position (the key stays empty, so no load or save).
     // currentSelection() is read SYNC first (before any await) so a later await can't
     // race the user's selection. A saved per-site pick is only consulted when there's
     // no live selection.
     const sel = settings.readSelection ? currentSelection() : null;
+    const selection = sel && extractFromSelection(sel);
     let savedArticle = null;
     cuts = [];
     showCut = false;
-    if (!sel) {
-      const [savedSel, rules] = await Promise.all([OBR.loadPick(siteHost()), OBR.loadRemoved(siteHost())]);
-      if (gen !== openGen) return;
-      cuts = rules.map((rule) => ({ rule }));
-      // null if the saved selector matches nothing now (stale) → falls through to whole page.
-      savedArticle = savedSel ? readPage(() => extractFromSelector(savedSel)) : null;
-    }
+    // A selection itself is literal, but a subsequent pick on the same open uses the site's rules.
+    const [savedSel, rules] = await Promise.all([sel ? null : OBR.loadPick(siteHost()), OBR.loadRemoved(siteHost())]);
+    if (gen !== openGen) return;
+    rulesStale = false;
+    cuts = rules.map((rule) => ({ rule }));
+    if (savedSel) savedArticle = readPage(() => extractFromSelector(savedSel));
     extractionSuspect = false; // only the whole-page branch (below) may set it true
     if (sel) {
-      lastArticle = extractFromSelection(sel);
+      lastArticle = selection;
       pickNode = null;
       contentSource = 'selection';
-      posKey = '';
+      beginArticle('');
     } else if (savedArticle) {
       lastArticle = savedArticle;
       pickNode = null;
       contentSource = 'pick-saved';
       // Resume the picked-content reading independently of the whole-page position.
-      posKey = OBR.positionKey ? OBR.positionKey() + '#pick' : '';
+      beginArticle(pickKey());
     } else {
       lastArticle = readPage(extractArticle);
       pickNode = null;
       contentSource = 'whole';
-      posKey = wholeKey();
+      beginArticle(wholeKey(lastArticle));
       extractionSuspect = wholeExtractionSuspect(lastArticle); // only auto-nag when it looks wrong
     }
     if (t) t.mark('extract'); // clone + Readability (+ loadPick storage read on the saved-pick path)
@@ -6082,14 +6129,14 @@
     // the colophon needs the accumulated reading time + finished flag, and the
     // engagement/lifetime state rides the same parallel await.
     const [entry, engage, lifetime] = await Promise.all([
-      posKey && OBR.loadPositionEntry ? OBR.loadPositionEntry(posKey) : null,
+      reading.key && OBR.loadPositionEntry ? OBR.loadPositionEntry(reading.key) : null,
       OBR.loadEngage ? OBR.loadEngage() : {},
       OBR.loadLifetime ? OBR.loadLifetime() : {},
     ]);
     if (gen !== openGen) return;
     // This page's own last close of the article is what close just stored, and the only record
     // incognito keeps, which writes none.
-    const own = lastClose && lastClose.key === posKey ? lastClose : null;
+    const own = lastClose && lastClose.key === reading.key ? lastClose : null;
     const savedF = own ? own.f : entry && typeof entry.f === 'number' ? entry.f : null;
     const savedP = own ? own.p : entry && entry.p;
     pagePk = seen ? seen.key : '';
@@ -6103,7 +6150,6 @@
     const opening = moved && seen.atOpening && savedF != null;
     if (opening) anchorWhy += own ? ' opening: closed here' : ' opening: saved';
     restoreAnchor = !moved || (opening && !own) ? savedF : { first: seen.first };
-    navigated = false;
     const screenFrom = moved ? seen.screen : null;
     priorMs = entry && typeof entry.ms === 'number' ? entry.ms : 0;
     priorFin = !!(entry && entry.fin);
@@ -6111,14 +6157,16 @@
     lifetimeStats = lifetime || {};
     if (t) t.mark('resume'); // per-article position + engagement/lifetime storage reads
 
+    // A page can replace its children while the cached overlay is closed and unwatched.
+    if (!host.isConnected) document.documentElement.appendChild(host);
+    reattached = false;
     savedScrollY = window.scrollY;
     host.style.display = '';
     document.documentElement.style.overflow = 'hidden';
     active = true;
+    restoreFocus = OBR.focusOverlay(overlay);
     OBR.refreshWindowFs(syncFsBtn); // the gallery, or the browser, may have changed it while this was closed
     fitControls(); // first point where the bar has real widths to measure
-    readMs = 0;
-    heldMs = 0;
     lastTick = Date.now();
     colSeenThisOpen = false;
     openedByAuto = trigger === 'auto';
@@ -6126,7 +6174,7 @@
     showChrome(); // show controls briefly, then auto-hide
     // Which open rule fired, and where it landed: 'scroll' (the page's position), 'saved', or 'start'.
     const openAt = moved ? 'scroll' : savedF != null ? 'saved' : 'start';
-    requestAnimationFrame(() => {
+    articleFrame(() => {
       layout(false);
       // Still placed by the page: a page turn before this frame has moved the reader off it.
       if (screenFrom && active && restoreAnchor && typeof restoreAnchor === 'object') {
@@ -6188,6 +6236,8 @@
     try { document.documentElement.style.overflow = ''; } catch (e) { /* */ }
     try { OBR.leaveFullscreen(); } catch (e) { /* */ }
     try { if (host) host.remove(); } catch (e) { /* */ }
+    restoreFocus?.();
+    restoreFocus = null;
   }
   function schedulePaintCheck() {
     clearTimeout(paintTimer);
@@ -6222,11 +6272,20 @@
     if (!active || !host) return;
     // The host was deleted out from under us (a re-render of <html>). The shadow root and its
     // content live on in this reference, so putting the host back restores the whole reader.
-    // Once only: a page that wipes on a schedule would otherwise get an endless duel.
+    // Once per open. Retire before drawing the warning: the warning itself mutates
+    // documentElement, which would otherwise wake the same observer again.
     if (!host.isConnected) {
-      if (reattached) return void verdict('host-removed', 'nothing');
-      reattached = true;
-      try { document.documentElement.appendChild(host); } catch (e) { return void verdict('host-removed', 'nothing'); }
+      if (!reattached) {
+        reattached = true;
+        try { document.documentElement.appendChild(host); } catch (e) { /* checked below */ }
+      }
+      if (!host.isConnected) {
+        close({ suppress: false });
+        OBR.leaveFullscreen();
+        return void verdict('host-removed', 'nothing');
+      }
+      if (!pickerActive) overlay.focus({ preventScroll: true });
+      articleFrame(relayoutKeepingPlace);
     }
     if (pickerActive) return void schedulePaintCheck(); // hidden on purpose: look again once it is back
     const el = document.elementFromPoint(Math.round(innerWidth / 2), Math.round(innerHeight / 2));
@@ -6312,10 +6371,10 @@
     // Flush now, not after the debounce (the tab may go away) — and after the sync, so the saved
     // position carries the page's new spot.
     flushPosition();
-    const story = lastArticle && lastArticle.story;
-    lastClose = posKey && totalColumns >= 1
-      ? { key: posKey, f: (currentSpread * pagesPerSpread) / totalColumns, p: pagePk, story, bottom: story && story.getBoundingClientRect().bottom } : null;
+    rememberPosition();
     active = false;
+    restoreFocus?.();
+    restoreFocus = null;
     const userClose = !(opts && opts.suppress === false);
     // Closing an auto-open untouched (no page turned, no content chosen) is what someone who did
     // not want it does, and the pill that carried its Stop went with the reader, so the Stop
@@ -6431,6 +6490,13 @@
     // Turning pages hidden behind it would also pause it.
     if (root.fullscreenElement) return;
     tickRead(); // keyboard activity keeps the reading clock's gaps small
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (!zoomEl.hidden) return OBR.tabWithin(e, zoomEl);
+      showChrome();
+      if (openPop) return OBR.tabWithin(e, overlay.querySelector('.obr-pop[data-for="' + openPop + '"]'));
+      return OBR.tabWithin(e, overlay, (el) => !pagesEl.contains(el) || !offSpread(el));
+    }
+    if (e.key === 'Enter' && !root.activeElement) { e.preventDefault(); e.stopPropagation(); return; }
     const target = e.composedPath ? e.composedPath()[0] : e.target;
     const typing = !!target && !!target.closest && (!!target.closest(TYPING) || target.isContentEditable);
     const key = keyName(e, typing);
@@ -6453,7 +6519,7 @@
     // A focused checkbox (Aa's "Only on <site>") takes Space as its toggle, not a page turn.
     if (e.key === ' ' && target && target.type === 'checkbox') return;
     // Aa's width track moves on its own keys (arrows, PgUp/PgDn, Home, End); none turns the page.
-    // Only the reader's own track: a slider on the page keeps focus when the reader opens.
+    // A slider on the page can take focus back. Only the reader's own track consumes arrows.
     if (target && target.classList && target.classList.contains('obr-width') && RANGE_KEYS.indexOf(e.key) >= 0) { e.stopPropagation(); return; }
     // The letters that pick, turn pages and set the direction give way to typing, on the page or
     // in the reader. They also stop here: J and L are common shortcuts of the page underneath.
@@ -6469,7 +6535,13 @@
         e.preventDefault(); e.stopPropagation(); flip(-1); break;
       case 'Home': e.preventDefault(); jumpTo(0); break;
       case 'End': e.preventDefault(); jumpTo(totalSpreads - 1); break;
-      case 'Escape': e.preventDefault(); e.stopPropagation(); if (openPop) closePop(); else if (!closeShareMenu()) close(); break;
+      case 'Escape':
+        e.preventDefault(); e.stopPropagation();
+        if (openPop) {
+          closePop();
+          overlay.focus({ preventScroll: true }); // a focused toolbar button keeps the bar visible
+        } else if (!closeShareMenu()) close();
+        break;
       case '+': case '=': if (mod) break; e.preventDefault(); changeFont(1); break;
       case '-': case '_': if (mod) break; e.preventDefault(); changeFont(-1); break;
       case 't': if (mod) break; e.preventDefault(); cycleTheme(); break;
@@ -6496,8 +6568,9 @@
       if (area !== 'sync' || !active || !built) return;
       if (changes[OBR.REMOVED_KEY]) syncRules();
       if (pickerActive || !changes[OBR.STORAGE_KEY]) return;
+      const gen = openGen;
       OBR.loadSettings().then((s) => {
-        if (pickerActive) return; // overlay is hidden mid-pick; re-apply on the next open instead
+        if (gen !== openGen || !canMeasure()) return;
         settings = s;
         applyTheme();
         pagesEl.style.fontFamily = fontStack(settings);
