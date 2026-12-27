@@ -266,6 +266,14 @@
     .obr-progress-fill { height: 100%; width: 0;
       background: currentColor; opacity: .32; transition: width .25s ease; }
 
+    /* Pieces a removal rule leaves out, while they are shown again (markShownCuts). */
+    .obr-pages .obr-cut { border-radius: 3px; background: rgba(208,74,90,.10); color: color-mix(in srgb, var(--obr-ink) 62%, transparent); }
+    .obr-pages .obr-cut img, .obr-pages img.obr-cut, .obr-pages .obr-cut video, .obr-pages video.obr-cut { opacity: .5; }
+    .obr-pages .obr-cut-stop, .obr-pages .obr-cut .obr-cut-stop {
+      display: inline-block; margin: 0 0 0 10px; padding: 3px 11px; border: 0; border-radius: 6px; cursor: pointer;
+      background: #6a59f2; color: #fff; font: 600 13px/1.4 ${FONT_STACKS.sans}; vertical-align: 2px; white-space: nowrap; user-select: none;
+    }
+
     /* A word longer than its line (an address, a command, a long name at a large size) breaks:
        the page clips whatever runs past its edge. */
     .obr-pages .obr-content { line-height: ${settings.lineHeight}; overflow-wrap: break-word; }

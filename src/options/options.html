@@ -117,7 +117,8 @@
     .pick-valid.bad { color: #d9534f; }
     .pick-revert { padding: 4px 9px; line-height: 1; font-size: 14px; }
     /* Keep long lists from ballooning the page — scroll within a bounded box instead. */
-    #picks, #sites, #hidden { max-height: 340px; overflow-y: auto; }
+    #picks, #sites, #removed, #hidden { max-height: 340px; overflow-y: auto; }
+    textarea.pick-sel-input { resize: vertical; line-height: 1.6; box-sizing: border-box; }
     .subhead-count { opacity: .5; font-weight: 400; font-size: 12px; }
     /* ?site= scope banner. */
     .site-filter { display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -203,8 +204,9 @@
       <ul>
         <li data-i18n-html="optGuideReadFlip"><kbd>←</kbd> <kbd>→</kbd> flip pages, or <kbd>J</kbd> previous / <kbd>L</kbd> next — or click the left / right edge of the book</li>
         <li data-i18n-html="optGuideReadLetters"><kbd>I</kbd> pick the content on the page · <kbd>V</kbd> vertical / <kbd>H</kbd> horizontal text (Chinese and Japanese articles)</li>
+        <li data-i18n-html="optGuideReadRemove"><b>⊘ Remove</b> (<kbd>X</kbd>) cuts a promo box or an “Also:” line out of the text, here and in the site's later articles — the label under the page shows what was removed and undoes it</li>
         <li data-i18n-html="optGuideReadHomeEnd"><kbd>Home</kbd> / <kbd>End</kbd> first / last spread · <kbd>Esc</kbd> close</li>
-        <li data-i18n-html="optGuideReadTopbar">Topbar: <kbd>Aa</kbd> font size · reading font · theme · full screen (<kbd>F</kbd>) · columns (2/3/4) · <kbd>⋯</kbd> Pick · Print · Markdown · EPUB · Settings · Report (a wide window shows some of these right in the bar) · 🖼 switch to gallery</li>
+        <li data-i18n-html="optGuideReadTopbar">Topbar: <kbd>Aa</kbd> font size · reading font · theme · full screen (<kbd>F</kbd>) · columns (2/3/4) · <kbd>⋯</kbd> Pick · Remove · Print · Markdown · EPUB · Settings · Report (a wide window shows some of these right in the bar) · 🖼 switch to gallery</li>
       </ul>
 
       <p data-i18n-html="optGuideWrongTitle"><b>Picked the wrong content?</b> Sometimes the reader grabs a sidebar or the wrong block. Three ways to fix it:</p>
@@ -483,6 +485,13 @@
       whether the selector is valid. Remove one to go back to automatic extraction.</span>
     </div>
     <div id="picks"></div>
+
+    <div class="subhead">
+      <span data-i18n="optRemovedHead">Removed from articles</span> <span id="removedCount" class="subhead-count"></span>
+      <span class="hint" data-i18n-html="optRemovedHint">Pieces the reader leaves out of a site's articles, such as promo boxes. The <b>⊘ Remove</b> button in the reader adds them.
+      One rule per line: a line starting with <code>css:</code> is a box, a picture or a place on the page, any other line is how a paragraph begins. Delete a line to bring those pieces back.</span>
+    </div>
+    <div id="removed"></div>
 
     <div class="subhead">
       <span data-i18n="optHiddenHead">Hidden images</span> <span id="hiddenCount" class="subhead-count"></span>

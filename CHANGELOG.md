@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Remove what you don't want from an article.** Press ⊘ Remove (or `X`) in reading mode, then click
+  a promo box or an "Also:" line on the page. Take out that kind of box, every paragraph that begins the
+  same way, or only that one, for now or for good. All but "this time" also apply to later articles on the
+  site. A label under the page says how many pieces were left out, shows them again and undoes a rule;
+  Options lists the rules.
 - **Play a page's videos one after another.** In image mode, "Play N videos" plays each video in the
   grid and brings the next one into view. In the big view, "Auto-next" does the same, and stays on
   once you turn it on. Pictures are skipped, and a clip the page loops plays once in full.

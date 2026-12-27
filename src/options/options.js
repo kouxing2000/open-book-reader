@@ -1009,6 +1009,92 @@
     });
   }
 
+  /* ------------------------------------------------ removed from articles */
+  // The per-site rules of the reader's ⊘ Remove (settings.js, "pieces removed from articles"),
+  // one per line. Made in the reader; edited and deleted here.
+  let removedMap = {}; // { host: [rule,...] }
+  let removedSaving = 0; // saves of this page still under way
+
+  const shownRemoved = () => Object.keys(removedMap).sort().filter((h) => !filterSite || h === filterSite);
+  function countRemoved() {
+    const total = shownRemoved().reduce((n, h) => n + removedMap[h].length, 0);
+    document.getElementById('removedCount').textContent = total ? '(' + total + ')' : '';
+  }
+  function renderRemoved() {
+    renderFocus();
+    const wrap = document.getElementById('removed');
+    wrap.textContent = '';
+    const hosts = shownRemoved();
+    countRemoved();
+    if (!hosts.length) {
+      const empty = document.createElement('div');
+      empty.className = 'site-empty';
+      empty.textContent = filterSite ? OBR.t('optNoRemovedForSite', [filterSite]) : OBR.t('optNoRemoved');
+      wrap.appendChild(empty);
+      return;
+    }
+    hosts.forEach((host) => {
+      const row = document.createElement('div');
+      row.className = 'pick-row';
+      const head = document.createElement('div');
+      head.className = 'pick-head';
+      const h = document.createElement('span');
+      h.className = 'pick-host'; h.textContent = host;
+      const remove = document.createElement('button');
+      remove.className = 'ghost site-remove'; remove.textContent = '✕'; remove.title = OBR.t('optRemoveRemoved');
+      const line = document.createElement('div');
+      line.className = 'pick-edit';
+      const area = document.createElement('textarea');
+      area.className = 'pick-sel-input'; area.spellcheck = false;
+      area.value = removedMap[host].join('\n');
+      area.rows = Math.min(8, removedMap[host].length + 1);
+      area.setAttribute('aria-label', OBR.t('optRemovedAria', [host]));
+      const mark = document.createElement('span');
+      mark.className = 'pick-valid';
+      const rulesIn = () => area.value.split('\n').map((r) => r.trim()).filter(Boolean);
+      // Syntax only, as for a saved pick: this page is not the site. And what the store would drop.
+      const check = () => {
+        const bad = rulesIn().length > OBR.REMOVED_PER_HOST_MAX || rulesIn().some((r) => {
+          if (r.length > OBR.REMOVED_RULE_MAX_LEN) return true;
+          if (!r.startsWith('css:')) return false;
+          try { document.querySelector(OBR.boxRule(r).sel); return false; } catch (e) { return true; }
+        });
+        area.classList.toggle('invalid', bad);
+        mark.textContent = bad ? '✗' : '✓';
+        mark.className = 'pick-valid ' + (bad ? 'bad' : 'ok');
+        return !bad;
+      };
+      // Only this row changes: the caret may be in another site's list by now.
+      const save = async (rules) => {
+        removedSaving++;
+        const ok = await OBR.saveRemoved(host, rules);
+        if (ok) {
+          removedMap = await OBR.loadRemovedMap();
+          countRemoved();
+          if (!removedMap[host]) row.remove();
+          else if (document.activeElement !== area) area.value = removedMap[host].join('\n');
+          if (!wrap.firstChild) renderRemoved(); // says that there are none
+        }
+        removedSaving--;
+        flashSaved(ok); // on a failure the list keeps what is still stored
+      };
+      area.addEventListener('input', check);
+      area.addEventListener('change', () => { if (check()) save(rulesIn()); });
+      remove.addEventListener('click', () => save([]));
+      check();
+      head.append(h, remove);
+      line.append(area, mark);
+      row.append(head, line);
+      wrap.appendChild(row);
+    });
+  }
+
+  // "Edit rules for <site>…" in the reader's status menu lands here.
+  function focusRemoved() {
+    document.getElementById('perSiteSection').open = true;
+    requestAnimationFrame(() => document.getElementById('removed').previousElementSibling.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  }
+
   /* ------------------------------------------------ hidden images (per-site filter) */
   // The per-site image-filter glob patterns (the ⊘ Hide result), stored under obr_hidden.
   // View + remove only here; they're created in the gallery.
@@ -1064,8 +1150,8 @@
   }
 
   document.getElementById('reset').addEventListener('click', () => {
-    // Reset to defaults wipes the settings blob (incl. site rules), the saved-pick map, AND the
-    // hidden-images map — a full clear of the user's customizations.
+    // Reset to defaults wipes the settings blob (incl. site rules), the saved-pick map, the removal
+    // rules AND the hidden-images map — a full clear of the user's customizations.
     // The auto rules are about to vanish, so the site permissions they asked for would outlive
     // the only thing referencing them: an orphaned grant that nothing in the UI explains. The
     // rules are taken BEFORE the wipe (`rules` is emptied below) and their access handed back
@@ -1078,8 +1164,8 @@
     const before = rules;
     chrome.storage.sync.set({ [OBR.STORAGE_KEY]: {} }, () => {
       if (chrome.runtime.lastError) return void flashSaved(false);
-      chrome.storage.sync.remove([OBR.PICKS_KEY, OBR.HIDDEN_KEY], () => {
-        const cleared = !chrome.runtime.lastError; // else the picks and hidden images are still stored
+      chrome.storage.sync.remove([OBR.PICKS_KEY, OBR.HIDDEN_KEY, OBR.REMOVED_KEY], () => {
+        const cleared = !chrome.runtime.lastError; // else those three lists are still stored
         OBR.loadSettings().then((s) => {
           SLIDERS.forEach((k) => { setSliderFromSetting(k, s[k]); reflectValue(k); });
           SEGMENTS.forEach((k) => setSegment(k, s[k]));
@@ -1090,8 +1176,9 @@
           setSiteFonts(s);
           rules = [];
           renderSites();
-          if (cleared) { picks = {}; hiddenMap = {}; }
+          if (cleared) { picks = {}; hiddenMap = {}; removedMap = {}; }
           renderPicks();
+          renderRemoved();
           renderHidden();
           flashSaved(cleared);
           OBR.releaseRuleChange(before, []).then(renderSiteAccess);
@@ -1129,12 +1216,13 @@
     setFilterBar();
     renderSites();
     renderPicks();
+    renderRemoved();
     renderHidden();
     renderSiteFonts();
     renderSiteAccess();
   }
 
-  // The distinct sites that have any rule / saved pick / hidden-image entry — the focus
+  // The distinct sites that have any rule / saved pick / removal rule / hidden-image entry — the focus
   // dropdown's options. A rule host drops a leading "*." (a subdomain-wildcard rule focuses
   // under its base host) and is normalized to match the pick/hidden keys (bare hosts).
   function focusHosts() {
@@ -1145,6 +1233,7 @@
     });
     Object.keys(picks || {}).forEach((h) => { if (h) set.add(h); });
     Object.keys(hiddenMap || {}).forEach((h) => { if ((hiddenMap[h] || []).length) set.add(h); });
+    Object.keys(removedMap || {}).forEach((h) => set.add(h));
     Object.keys(siteFontsMap || {}).forEach((h) => { if (h) set.add(h); });
     return Array.from(set).sort();
   }
@@ -1221,6 +1310,7 @@
     renderSites();
     renderSiteAccess();
     renderPicks();
+    renderRemoved();
     renderHidden();
   }
 
@@ -1236,6 +1326,7 @@
   });
 
   OBR.loadPicks().then((p) => { picks = p || {}; renderPicks(); });
+  OBR.loadRemovedMap().then((m) => { removedMap = m; renderRemoved(); });
   OBR.loadHiddenMap().then((m) => { hiddenMap = m || {}; renderHidden(); });
   renderSiteAccess();
 
@@ -1298,13 +1389,15 @@
     } catch (e) { /* local storage unavailable */ }
   }
 
-  // The Aa menu's "More fonts…" stashes 'font' here (background.js openOptionsForSite).
+  // The Aa menu's "More fonts…" stashes 'font' here, the status menu's "Edit rules…" 'removed'
+  // (background.js openOptionsForSite).
   const FOCUS_STASH = 'obr_options_focus';
   function consumeFocus() {
     if (!local) return;
     try {
       local.get(FOCUS_STASH, (d) => {
-        if (d && d[FOCUS_STASH] === 'font') { local.remove(FOCUS_STASH); focusFontSetting(); }
+        const focus = { font: focusFontSetting, removed: focusRemoved }[d && d[FOCUS_STASH]];
+        if (focus) { local.remove(FOCUS_STASH); focus(); }
       });
     } catch (e) { /* local storage unavailable */ }
   }
@@ -1331,6 +1424,13 @@
           // renderSiteAccess too: the card attributes each grant to a rule, so a rule change
           // from another tab/device can flip a row between "for auto-open" and "unused".
           if (JSON.stringify(next) !== JSON.stringify(rules)) { rules = next; renderSites(); renderSiteAccess(); }
+        });
+      }
+      // Our own saves come back here too, already on screen: a redraw would take the caret out of
+      // a list being edited.
+      if (area === 'sync' && changes[OBR.REMOVED_KEY] && !removedSaving) {
+        OBR.loadRemovedMap().then((m) => {
+          if (JSON.stringify(m) !== JSON.stringify(removedMap)) { removedMap = m; renderRemoved(); }
         });
       }
       // The hidden-images map can change from the gallery (another tab) or a device sync.

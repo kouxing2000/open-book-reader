@@ -34,6 +34,7 @@ device, with no tracking and no analytics, so you can read every line and verify
 | Font size | `+` / `−` |
 | Theme | `T` |
 | Pick the content on the page | `I` |
+| Remove a piece from the article | `X`, then click it on the page |
 | Vertical / horizontal text | `V` / `H` (Chinese and Japanese articles; in vertical text `←` is the next page) |
 | Exit | `Esc` or click the toolbar icon again |
 | Page edges | click left / right edge to flip |

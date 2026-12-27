@@ -466,7 +466,7 @@ function openOptionsForSite(site, focus) {
   const s = site && String(site).trim();
   const stash = {};
   if (s) stash.obr_options_site = s;
-  if (focus === 'font') stash.obr_options_focus = focus;
+  if (focus === 'font' || focus === 'removed') stash.obr_options_focus = focus;
   const openPage = () => { try { chrome.runtime.openOptionsPage(); } catch (e) { /* */ } };
   try {
     if (Object.keys(stash).length && chrome.storage && chrome.storage.local) {

@@ -1181,6 +1181,80 @@ test('Site fonts: scoped to one site from the reader, Show all lists every site 
   await expect(hosts).toHaveText(['a.example', 'b.example']);
 });
 
+test('Removed from articles: one box per site, a rule a line, edited and deleted in place', async ({ page, extensionId }) => {
+  await page.goto(optionsUrl(extensionId));
+  await openSections(page);
+  await expect(page.locator('#removed')).toContainText('No removal rules yet.');
+  const stored = () => page.evaluate(() => new Promise((res) => chrome.storage.sync.get('obr_removed', (d) =>
+    res(Object.fromEntries(Object.entries(d.obr_removed || {}).map(([h, e]) => [h, e.r]))))));
+  // Written by a reader in another tab: the open list follows.
+  await page.evaluate(() => new Promise((res) => chrome.storage.sync.set({ obr_removed: {
+    'a.example': { r: ['css:.promo', 'Also:'], t: 1 }, 'b.example': { r: ['css:.card'], t: 2 },
+  } }, res)));
+  await expect(page.locator('#removed .pick-host')).toHaveText(['a.example', 'b.example']);
+  await expect(page.locator('#removedCount')).toHaveText('(3)');
+  const area = page.locator('#removed .pick-row', { hasText: 'a.example' }).locator('textarea');
+  await expect(area).toHaveValue('css:.promo\nAlso:');
+
+  await area.fill('css:.promo >\nAlso:');                        // half-typed: shown as wrong, not saved
+  await expect(page.locator('#removed .pick-valid.bad')).toHaveCount(1);
+  await area.blur();
+  expect((await stored())['a.example']).toEqual(['css:.promo', 'Also:']);
+  await area.fill('css:.promo > p\n\nRead more');
+  await expect(page.locator('#removed .pick-valid.bad')).toHaveCount(0);
+  await area.blur();
+  await expect.poll(async () => (await stored())['a.example']).toEqual(['css:.promo > p', 'Read more']);
+
+  // A box by its words is no plain selector, and one such line must not hold up the list.
+  await area.fill('css:div.box "Reader offers" +\ncss:a "Our "partner""*');
+  await expect(page.locator('#removed .pick-valid.bad')).toHaveCount(0);
+  await area.blur();
+  await expect.poll(async () => (await stored())['a.example']).toEqual(['css:div.box "Reader offers" +', 'css:a "Our "partner""*']);
+  await area.fill('css:div > "Reader offers"');                  // its selector is still read
+  await expect(page.locator('#removed .pick-valid.bad')).toHaveCount(1);
+
+  // What the store would drop is wrong too, not lost in silence.
+  await area.fill('Read more\n' + 'x'.repeat(301));
+  await expect(page.locator('#removed .pick-valid.bad')).toHaveCount(1);
+  await area.fill(Array.from({ length: 41 }, (_, i) => 'Line ' + i).join('\n'));
+  await expect(page.locator('#removed .pick-valid.bad')).toHaveCount(1);
+
+  // On to the next site's list: saving the first one leaves the caret and the typed text alone.
+  await area.fill('Read more');
+  const next = page.locator('#removed .pick-row', { hasText: 'b.example' }).locator('textarea');
+  await next.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('-wide');
+  await expect.poll(async () => (await stored())['a.example']).toEqual(['Read more']);
+  await page.waitForTimeout(200);
+  await page.keyboard.type(' > p');
+  await expect(next).toHaveValue('css:.card-wide > p');
+  await expect(page.locator('#removedCount')).toHaveText('(2)');
+
+  await area.fill('');                                           // no line left: the site goes
+  await area.blur();
+  await expect(page.locator('#removed .pick-host')).toHaveText(['b.example']);
+  await page.locator('#removed .site-remove').click();
+  await expect(page.locator('#removed')).toContainText('No removal rules yet.');
+  expect(await stored()).toEqual({});
+});
+
+test('Edit rules lands on that site’s removal rules; Reset clears them all', async ({ page, serviceWorker, extensionId }) => {
+  await page.goto(optionsUrl(extensionId));
+  await page.evaluate(() => new Promise((res) => chrome.storage.sync.set({ obr_removed: {
+    'a.example': { r: ['css:.promo'], t: 1 }, 'b.example': { r: ['css:.card'], t: 2 },
+  } }, res)));
+  await serviceWorker.evaluate(() => openOptionsForSite('b.example', 'removed'));
+  await expect(page.locator('#perSiteSection')).toHaveJSProperty('open', true);
+  await expect(page.locator('#removed .pick-host')).toHaveText(['b.example']);
+  await expect(page.locator('#removed')).toBeInViewport();
+  await page.locator('#siteFilterClear').click();
+  await expect(page.locator('#removed .pick-host')).toHaveCount(2);
+  await page.locator('#reset').click();
+  await expect(page.locator('#removed')).toContainText('No removal rules yet.');
+  expect(await page.evaluate(() => new Promise((res) => chrome.storage.sync.get('obr_removed', res)))).toEqual({});
+});
+
 test("More fonts lands on the font setting, even with the Reader card collapsed", async ({ page, serviceWorker, extensionId }) => {
   await page.goto(optionsUrl(extensionId));
   const card = page.locator('details.card', { has: page.locator('#fontRow') });

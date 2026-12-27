@@ -133,7 +133,7 @@ while editing a feature belongs beside that feature.
 
 | area | doc |
 | --- | --- |
-| Text reader — pagination, vertical right-to-left text (`column-wrap`), page-turn animation, print/PDF, Markdown export, EPUB export (its pictures, its limits, what e-readers can draw), collapsible sections (`<details>`), heading chrome, emphasis and left-bar quotes kept from inline styles, progress fractions, page-scroll sync on open/close and the open spotlight, content override (selection / picker / saved pick), split article bodies, tall-figure fitting, long pictures cut into page-height strips, image sizing, the picture viewer (click a picture to enlarge it), why there is no text-wrap-around-image | `docs/reader.md` |
+| Text reader — pagination, vertical right-to-left text (`column-wrap`), page-turn animation, print/PDF, Markdown export, EPUB export (its pictures, its limits, what e-readers can draw), collapsible sections (`<details>`), heading chrome, emphasis and left-bar quotes kept from inline styles, progress fractions, page-scroll sync on open/close and the open spotlight, content override (selection / picker / saved pick), pieces left out by the user's rules (⊘ Remove), split article bodies, tall-figure fitting, long pictures cut into page-height strips, image sizing, the picture viewer (click a picture to enlarge it), why there is no text-wrap-around-image | `docs/reader.md` |
 | Image gallery — lazy hydration, Wall + Ordered layouts, lightbox, plain-source videos (why `blob:` streams are out), page-scroll sync on open/close and the open cue, avatar/noise filter, ZIP downloads | `docs/gallery.md` |
 | Auto-open — the sentinel's decision ladder, permission model, registration | `docs/auto-open-spec.md` |
 | Service worker — context-menu + sentinel-registration serialization, debug timing and trigger tracing | `docs/background-worker.md` |
@@ -211,6 +211,9 @@ sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js ne
   the double-injection guard, the picture viewer, long pictures cut into strips, collapsible
   sections opened with their levels kept, the letter shortcuts, the picker from the keyboard, emphasis and left-bar quotes kept from inline styles, video and audio
   under page turns (inert turn clones, pause on turn/close, fullscreen keys).
+- `remove.spec.js` — ⊘ Remove: what each kind of rule takes out of an article, the menu on the page and its
+  counts, a rule reaching the site's next article, showing and undoing what was removed, exports, a
+  selection and a saved pick, keyboard only. The Options list is in `options.spec.js`.
 - `epub.spec.js` — ⤓ EPUB end to end, reading the saved file back with `unzip` and an XML parser: files,
   metadata and contents list, what the text keeps, every picture format out as a plain JPEG or PNG within
   the size cap, refused and broken pictures counted, a picture host that refuses the worker (and the

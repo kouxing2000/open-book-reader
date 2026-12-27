@@ -2704,7 +2704,7 @@ test('injecting the engine a second time into a live page is a no-op', async ({ 
  * Uses the wrong-content fixture: #real-article (REAL-MARKER) is the genuine article;
  * #decoy (DECOY-MARKER) is a larger block the whole-page extractor latches onto. */
 test.describe('width-aware toolbar (Aa + ⋯)', () => {
-  const FLEX = ['pick', 'print', 'markdown'];
+  const FLEX = ['pick', 'remove', 'print', 'markdown'];
   // Where each action can be reached right now. The invariant is exactly one place: an inline
   // button hides its ⋯ twin, and a menu item without an inline twin is the only way in.
   const placement = (page) => page.evaluate(() => {
@@ -2712,7 +2712,7 @@ test.describe('width-aware toolbar (Aa + ⋯)', () => {
     const bar = sr.querySelector('.obr-topbar');
     const shown = (el) => !!el && !el.hidden && getComputedStyle(el).display !== 'none';
     const where = {};
-    for (const act of ['pick', 'print', 'markdown', 'settings', 'report']) {
+    for (const act of ['pick', 'remove', 'print', 'markdown', 'settings', 'report']) {
       const at = [];
       if (shown(sr.querySelector(`.obr-controls [data-act="${act}"]`))) at.push('inline');
       if (shown(sr.querySelector(`.obr-menuitem[data-act="${act}"]`))) at.push('menu');
@@ -2763,8 +2763,8 @@ test.describe('width-aware toolbar (Aa + ⋯)', () => {
       expect(p.closeRight).toBeLessThanOrEqual(p.vw);
       seen[width] = inline.filter(Boolean).length;
     }
-    // The fit is not vacuous: the wide window keeps all three inline, the phone keeps none.
-    expect(seen[1280]).toBe(3);
+    // The fit is not vacuous: the wide window keeps all four inline, the phone keeps none.
+    expect(seen[1280]).toBe(4);
     expect(seen[360]).toBe(0);
   });
 
@@ -6163,7 +6163,7 @@ test.describe('letter shortcuts', () => {
     const thrown = [];
     page.on('pageerror', (err) => thrown.push(err.message));
     await page.evaluate(() => { document.body.dispatchEvent(new Event('keydown', { bubbles: true, composed: true })); });
-    expect(await press('x', 'KeyX')).toBe(false); // a round trip, so an error above has arrived
+    expect(await press('z', 'KeyZ')).toBe(false); // a round trip, so an error above has arrived
     expect(thrown).toEqual([]);
     await press('Escape', 'KeyV');
     expect(await page.evaluate(() => OBR._diagReader().active)).toBe(false);
@@ -6175,8 +6175,8 @@ test.describe('letter shortcuts', () => {
       window.__seen = [];
       document.body.addEventListener('keydown', (e) => window.__seen.push(e.key));
     });
-    for (const key of ['l', 'j', 'x']) await page.keyboard.press(key);
-    expect(await page.evaluate(() => window.__seen)).toEqual(['x']);
+    for (const key of ['l', 'j', 'z']) await page.keyboard.press(key);
+    expect(await page.evaluate(() => window.__seen)).toEqual(['z']);
   });
 });
 

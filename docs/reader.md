@@ -153,7 +153,7 @@ declares when the page's own tag names some other one (`bookLang`).
 ## Input model — three tap zones, and one rule about mouse-compatibility events
 
 **Letter keys** (`LETTER_KEYS`): `J` / `L` previous / next page in reading order (the arrows swap in
-vertical text, these do not), `I` starts the picker, `V` / `H` set Aa's vertical switch and, where that
+vertical text, these do not), `I` starts the picker, `X` starts ⊘ Remove, `V` / `H` set Aa's vertical switch and, where that
 switch is missing or disabled, only say why in the status pill. They work in either case, never with
 Ctrl, Alt or Cmd held, never while focus is where letters are typed or pick an option (`TYPING`: a
 text input, textarea, select or editable element; a checkbox, radio, slider or button takes none),
@@ -276,7 +276,7 @@ keeps the label.
 
 ## The toolbar — Aa, ⋯, and a width fit instead of breakpoints
 
-The topbar is the mode switch, the title, and then **Aa · ◐ · ⛶ · [Pick] [Print] [Markdown] · ⋯ · ✕**. Aa
+The topbar is the mode switch, the title, and then **Aa · ◐ · ⛶ · [Pick] [Remove] [Print] [Markdown] · ⋯ · ✕**. Aa
 is a popover with text size, reading font, theme, columns and Max book width (the `+` `−` `T` keys
 reach size and theme; the columns row is hidden at one page per view, where the count does nothing); ◐
 cycles the theme in one tap, as `T` does; ⋯ is a menu with everything else. The Aa and ⋯ popovers
@@ -301,7 +301,7 @@ the word runs past the page edge, where the page clips it.
 ⋯ always holds **⤓ EPUB**, Share, Settings and Report. EPUB has no inline button at any width: the bar
 is full, and a saved book is an occasional act.
 
-**Pick, Print and Markdown are `FLEX_ACTS`**: inline while the bar has room, in ⋯ when it does not —
+**Pick, Remove, Print and Markdown are `FLEX_ACTS`**: inline while the bar has room, in ⋯ when it does not —
 each has a twin menu item, and exactly one of the pair is shown. `fitControls` decides by MEASURING,
 not by breakpoints, because labels differ by locale (a fixed width either strands room in English or
 overflows in Russian). It shows everything, then drops the least-needed piece until the one row fits:
@@ -1065,7 +1065,7 @@ on `window` before the reader was injected: listeners on one target run in the o
 and nothing in the DOM goes ahead of an earlier one.
 
 **Status pill** (`renderStatus`): the reader's ONE status surface: the content source (Wrong content? /
-Picked block / Saved pick), then auto-open, each with its actions in a menu that rides the toolbar
+Picked block / Saved pick), what ⊘ Remove left out, then auto-open, each with its actions in a menu that rides the toolbar
 popover state (`openPop === 'status'`, so Esc and an outside click close it). It sits in the 26px band
 `layout()` leaves under the text (paper = window minus 24px, centred, 14px padding), so it covers no word
 and never auto-hides; the footer reserves its measured width (`--obr-status-w`, `fitStatus`). Pinned at
@@ -1160,6 +1160,108 @@ where a stretch would start and end in the same one), and every line Chrome
 says is highlighted (`getSelection().toString()`) must be in the reader's copy and in the EPUB, in
 order. A new fixture joins it by being there. What is left out on purpose is listed in the test; add to
 that list only for something the reader should drop everywhere.
+
+## Pieces left out of an article (⊘ Remove)
+
+Pick chooses the block to read; ⊘ Remove takes a small piece out of the middle of it: a promo box, a
+"Read more:" line, a picture. `X` or the toolbar button shows the page itself, as ⌖ Pick does; a click on
+a piece says how far each choice reaches, and one visit can take several pieces.
+
+| choice | rule stored | matches |
+| --- | --- | --- |
+| This kind of box | `css:<selector>` | the element on the live page |
+| Paragraphs starting with … | the words, as plain text | the opening of a paragraph of the article |
+| This one, every time | `css:<layout names> "<words>"`, or the file of its picture | the element on the live page |
+| Whatever is in this place, every time | `css:<path>` | one element at most, whatever it holds |
+| Only this one, this time | none | that element, until the reader closes |
+
+**Whatever can go this time can go for good.** The last two lasting choices are for a piece that has no name
+of its own (`plainRules`): a box called `content-box`, a picture, a link, a drawing. They are offered only
+when neither of the first two takes the whole piece, and only one of them, the first whose trial takes the
+whole piece. Where that trial takes more than one piece, it is called "This kind of box".
+
+1. **The file of its picture**, for a picture, alone or with its caption. The rule holds the file name and its
+   folder, since `original.jpg` can be any picture, and never the query, which can hold a token: rules sync.
+   It looks in `src` and `data-src`, since a lazy picture's address is in the second until it loads. An
+   address that names no picture file (`photo.php?id=1`) or a placeholder's gives no such rule. A piece with
+   words beside its picture needs both to match, since one icon can stand in every link.
+2. **Its tag and layout names with its words** (`OBR.boxRule`), as CSS cannot match text:
+
+   | rule | takes |
+   | --- | --- |
+   | `css:a "Our partner"` | a link that says exactly that |
+   | `css:div "Listen to this"*` | a box of one paragraph that begins so |
+   | `css:div.content-box "Reader offers" +` | a box of several paragraphs, the first of which is that |
+
+   The name alone would take the story: on 44 pairs of live articles, rules made of such names took over a
+   quarter of the next article 71 times in 195. Three words of a heading ("How to get …") can take a part of
+   it, so the rule holds all of a text of up to 60 characters. `*` marks one cut at 60, or a box's label
+   ("Read next:").
+   What holds the whole story begins with the box's words when the box comes first in it, so an element
+   round another that matches is not taken (`boxTaken`).
+3. **Its place**, a path of `:nth-of-type` steps (`structuralPath`), from an id made of layout words or from
+   the top: other ids can be this article's own. In the next article that can be a real paragraph, so the
+   choice says so in its name. The pill counts it, and Stop removing takes it back.
+
+**Nothing is removed by a guess.** In 42 live articles from 21 sites, a rule built from class names that
+sound like advertising also hit real paragraphs, and one that took any paragraph made only of links was
+wrong on nearly half of what it matched. So every rule starts from a piece the user pointed at, and the
+pill under the page always says how many pieces were left out.
+
+**Rules** live per host in `chrome.storage.SYNC` (`obr_removed`, "pieces removed from articles" in
+`settings.js`), bounded by sites, by rules per site and by bytes like the other per-site maps. They are
+edited as text in Options, "Removed from articles", which "Edit rules for <site>…" in the pill opens;
+an open reader follows a change made there.
+
+**`readPage(read)` wraps every read that rules reach**: the whole page, a pick, a saved pick. It reads
+the page once and keeps that copy whole (`article.whole`, `article.els`); `leaveOut` takes the pieces out
+of it, from the whole again each time the rules change. So a page that has since dropped its text or
+drawn itself again costs the article nothing. A selection is read as selected and passes none of this,
+so the button hides and `X` does nothing.
+
+1. **Every element of the copy notes the live one it came from** (`noteCopy`, `data-obr-at`), and a
+   `<div>`'s loose text notes it too, on a `<span>` of its own (`noteLooseText`): Readability unwraps a
+   `<div>` around one paragraph and turns loose text into a new `<p>`, and either would drop the note.
+   Nothing leaves the copy before the parse and the notes change nothing in its result, so a rule can
+   never change which block Readability chooses.
+2. **A box is matched on the live elements the notes name**, where the site's classes still exist. It
+   takes everything in the copy that came out of the outermost box that matches, so a box that is itself
+   one of a pick's blocks counts as well.
+3. **Wording is matched on the result**, on the innermost boxes of text, because text split only by
+   `<br>` becomes paragraphs in the parse. Whole words only (`beginsWith`), except in scripts that put
+   no space between words.
+4. **`leaveOut` returns a new article**: `content` without the pieces, which is what is read, printed
+   and exported; `full` with them, for "Show what was removed"; `cut`, the pieces really taken out,
+   which is what the pill counts; `kept`, the text left, for the word count. `textContent` stays that of
+   the whole read, because `wholeExtractionSuspect` compares it with the page.
+
+**No rule takes nearly everything.** A site can give its whole story the class its promo boxes had. A
+rule that would leave less than a tenth of the text is skipped, that rule alone (`skipped`), and the pill
+says which one and offers the list in Options. A short post under a long promo box still loses the box.
+
+**The menu offers only what it has tried** (`cutOptions` → `tryCut`, the same `leaveOut`): the number and
+the red marks are the pieces the reader would drop, so a match in the sidebar is not counted. The class for
+"this kind of box" comes from `boxSelector`: the element or a wrapper that holds nothing more, the longest
+single class that matches no more of the page than all its classes together, else its id. A name that
+holds a state, or only words of layout, is passed over (`namesKind`): WordPress's `alignnone` on one
+unwanted picture is on every picture of the next article. A class that would take more than half of the
+article is the site's name for a paragraph and is not offered.
+
+**Undo.** The pill's menu shows the pieces in grey where they stood, each with **Stop removing**, which
+drops the rule for the whole site (`dropCut`); "Undo the last removal" drops the newest one that took
+something out of this article. Both keep the page being read (`placeNow` / `showArticle`).
+
+**Known limits.** A wording rule takes whole paragraphs; `↓` reaches a link or a bold word inside one. A box
+can hold part of the story as well as the promo it opens with, and a rule for it takes both: the red marks
+show that before the choice. Four pieces have only the passing choice: one that is nine tenths of the article,
+since no rule may take that much; any piece of a page opened from a file, which has no site to keep rules for;
+and, with no words or picture file to go by, a drawing whose path is over the 300 characters of a rule, or one
+the page drew again after it was read. A paragraph split by `<br>` alone can be removed by its wording but
+not outlined on the page, where it is not a box. A `css:` rule needs the site to keep its class name; when
+it changes, the piece comes back and is removed again. A piece the site hides on its own page, which the
+reader can still show, is not there to point at.
+
+Tests: `tests/remove.spec.js`, on `removable-article.html` and a later article of the same site.
 
 ## Split article bodies — one story in several same-class containers
 

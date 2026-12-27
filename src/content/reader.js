@@ -15,6 +15,7 @@
   // with a `setting` exists only while that setting is on (an Options checkbox can remove it).
   const FLEX_ACTS = [
     { act: 'pick', label: 'readerBtnPickLabel', title: 'readerBtnPickTitle' },
+    { act: 'remove', label: 'readerBtnRemoveLabel', title: 'readerBtnRemoveTitle' },
     { act: 'print', label: 'readerBtnPrintLabel', title: 'readerBtnPrintTitle' },
     { act: 'markdown', label: 'readerBtnMarkdownLabel', title: 'readerBtnMarkdownTitle', setting: 'markdownExport' },
   ];
@@ -99,6 +100,8 @@
   let lastClose = null;
   // The article Readability last parsed (held so Print can reuse it without re-parsing).
   let lastArticle = null;
+  // What this page's article leaves out (see "pieces left out"), and whether the pieces are shown.
+  let cuts = [], showCut = false;
   let printing = false; // re-entrancy guard for printReader (the native print dialog is modal)
   // Generation token for the async open(): a newer open() or a close() bumps it, so an
   // earlier in-flight open() aborts after its next await instead of double-initializing.
@@ -300,6 +303,11 @@
       const v = e.target;
       if (active && v.tagName === 'VIDEO' && v.autoplay && !root.fullscreenElement && !leaveAlone(v) && offSpread(v)) v.pause();
     }, true);
+    pagesEl.addEventListener('click', (e) => {
+      const b = e.target.closest('.obr-cut-stop');
+      const piece = b && lastArticle.cut.find((p) => p.id === b.dataset.cut);
+      if (piece) { e.preventDefault(); dropCut(piece.cut); }
+    });
     // A section opened or closed in the reader grows or shrinks every page after it, and nothing
     // else re-measures until the next turn. `toggle` does not bubble; a capture listener sees it.
     pagesEl.addEventListener('toggle', (e) => {
@@ -720,7 +728,8 @@
     const bar = overlay.querySelector('.obr-topbar');
     const pair = (a) => [bar.querySelector('.obr-controls [data-act="' + a.act + '"]'),
       bar.querySelector('.obr-menuitem[data-act="' + a.act + '"]')];
-    const live = FLEX_ACTS.filter((a) => !a.setting || settings[a.setting]);
+    // ⊘ Remove goes where its rules do not reach: a selection, and the empty state.
+    const live = FLEX_ACTS.filter((a) => (a.act === 'remove' ? canCut() : !a.setting || settings[a.setting]));
     FLEX_ACTS.filter((a) => live.indexOf(a) < 0).forEach((a) => pair(a).forEach((el) => { el.hidden = true; }));
     const steps = live.slice().reverse().map((a) => {
       const [inline, twin] = pair(a);
@@ -776,6 +785,7 @@
     if (act === 'font-family') return setFontFamily(val);
     if (act === 'font-more') { closePop(); return OBR.openOptions && OBR.openOptions('', 'font'); }
     if (act === 'pick') return startPicker();
+    if (act === 'remove') return startRemover();
     if (act === 'print') return printReader();
     if (act === 'markdown') return saveMarkdown();
     if (act === 'epub') return saveEpub();
@@ -1677,12 +1687,158 @@
     }
   }
 
+  /* ---------------------------------------------- pieces left out (⊘ Remove)
+   * What to leave out of an article, in `cuts`: the site's saved rules as { rule } (settings.js,
+   * "pieces removed from articles"), and pieces chosen for this open alone as { el }, the element
+   * on the page. readPage reads the page ONCE and whole; leaveOut takes the pieces out of that
+   * copy, from the whole of it again each time `cuts` changes. So a rule never changes what
+   * Readability chooses, and a page that has since dropped or redrawn its text loses nothing here.
+   * While the page is read, every element of the copy notes the live one it came from, which is
+   * what a box rule is matched on. How a paragraph begins is matched on the result, where text
+   * split only by <br> has become paragraphs. A selection is read as selected: it passes neither. */
+  const AT = 'data-obr-at', LOOSE = 'data-obr-loose', CUT = 'data-obr-cut';
+  let readFrom = null; // while the page is being read: its live elements, by the number AT gives
+
+  function readPage(read, list = cuts) {
+    const els = readFrom = [];
+    let article;
+    try { article = read(); } finally { readFrom = null; }
+    if (!article || !article.content) return article;
+    article.whole = new DOMParser().parseFromString(article.content, 'text/html').body;
+    article.els = els;
+    return leaveOut(article, list);
+  }
+
+  // Notes in `to`, a copy of `from`, what each element is a copy of. By position: a copy keeps the
+  // order. A copy of copies (a saved pick of several blocks) has its notes already.
+  function noteCopy(from, to) {
+    if (!readFrom) return to;
+    const note = (el, copy) => { if (copy && !copy.hasAttribute(AT)) copy.setAttribute(AT, readFrom.push(el) - 1); };
+    const copies = to.querySelectorAll('*');
+    if (to.nodeType === 1 && from.isConnected) note(from, to);
+    from.querySelectorAll('*').forEach((el, i) => note(el, copies[i]));
+    return to;
+  }
+  // Readability puts the loose text of a <div> in a new <p> and can then drop the <div>, and the
+  // note with it. So the text carries the note too, in a <span> that leaveOut takes away again.
+  function noteLooseText(base) {
+    if (!readFrom || !base.body) return;
+    const walk = base.createTreeWalker(base.body, NodeFilter.SHOW_TEXT), loose = [];
+    while (walk.nextNode()) if (walk.currentNode.parentElement.tagName === 'DIV' && walk.currentNode.data.trim()) loose.push(walk.currentNode);
+    loose.forEach((n) => {
+      const span = base.createElement('span');
+      span.setAttribute(AT, n.parentElement.getAttribute(AT));
+      span.setAttribute(LOOSE, '');
+      n.replaceWith(span);
+      span.append(n);
+    });
+  }
+
+  // The innermost boxes of text, which is what "a paragraph" means to a wording rule.
+  const TEXT_BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6, blockquote, dt, dd, figcaption, pre, div, section, aside';
+  const isTextBlock = (el) => el.matches(TEXT_BLOCKS) && !el.querySelector(TEXT_BLOCKS) && !!lineOf(el);
+  const textBlocks = (root) => Array.from(root.querySelectorAll(TEXT_BLOCKS)).filter(isTextBlock);
+  // The text of an element of the page as an article would hold it: no script, style or <noscript>.
+  function lineOf(el) {
+    if (!el.querySelector('script, style, noscript')) return squash(el);
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let text = '';
+    while (walk.nextNode()) if (!walk.currentNode.parentElement.closest('script, style, noscript')) text += walk.currentNode.data;
+    return text.replace(/\s+/g, ' ').trim();
+  }
+  // Whole words only, in a script that puts spaces between them: "Ad" is not the start of "Adam".
+  const SPACED = /(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}])[\p{L}\p{N}]/u;
+  const beginsWith = (line, words) => !!words && line.startsWith(words)
+    && !(SPACED.test(words.slice(-1)) && SPACED.test(line.charAt(words.length)));
+
+  const HOLDS = 'img, picture, svg, video, audio, canvas, math, object, embed, hr';
+  const isEmpty = (el) => !el.textContent.trim() && !el.querySelector(HOLDS);
+
+  // Does `box` hold the words of `by` (OBR.boxRule): as its whole text, or as the first of several paragraphs?
+  function says(box, { words, cut, more }) {
+    if (!lineOf(box).startsWith(words)) return false;
+    const lines = textBlocks(box), line = lineOf(more && lines.length ? lines[0] : box);
+    return (lines.length > 1) === more && (cut ? beginsWith(line, words) : line === words);
+  }
+  // The box on the page that `cut` takes and that `el` is in, or null: the outermost that matches. With
+  // words, the one that says them. What holds the whole story can begin with them too, when the box comes
+  // first in it, so a box round another that says them is not the one.
+  function boxTaken(cut, by, el, seen) {
+    if (cut.el) return cut.el.contains(el) ? cut.el : null;
+    let box = null;
+    for (let up = el.closest(by.sel); up; up = up.parentElement && up.parentElement.closest(by.sel)) {
+      if (!by.words) { box = up; continue; }
+      if (!seen.has(up)) seen.set(up, says(up, by) && !Array.from(up.querySelectorAll(by.sel)).some((b) => says(b, by)));
+      if (seen.get(up)) return up;
+    }
+    return box;
+  }
+
+  // An article like `article`, made afresh from the whole read with `list` left out. `content` is
+  // what is read, printed and exported; `cut` lists the pieces; `full` keeps them, marked, for "Show
+  // what was removed"; `kept` is the text left. `textContent` stays that of the whole read, which
+  // wholeExtractionSuspect judges.
+  function leaveOut(article, list) {
+    if (!article || !article.whole) return article;
+    const body = article.whole.cloneNode(true);
+    const notes = Array.from(body.querySelectorAll('[' + AT + ']'), (n) => [n, article.els[n.getAttribute(AT)]]).filter(([, el]) => el);
+    const pieces = [], skipped = [];
+    // By its letters; an article of pictures alone, by its pictures.
+    const size = (root) => (squash(article.whole) ? root.textContent.replace(/\s+/g, '').length : root.querySelectorAll(HOLDS).length);
+    let left = list.length && size(body);
+    for (const cut of list) {
+      const from = pieces.length, marked = [], ids = new Map(), seen = new Map();
+      const take = (n, whose, piece) => {
+        if (n.closest('[' + CUT + ']')) return; // gone already, alone or with the box round it
+        if (!ids.has(whose)) { ids.set(whose, String(pieces.length)); pieces.push(Object.assign({ id: ids.get(whose), cut }, piece)); }
+        n.setAttribute(CUT, ids.get(whose));
+        marked.push(n);
+      };
+      if (cut.el || cut.rule.startsWith('css:')) {
+        const by = cut.rule && OBR.boxRule(cut.rule);
+        try { notes.forEach(([n, el]) => { const box = boxTaken(cut, by, el, seen); if (box) take(n, box, { el: box }); }); } catch (e) { continue; } // a selector typed wrong in Options
+      } else textBlocks(body).forEach((n) => { if (beginsWith(lineOf(n), cut.rule)) take(n, n, { key: blockKey(n) }); });
+      if (!marked.length) continue;
+      const rest = body.cloneNode(true);
+      rest.querySelectorAll('[' + CUT + ']').forEach((n) => n.remove());
+      const now = size(rest);
+      // Nothing may take all there is to read. A rule leaves a tenth of it at least: one day a site
+      // can give its whole article the name its promo boxes had.
+      if (!now || (cut.rule && now * 10 < left)) {
+        marked.forEach((n) => n.removeAttribute(CUT));
+        pieces.length = from;
+        skipped.push(cut);
+      } else left = now;
+    }
+    if (OBR._debug && list.length) {
+      const names = (of) => JSON.stringify(of.map((c) => c.rule || 'this one'));
+      try { console.log('[OBR reader] removed ' + pieces.length + ' piece(s): ' + names(pieces.map((p) => p.cut)) + ', skipped as too much: ' + names(skipped)); } catch (e) { /* */ }
+    }
+    body.querySelectorAll('[' + LOOSE + ']:not([' + CUT + '])').forEach((n) => n.replaceWith(...n.childNodes));
+    body.querySelectorAll('[' + AT + ']').forEach((n) => { n.removeAttribute(AT); n.removeAttribute(LOOSE); });
+    const out = Object.assign({}, article, { cut: pieces, skipped, full: '', kept: null, settled: false, headingTitle: '' });
+    if (pieces.length) {
+      out.full = body.innerHTML;
+      body.querySelectorAll('[' + CUT + ']').forEach((n) => {
+        let up = n.parentElement;
+        n.remove();
+        // The box a piece leaves empty goes too: a bullet, a figure. A table keeps its cells.
+        while (up && up !== body && !/^T[DH]$/.test(up.tagName) && isEmpty(up)) { const next = up.parentElement; up.remove(); up = next; }
+      });
+      out.kept = body.textContent;
+    }
+    out.content = body.innerHTML;
+    return out;
+  }
+  OBR._readPage = (read, rules) => readPage(read, rules.map((rule) => ({ rule }))); // for tests
+
   function parseBaseDoc(base) {
     hydrateLazyImages(base);
     stripHeadingChrome(base);
     stripShareModifiers(base);
     markEmphasis(base);
     const barred = barredQuotes(base);
+    noteLooseText(base);
     // parse() mutates the document it's given, so hand each pass its own copy.
     let article = new Readability(base.cloneNode(true)).parse();
     if (!article || !article.content) return article || null;
@@ -1715,7 +1871,7 @@
 
   function extractArticle() {
     try {
-      const article = parseBaseDoc(document.cloneNode(true));
+      const article = parseBaseDoc(noteCopy(document, document.cloneNode(true)));
       try { return mergeSplitBody(article) || article; } catch (e) { return article; } // never lose the read
     } catch (e) {
       console.warn('[OpenBookReader] Readability failed:', e);
@@ -1875,7 +2031,7 @@
   // CLONES `el`, so the live page is never mutated.
   function scopedBaseDoc(el) {
     const base = document.cloneNode(true);
-    base.body.replaceChildren(base.importNode(el, true));
+    base.body.replaceChildren(noteCopy(el, base.importNode(el, true)));
     return base;
   }
 
@@ -1884,7 +2040,7 @@
   // This path bypasses Readability, so it relies on the same sanitizeContentHTML pass
   // the Readability path uses. Guarantees the user sees exactly what they picked/selected.
   function rawFallback(el, barred) {
-    const clone = el.cloneNode(true);
+    const clone = noteCopy(el, el.cloneNode(true));
     hydrateLazyImages(clone);
     stripHeadingChrome(clone);
     markEmphasis(clone);
@@ -2258,6 +2414,28 @@
       padding: 2px 7px; border-radius: 4px; font: 11px/1.4 system-ui, sans-serif;
       background: #7c6cff; color: #fff; white-space: nowrap;
       max-width: 60vw; overflow: hidden; text-overflow: ellipsis; }
+    .obr-pickbox.obr-cutting, .obr-mark { background: rgba(208,74,90,.18); border-color: #c8485a; box-sizing: border-box; }
+    .obr-cutting + .obr-picklabel { background: #b23a4c; }
+    .obr-mark { position: fixed; z-index: 2147483645; pointer-events: none; border: 2px solid #c8485a; border-radius: 3px; }
+    .obr-mark.obr-gone { display: flex; align-items: center; justify-content: center; overflow: hidden;
+      background: rgba(70,66,60,.72); border-color: transparent; color: #fff; font: 600 12px/1 system-ui, -apple-system, sans-serif; }
+    .obr-cutmenu { position: fixed; z-index: 2147483647; width: 348px; max-width: calc(100vw - 16px); box-sizing: border-box;
+      padding: 8px; border-radius: 12px; background: #fffaf0; color: #3a3122; border: 1px solid rgba(0,0,0,.16);
+      box-shadow: 0 14px 40px rgba(0,0,0,.28); font: 14px/1.4 system-ui, -apple-system, sans-serif; }
+    .obr-cutmenu .h { padding: 5px 10px 8px; font-size: 12.5px; color: #6d6250; overflow-wrap: anywhere; }
+    .obr-cutmenu .n { padding: 2px 10px 8px; }
+    .obr-cutopt { position: relative; padding: 9px 10px; border-radius: 8px; }
+    .obr-cutopt.on { background: rgba(200,72,90,.10); box-shadow: inset 0 0 0 1px rgba(200,72,90,.45); }
+    /* The whole row is one button, laid under the wording field so that the field still takes clicks. */
+    .obr-cutopt button { position: absolute; inset: 0; border: 0; border-radius: 8px; background: none; cursor: pointer; }
+    .obr-cutopt button:focus-visible { outline: 2px solid #6a59f2; outline-offset: -2px; }
+    .obr-cutopt .t { font-weight: 600; }
+    .obr-cutopt .s { font-size: 12.5px; color: #6d6250; margin-top: 2px; }
+    .obr-cutopt .s .m, .obr-cutopt.on .s .p { display: none; }
+    .obr-cutopt.on .s .m { display: inline; }
+    .obr-cutopt input { position: relative; z-index: 1; width: 8em; min-width: 4em; max-width: 100%; box-sizing: border-box; padding: 1px 7px; margin: 0 1px;
+      border: 1px solid rgba(0,0,0,.28); border-radius: 5px; background: #fff; color: inherit; font: inherit; }
+    @supports (field-sizing: content) { .obr-cutopt input { width: auto; field-sizing: content; } } /* as wide as its words */
     [hidden] { display: none !important; }
     `;
   }
@@ -2268,11 +2446,13 @@
     const wrap = document.createElement('div');
     wrap.innerHTML =
       `<div class="obr-pickbar">
-         <span>${OBR.t('readerPickBarInstruction')}</span>
-         <button class="obr-pickcancel">${OBR.t('readerPickBarCancel')}</button>
+         <span class="obr-pickhow"></span>
+         <button class="obr-pickcancel"></button>
        </div>
+       <div class="obr-marks"></div>
        <div class="obr-pickbox" hidden></div>
-       <div class="obr-picklabel" hidden></div>`;
+       <div class="obr-picklabel" hidden></div>
+       <div class="obr-cutmenu" role="dialog" hidden></div>`;
     pickRoot.appendChild(wrap);
     OBR.adoptStyles(pickRoot, pickCss());
     pickBox = wrap.querySelector('.obr-pickbox');
@@ -2307,8 +2487,16 @@
   }
 
   function onPickMove(e) {
-    const el = pickTargetAt(e.clientX, e.clientY);
+    if (cutMenuOpen()) return; // the menu is about the block it was opened on
+    const el = pickBlockAt(e.clientX, e.clientY);
     if (el) showPick(el);
+  }
+  // ⊘ Remove points at blocks: the link or the bold word under the pointer stands for its paragraph.
+  function pickBlockAt(x, y) {
+    let el = pickTargetAt(x, y);
+    while (cutting && el && el !== document.body && !/^(IMG|VIDEO|CANVAS|IFRAME|svg)$/.test(el.tagName)
+      && /^(inline|contents)$/.test(getComputedStyle(el).display)) el = el.parentElement;
+    return el === document.body ? null : el;
   }
 
   function showPick(el) {
@@ -2382,15 +2570,18 @@
   }
 
   function onPickClick(e) {
-    if (pickHost && pickHost.contains(e.target)) return; // let the Cancel button work
+    if (pickHost && pickHost.contains(e.target)) return; // the bar's button and the Remove menu
     e.preventDefault();
     e.stopPropagation();
-    const node = pickHoverNode || pickTargetAt(e.clientX, e.clientY);
-    if (node) endPicker(node);
+    // With the menu open the pointer has moved on from the block it is about.
+    const node = (!cutMenuOpen() && pickHoverNode) || pickBlockAt(e.clientX, e.clientY);
+    if (node) takePick(node);
   }
+  const takePick = (node) => (cutting ? openCutMenu(node) : endPicker(node));
 
   function onPickScroll() {
     if (pickHoverNode) positionPickBox(pickHoverNode);
+    if (cutting) { drawMarks(); placeCutMenu(); }
   }
 
   // The picker's keys, taken before the page can act on them: on `window`, ahead of the page's own
@@ -2406,27 +2597,41 @@
       const c = pickHoverNode && pickHoverNode.firstElementChild;
       if (c) showPick(c);
     },
-    Enter: () => { if (pickHoverNode) endPicker(pickHoverNode); },
-    Escape: () => endPicker(null),
+    Enter: () => { if (pickHoverNode) takePick(pickHoverNode); },
+    Escape: () => { if (cutMenuOpen()) closeCutMenu(); else endPicker(null); },
   };
   const pickKeysDown = new Set(); // outlives the picker: Enter and Esc are let go after it has closed
   function onPickKey(e) {
     const act = !e.ctrlKey && !e.altKey && !e.metaKey && PICK_KEYS[e.key];
-    if (!act || (e.key === 'Enter' && e.target === pickHost)) return; // Enter on the bar's Cancel button is a press of it
+    if (pickRoot.activeElement && pickRoot.activeElement.tagName === 'INPUT') { // the wording in the Remove menu
+      e.stopImmediatePropagation(); // typed text is not the page's shortcuts
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (!e.repeat) pickRoot.activeElement.closest('.obr-cutopt').querySelector('button').click(); }
+      if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); pickKeysDown.add(e.key); closeCutMenu(); }
+      return;
+    }
+    // Enter on a button of the picker's own is a press of it, once: the menu opens under a held key.
+    if (!act || (e.key === 'Enter' && e.target === pickHost && !e.repeat)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     pickKeysDown.add(e.key);
     if (e.key === 'Enter' && e.repeat) return; // still held from the press on ⌖ Pick that opened this
+    if (/^Arrow/.test(e.key)) closeCutMenu(); // on to another block
     act();
   }
   window.addEventListener('keyup', (e) => { if (pickKeysDown.delete(e.key)) e.stopImmediatePropagation(); }, true);
 
-  function startPicker() {
+  // `forCut` is ⊘ Remove: { place, article }, see startRemover.
+  function startPicker(forCut) {
     if (pickerActive || !active) return;
     closePop(); // the hint banner can start a pick while Aa is open
     endActiveFlip();
+    const at = forCut ? readingAnchors() : null; // measured while the reader still shows
     buildPickHost();
     pickerActive = true;
+    cutting = forCut || null;
+    pickRoot.querySelector('.obr-pickhow').innerHTML = OBR.t(cutting ? 'readerCutBar' : 'readerPickBarInstruction');
+    pickRoot.querySelector('.obr-pickcancel').textContent = OBR.t(cutting ? 'readerCutBack' : 'readerPickBarCancel');
+    pickBox.classList.toggle('obr-cutting', !!cutting);
     pickHoverNode = null;
     pickBox.hidden = true;
     pickLabel.hidden = true;
@@ -2439,6 +2644,13 @@
     document.addEventListener('click', onPickClick, true);
     window.addEventListener('keydown', onPickKey, true);
     window.addEventListener('scroll', onPickScroll, true);
+    if (cutting) {
+      // The page may stand where the reader opened: bring it to what is being read now, clear of
+      // the bar. Nothing is marked at first, since no block is more likely than another.
+      try { if (syncPage(at)) window.scrollBy({ top: -pickTop() - 12, behavior: 'instant' }); } catch (e) { /* the page stays where it is */ }
+      drawMarks();
+      return;
+    }
     const first = firstPick();
     if (first) showPick(first);
   }
@@ -2449,20 +2661,27 @@
     document.removeEventListener('click', onPickClick, true);
     window.removeEventListener('keydown', onPickKey, true);
     window.removeEventListener('scroll', onPickScroll, true);
+    if (cutting) { closeCutMenu(); cutting = null; drawMarks(); }
     if (pickHost) pickHost.style.display = 'none';
     pickHoverNode = null;
   }
 
   function endPicker(node) {
     if (!pickerActive) return;
+    const cut = cutting;
     disposePicker();
     // Restore the reader: re-lock scroll and show the host again.
     document.documentElement.style.overflow = 'hidden';
     host.style.display = '';
     fitControls(); // a resize during the pick was skipped while the host was hidden
     OBR.refreshWindowFs(syncFsBtn); // and so was the browser's own full screen coming or going
-    if (node) {
-      lastArticle = extractFromNode(node);
+    if (cut && cut.article) {
+      openedByAuto = false; // working on the article is reading it, however the reader opened
+      showArticle(cut.article, cut.place);
+      if (cut.unsaved) flashStatus(OBR.t('readerCutSaveFailed'));
+    } else if (node) {
+      lastArticle = readPage(() => extractFromNode(node));
+      showCut = false;
       pickNode = node;
       contentSource = 'pick-manual';
       posKey = ''; // a one-shot manual pick: don't resume/persist the whole-page position
@@ -2479,7 +2698,325 @@
       // the overlay was hidden — re-paginate for the current viewport, keeping the place.
       requestAnimationFrame(relayoutKeepingPlace);
     }
+    if (rulesStale) syncRules();
     showChrome();
+  }
+
+  /* ----------------------------------------------------------------- ⊘ Remove
+   * Point at a piece on the page and say how far the rule reaches: this kind of box, paragraphs
+   * that begin this way, or only this one. It is the picker above with a menu in place of the
+   * pick, and it stays on the page, so several pieces go in one visit. Each choice is tried on
+   * the article before it is offered, by the same leaveOut that will apply it: the count and the
+   * red marks are what the reader would leave out, never what merely matches on the page. */
+  let cutting = null; // while the page is shown for ⊘ Remove: { place, article, unsaved }; `article` once something was removed
+
+  // Rules reach a whole-page read and a picked block, and need an article to work on.
+  const canCut = () => !!(lastArticle && lastArticle.whole);
+  function startRemover() {
+    if (active && !pickerActive && canCut()) startPicker({ place: placeNow(), article: null, unsaved: false });
+  }
+
+  // Where the reader is, for a new rendering of the same article: the blocks that begin on this
+  // spread, in order, since the first may be what is about to go, and the fraction as a fallback.
+  function placeNow() {
+    const from = currentSpread * pagesPerSpread, keys = [];
+    for (const [key, el] of renderedBlocks()) {
+      const col = colOfEl(el);
+      if (col >= from + pagesPerSpread) break;
+      if (col >= from) keys.push(key);
+    }
+    return { keys, f: readingFraction() };
+  }
+  // Put `article`, what is on screen with other pieces left out, in its place without losing the page or
+  // the reading record of this open, both of which renderContent resets.
+  function showArticle(article, place) {
+    if (!article.cut.length) showCut = false;
+    const [ms, fin, finished, held] = [priorMs, priorFin, finishedThisOpen, heldMs];
+    lastArticle = article;
+    renderContent(article);
+    [priorMs, priorFin, finishedThisOpen, heldMs] = [ms, fin, finished, held];
+    const blocks = renderedBlocks(), key = place.keys.find((k) => blocks.has(k));
+    restoreAnchor = key ? { first: blocks.get(key) } : place.f;
+    renderStatus();
+    requestAnimationFrame(() => layout(false));
+    watchMedia();
+  }
+  const recut = () => showArticle(leaveOut(lastArticle, cuts), placeNow());
+
+  // Change the site's saved rules. `cuts` holds the change already.
+  let rulesSaved = Promise.resolve(true);
+  const saveRules = (edit) => { rulesSaved = OBR.editRemoved(siteHost(), edit); return rulesSaved; };
+  // The rules changed in Options, which the status menu opens, or in another tab. The picker shows
+  // the page, so there it waits for the reader to be back.
+  let rulesStale = false;
+  function syncRules() {
+    rulesStale = pickerActive;
+    if (pickerActive || !canCut()) return;
+    rulesSaved.then(() => OBR.loadRemoved(siteHost())).then((rules) => {
+      if (!active || !canCut()) return;
+      if (pickerActive) { rulesStale = true; return; }
+      if (rules.join('\n') === cuts.filter((c) => c.rule).map((c) => c.rule).join('\n')) return; // this page's own change
+      cuts = rules.map((rule) => ({ rule })).concat(cuts.filter((c) => c.el));
+      recut();
+    });
+  }
+
+  // One class says "this kind of box" when it matches no more of the page than all the element's
+  // classes together do, the longest such name first; else all of them do; else its id. A name that
+  // holds a state ("is-open"), or nothing but words of layout ("alignnone", "post-image"), says
+  // nothing about a kind: on the next article it can be any picture.
+  const STATE_WORD = /^(active|current|loaded|loading|lazy\w*|shown|visible|hidden|hover|focus|open|opened|closed)$/;
+  const LAYOUT_WORD = new RegExp('^(align\\w*|size|full|wide|narrow|large|medium|small|thumbnail|image|images|img|picture|photo|figure'
+    + '|media|video|responsive|fluid|container|wrapper|wrap|inner|outer|row|rows|col|cols|column|columns|grid|flex|block|blocks|inline'
+    + '|section|box|item|items|content|text|body|main|article|post|entry|story|page|paragraph|left|right|center|centre|top|bottom'
+    + '|middle|start|end|between|justify|clear|clearfix|float|gap|space|margin|padding|border|rounded|shadow|font|bold|relative'
+    + '|absolute|overflow|width|height|auto|none|default|style|layout|has|with|the|and)$');
+  const wordsIn = (name) => name.split(/[-_]+|(?<=[a-z])(?=[A-Z])/).map((w) => w.toLowerCase());
+  const namesState = (c) => wordsIn(c).some((w) => STATE_WORD.test(w));
+  const namesKind = (c) => !namesState(c) && wordsIn(c).some((w) => /^(ad|pr|[a-z]{3,})$/.test(w) && !LAYOUT_WORD.test(w));
+  function boxSelector(el) {
+    const count = (sel) => document.querySelectorAll(sel).length;
+    const names = rankClasses(el, 2).filter(namesKind)
+      .sort((a, b) => b.length - a.length).map((c) => '.' + CSS.escape(c));
+    if (!names.length) return /^[A-Za-z][\w-]{2,39}$/.test(el.id) && !/\d{3,}/.test(el.id) ? '#' + el.id : '';
+    const all = names.join(''), n = count(all);
+    const sel = names.find((c) => count(c) === n) || all;
+    return sel.length < OBR.REMOVED_RULE_MAX_LEN - 4 ? sel : '';
+  }
+  // `el`, then the boxes round it that hold nothing more: the class is often on the wrapper.
+  function wrappersOf(el) {
+    const size = (n) => lineOf(n).length + ' ' + (n.querySelectorAll('img, video').length + (n.matches('img, video') ? 1 : 0));
+    const out = [el], own = size(el);
+    for (let p = el.parentElement; p && p !== document.body && size(p) === own; p = p.parentElement) out.push(p);
+    return out;
+  }
+  // The wording offered for a paragraph: up to its first colon ("Also:"), else its first three
+  // words, or the first few characters of a script that puts no spaces between words.
+  const LABEL = /^[^:：]{1,40}[:：]/;
+  function openingWords(line) {
+    const label = LABEL.exec(line);
+    if (label) return label[0];
+    const letter = /[\p{L}\p{N}]/u.exec(line); // past an emoji or a dash that opens the line
+    if (!letter || SPACED.test(letter[0])) return line.split(' ').slice(0, 3).join(' ').slice(0, 60).trim();
+    const phrase = /^.{2,8}?[，。！？、；]/u.exec(line);
+    return (phrase ? phrase[0] : Array.from(line).slice(0, 6).join('')).trim();
+  }
+
+  // As many whole words of a long line as fit in 60 characters.
+  function firstWords(line) {
+    const chars = Array.from(line).slice(0, 60);
+    while (chars.length && !beginsWith(line, chars.join(''))) chars.pop();
+    return chars.join('').trim();
+  }
+  // The selector for a picture by its file, with the folder it is in, since "original.jpg" can be any
+  // picture; in data-src until a lazy one loads. '' when the address names no picture file, or a
+  // placeholder's. Never the query: it can hold a token, and rules sync.
+  function byPictureFile(pic) {
+    const path = ['src', 'data-src'].map((a) => (pic.getAttribute(a) || '').split(/[?#]/)[0])
+      .find((p) => /\.(jpe?g|png|webp|gif|avif|bmp|svg)$/i.test(p) && !OBR.DECOY_URL_RE.test(p));
+    if (!path) return '';
+    const file = /(^|\/)[^/]+(\/[^/]+)?$/.exec(path)[0].slice(-60);
+    const is = (file[0] !== '/' && path.startsWith(file) ? '^=' : '*=') + JSON.stringify(file); // "ad.jpg" is not "road.jpg"
+    return `:is([src${is}],[data-src${is}])`;
+  }
+  // Rules for a piece that has no name of its own, the surest first: the file of its picture, its layout
+  // names with its words, its place on the page. The last can be anything in the next article, so the menu
+  // says so. A piece of one paragraph is known by all of it, a box of several by the whole first one, or
+  // by its label ("Read next:"); a caption alone does not tell which picture it is under.
+  function plainRules(el) {
+    const lines = textBlocks(el), more = lines.length > 1, line = lineOf(more ? lines[0] : el);
+    const label = more && LABEL.exec(line), whole = !label && line.length <= 60;
+    const words = whole ? line : label ? label[0] : firstWords(line);
+    const said = words && ` "${words}"${whole ? '' : '*'}${more ? ' +' : ''}`;
+    const tag = CSS.escape(el.localName);
+    const names = rankClasses(el, 2).filter((c) => !namesState(c) && !/\d/.test(c)).slice(0, 3).map((c) => '.' + CSS.escape(c)).join('');
+    const pic = el.matches('img') ? el : el.querySelector('img');
+    const file = pic && !more && byPictureFile(pic);
+    const t = more ? 'readerCutKind' : 'readerCutAlways';
+    return [
+      file && !line && { t, rule: 'img' + file },
+      file && said && { t, rule: tag + ':has(' + file + ')' + said },
+      said && (more || !pic) && { t, rule: tag + names + said },
+      { t: 'readerCutPlace', rule: structuralPath(el, true) || '' },
+    ].filter((o) => o && o.rule).map((o) => ({ t: o.t, rule: 'css:' + o.rule }))
+      .filter((o) => o.rule.length <= OBR.REMOVED_RULE_MAX_LEN && squash({ textContent: o.rule }) === o.rule); // as the store keeps it
+  }
+
+  // What `cut` would take out of the article on screen: { cut, article, pieces }.
+  function tryCut(cut) {
+    const article = leaveOut(lastArticle, cuts.concat(cut));
+    return { cut, article, pieces: article.cut.filter((p) => p.cut === cut) };
+  }
+  // The page can draw a block anew after it was read: the element it was then.
+  const asRead = (el) => (lastArticle.els.includes(el) ? el : lastArticle.els.find((was) => was.isEqualNode(el)) || el);
+  function cutOptions(el) {
+    if (onPage((cutting.article || lastArticle).cut).some((gone) => gone.contains(el))) return { note: 'readerCutNothing' };
+    const once = tryCut({ el: asRead(el) });
+    if (!once.pieces.length) return { note: once.article.skipped.includes(once.cut) ? 'readerCutAll' : 'readerCutNothing' };
+    const opts = [];
+    if (siteHost()) {
+      const size = (a) => (a.kept != null ? a.kept : a.whole.textContent).replace(/\s+/g, '').length;
+      const now = size(cutting.article || lastArticle);
+      for (const box of wrappersOf(el)) {
+        const sel = boxSelector(box);
+        const kind = sel && tryCut({ rule: 'css:' + sel });
+        // A class that takes most of the article is the site's name for a paragraph, not for a box.
+        if (kind && kind.pieces.length && size(kind.article) * 2 >= now) { opts.push(Object.assign(kind, { t: 'readerCutKind' })); break; }
+      }
+      const lines = isTextBlock(el) ? [el] : textBlocks(el);
+      const words = lines.length === 1 ? openingWords(lineOf(lines[0])) : '';
+      const worded = words && tryCut({ rule: words });
+      if (worded && worded.pieces.length) opts.push(Object.assign(worded, { t: 'readerCutWords' }));
+      // Whatever can go this time can go for good: the user points, sees the marks and can undo it.
+      const holds = (a) => size(a) + ' ' + (a.content.match(/<(img|picture|svg|video|audio|canvas|math|object|embed|hr)\b/gi) || []).length;
+      const takesAll = (o) => holds(o.article) === holds(leaveOut(lastArticle, cuts.concat(o.cut, once.cut)));
+      if (!opts.some(takesAll)) {
+        for (const { t, rule } of plainRules(el)) {
+          const o = tryCut({ rule });
+          if (!o.pieces.length || !takesAll(o)) continue;
+          opts.push(Object.assign(o, { t: o.pieces.length > 1 ? 'readerCutKind' : t })); // two of them are not "this one"
+          break;
+        }
+      }
+    }
+    opts.push(Object.assign(once, { t: 'readerCutOnce' }));
+    return { opts };
+  }
+
+  let cutWait = 0; // the wording field's pause before its count
+  const cutMenuOpen = () => !!cutting && !pickRoot.querySelector('.obr-cutmenu').hidden;
+  function closeCutMenu() {
+    clearTimeout(cutWait);
+    cutWait = 0;
+    if (!cutMenuOpen()) return;
+    if (pickRoot.activeElement) pickRoot.activeElement.blur(); // a hidden button would still take the next Enter
+    pickRoot.querySelector('.obr-cutmenu').hidden = true;
+    drawMarks();
+  }
+  function openCutMenu(el) {
+    closeCutMenu();
+    showPick(el);
+    const menu = pickRoot.querySelector('.obr-cutmenu');
+    const { opts, note } = cutOptions(el);
+    menu.innerHTML = `<div class="h">${escapeHTML(OBR.t('readerCutHead', [siteHost() || document.title]))}</div>`
+      + (note ? `<div class="n">${escapeHTML(OBR.t(note))}</div>` : '');
+    const turnOn = (row, o) => {
+      menu.querySelectorAll('.obr-cutopt').forEach((r) => r.classList.toggle('on', r === row));
+      drawMarks(o.pieces);
+    };
+    (opts || []).forEach((o) => {
+      const row = document.createElement('div');
+      row.className = 'obr-cutopt';
+      // The field sits wherever the language puts it in the sentence.
+      const [before, after = ''] = OBR.t(o.t, ['\uE000']).split('\uE000');
+      row.innerHTML = `<button></button><div class="t">${escapeHTML(before)}${o.t === 'readerCutWords'
+        ? '<input type="text" maxlength="80" spellcheck="false">' : ''}${escapeHTML(after)}</div><div class="s"></div>`;
+      const go = row.querySelector('button'), field = row.querySelector('input'), sub = row.querySelector('.s');
+      const describe = () => {
+        const n = [String(o.pieces.length)];
+        const reach = OBR.t(o.cut.el ? 'readerCutOnceNote' : 'readerCutEveryMarked', n);
+        sub.innerHTML = o.cut.el ? escapeHTML(reach)
+          : `<span class="p">${escapeHTML(OBR.t('readerCutEvery', n))}</span><span class="m">${escapeHTML(reach)}</span>`;
+        go.setAttribute('aria-label', before + (field ? field.value : '') + after + '. ' + reach);
+        go.disabled = !o.pieces.length;
+      };
+      if (field) {
+        field.value = o.cut.rule;
+        field.setAttribute('aria-label', before + after);
+        const read = () => { clearTimeout(cutWait); cutWait = 0; Object.assign(o, tryCut({ rule: squash({ textContent: field.value }) })); describe(); turnOn(row, o); };
+        field.addEventListener('input', () => { clearTimeout(cutWait); cutWait = setTimeout(read, 250); go.disabled = false; });
+        field.addEventListener('focus', () => turnOn(row, o));
+        go.addEventListener('click', () => { if (cutWait) read(); }); // Enter ahead of the count
+      }
+      describe();
+      row.addEventListener('mouseenter', () => turnOn(row, o));
+      go.addEventListener('focus', () => turnOn(row, o));
+      go.addEventListener('click', () => { if (o.pieces.length) takeCut(o); });
+      menu.appendChild(row);
+    });
+    menu.hidden = false;
+    placeCutMenu();
+    drawMarks([]);
+    const first = menu.querySelector('.obr-cutopt');
+    if (first) { first.querySelector('button').focus({ preventScroll: true }); turnOn(first, opts[0]); }
+  }
+  // Under the block, above it where there is no room, and always inside the window.
+  function placeCutMenu() {
+    if (!cutMenuOpen() || !pickHoverNode) return;
+    const menu = pickRoot.querySelector('.obr-cutmenu'), r = pickHoverNode.getBoundingClientRect();
+    const w = menu.offsetWidth, h = menu.offsetHeight, vw = window.innerWidth, vh = window.innerHeight;
+    const top = r.bottom + 12 + h <= vh - 8 ? r.bottom + 12 : r.top - 12 - h;
+    menu.style.left = Math.max(8, Math.min(r.left + 30, vw - 8 - w)) + 'px';
+    menu.style.top = Math.max(pickTop(), Math.min(top, vh - 8 - h)) + 'px';
+  }
+  function takeCut({ cut, article }) {
+    const at = cutting;
+    cuts = cuts.concat(cut);
+    at.article = article;
+    if (cut.rule) {
+      saveRules((rules) => rules.concat(cut.rule)).then((ok) => {
+        if (ok) return;
+        if (cutting === at) at.unsaved = true; else flashStatus(OBR.t('readerCutSaveFailed'));
+      });
+    }
+    closeCutMenu();
+    pickHoverNode = null;
+    pickBox.hidden = pickLabel.hidden = true;
+    drawMarks();
+  }
+
+  // Over the page: what is already removed, and in red what the choice in hand would remove.
+  let inRed = [];
+  function drawMarks(pieces) {
+    if (!pickRoot) return;
+    if (pieces || !cutMenuOpen()) inRed = pieces || []; // else a scroll: the same ones, moved
+    const gone = cutting ? (cutting.article || lastArticle).cut : [];
+    const box = pickRoot.querySelector('.obr-marks');
+    box.textContent = '';
+    const put = (list, cls, text) => onPage(list).forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || r.bottom < 0 || r.top > window.innerHeight) return;
+      const m = document.createElement('div');
+      m.className = cls;
+      m.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
+      m.textContent = text;
+      box.appendChild(m);
+    });
+    put(gone, 'obr-mark obr-gone', OBR.t('readerCutGone'));
+    put(inRed, 'obr-mark', '');
+  }
+  // The page's own elements for some pieces, as they are now. A paragraph matched by its wording is
+  // found by its text.
+  function onPage(pieces) {
+    const keys = new Set(pieces.filter((p) => !p.el).map((p) => p.key));
+    return pieces.filter((p) => p.el).map(({ el }) => (el.isConnected ? el : Array.from(document.getElementsByTagName(el.tagName)).find((now) => now.isEqualNode(el)) || el))
+      .concat(keys.size ? textBlocks(document.body).filter((el) => keys.has(blockKey(el))) : []);
+  }
+
+  /* What was removed, back in its place in grey, each piece with a button that stops the rule. */
+  function markShownCuts() {
+    const last = new Map(); // piece -> its last box: Readability can leave one in several
+    pagesEl.querySelectorAll('[' + CUT + ']').forEach((n) => {
+      if (n.parentElement.closest('[' + CUT + ']')) return;
+      n.classList.add('obr-cut');
+      last.set(n.getAttribute(CUT), n);
+    });
+    last.forEach((n, id) => {
+      const b = document.createElement('button');
+      b.className = 'obr-cut-stop';
+      b.dataset.cut = id;
+      b.textContent = OBR.t('readerCutStop');
+      if (n.textContent.trim()) (textBlocks(n).pop() || n).append(b); else n.after(b); // a picture holds no button
+    });
+  }
+  // Put back everything `cut` took out, here and, for a rule, in later articles.
+  function dropCut(cut) {
+    cuts = cuts.filter((c) => c !== cut);
+    if (cut.rule) {
+      saveRules((rules) => rules.filter((r) => r !== cut.rule))
+        .then((ok) => { if (!ok) flashStatus(OBR.t('readerCutSaveFailed')); });
+    }
+    recut();
   }
 
   /* -------------------------------------------------------------- status pill */
@@ -2514,6 +3051,15 @@
       items.push({ lab: 'readerHintAutoPicked' }, { act: 'fullpage', key: 'readerHintUseFullPage' },
         { act: 'start', key: 'statusRepick' }, { act: 'clear', key: 'readerHintClearPick' });
     }
+    const { cut = [], skipped = [] } = lastArticle || {};
+    const byRule = cut.some((p) => p.cut.rule);
+    if (cut.length) {
+      segs.push(OBR.t(showCut ? 'statusRemovedShown' : 'statusRemoved', [String(cut.length)]));
+      if (byRule) items.push({ lab: 'statusRemovedBy' });
+      items.push({ act: 'cut-show', key: showCut ? 'statusRemovedHide' : 'statusRemovedShow' }, { act: 'cut-undo', key: 'statusRemovedUndo' });
+    } else if (skipped.length) segs.push(OBR.t('statusRuleSkipped'));
+    skipped.forEach((c) => items.push({ lab: 'statusRuleSkippedWhy', subs: [c.rule] }));
+    if (byRule || skipped.length) items.push({ act: 'cut-edit', key: 'statusRemovedEdit', subs: [siteHost()] });
     // Last, so a phone-width pill that cuts its label short cuts "Esc closes", which a phone has
     // no key for, rather than the content state. On a wide window the whole label shows: the
     // "Esc closes" escape the spec promises on every auto-open.
@@ -2530,8 +3076,8 @@
     clearTimeout(statusFlashTimer); // the last message's: it would wipe this one
     statusLabelEl.textContent = label;
     statusMenuEl.innerHTML = items.map((it) => (it.lab
-      ? `<div class="obr-pop-lab">${escapeHTML(OBR.t(it.lab))}</div>`
-      : `<button class="obr-menuitem" role="menuitem" data-pick="${it.act}">${escapeHTML(OBR.t(it.key))}</button>`)).join('');
+      ? `<div class="obr-pop-lab">${escapeHTML(OBR.t(it.lab, it.subs))}</div>`
+      : `<button class="obr-menuitem" role="menuitem" data-pick="${it.act}">${escapeHTML(OBR.t(it.key, it.subs))}</button>`)).join('');
     const actionable = items.some((it) => it.act);
     statusPill.disabled = !actionable; // a flashed message has nothing to open
     statusEl.classList.toggle('obr-status-msg', !actionable);
@@ -2570,6 +3116,13 @@
       }, () => {});
     }
     if (action === 'start') return startPicker();
+    if (action === 'cut-show') { showCut = !showCut; return showArticle(lastArticle, placeNow()); }
+    if (action === 'cut-edit') return OBR.openOptions && OBR.openOptions(siteHost(), 'removed');
+    if (action === 'cut-undo') { // the newest that took something out of this article
+      const here = new Set(lastArticle.cut.map((p) => p.cut));
+      const cut = cuts.filter((c) => here.has(c)).pop();
+      return cut && dropCut(cut);
+    }
     // Carry WHY we flagged it, in the same slot the paint check uses: a report saying "the
     // reader showed 9 words on a page with 31" is actionable without a reproduction.
     // Reported separately from the hint bar's button: 'suspect-extraction' would be a lie here.
@@ -2601,19 +3154,21 @@
   // el's classes that are plausibly stable (no hashes / build-tool gibberish), ranked
   // semantic-first then shortest. These make a selector survive layout tweaks and other
   // pages of the same site far better than an nth-of-type path does.
-  function rankClasses(el) {
+  function rankClasses(el, min = 3) {
     const list = Array.prototype.filter.call(el.classList || [], (c) =>
-      /^[A-Za-z][\w-]*$/.test(c) && c.length >= 3 && c.length <= 40 && !/\d{4,}/.test(c) && !/^css-/i.test(c));
+      /^[A-Za-z][\w-]*$/.test(c) && c.length >= min && c.length <= 40 && !/\d{4,}/.test(c) && !/^css-/i.test(c));
     return list.sort((a, b) => (SEMANTIC_CLASS.test(b) - SEMANTIC_CLASS.test(a)) || (a.length - b.length));
   }
 
   // Last-resort exact path: walk up to the nearest unique id, emitting tag:nth-of-type
   // segments. Brittle (breaks on layout change / differs per page) but always exact.
-  function structuralPath(el) {
+  // `anyArticle`: for the site's other articles too, so it starts only at an id made of layout words
+  // ("main-content"): one with a number ("post-81234") or a title in it is this article's own.
+  function structuralPath(el, anyArticle) {
     const parts = [];
     let node = el;
     while (node && node.nodeType === 1 && node !== document.documentElement) {
-      if (node.id && document.querySelectorAll('#' + CSS.escape(node.id)).length === 1) {
+      if (node.id && !(anyArticle && !wordsIn(node.id).every((w) => LAYOUT_WORD.test(w))) && document.querySelectorAll('#' + CSS.escape(node.id)).length === 1) {
         parts.unshift('#' + CSS.escape(node.id));
         break;
       }
@@ -2665,7 +3220,7 @@
     if (!nodes || !nodes.length) return null;
     if (nodes.length === 1) return extractFromNode(nodes[0]);
     const wrapper = document.createElement('div');
-    nodes.forEach((n) => wrapper.appendChild(n.cloneNode(true)));
+    nodes.forEach((n) => wrapper.appendChild(noteCopy(n, n.cloneNode(true))));
     return extractFromNode(wrapper);
   }
   OBR._extractFromSelector = extractFromSelector;
@@ -2674,7 +3229,8 @@
   // Re-render with the whole-page extraction (the "Use full page" affordance). Does
   // NOT clear a saved pick — it's a one-shot escape for this session.
   function reExtractWholePage() {
-    lastArticle = extractArticle();
+    lastArticle = readPage(extractArticle);
+    showCut = false;
     pickNode = null;
     contentSource = 'whole';
     extractionSuspect = false; // the user explicitly chose the full page — don't second-guess it
@@ -2800,8 +3356,12 @@
   function renderContent(article) {
     clearSpotlight(); // its ranges point into the content being replaced
     // Mutates the article itself, so print and the Markdown export read the same body the
-    // page shows.
-    dropTitleEcho(article);
+    // page shows. Once: a second pass could take the next heading for the title.
+    if (article && !article.settled) {
+      dropTitleEcho(article);
+      if (article.full) article.full = dropTitleEcho({ title: article.title, content: article.full }).content;
+      article.settled = true;
+    }
     const title = article ? article.title : document.title;
     const byline = article && article.byline ? article.byline : '';
     // No article: an EMPTY STATE, not an error. Nothing failed — the page simply isn't one, and
@@ -2811,7 +3371,7 @@
     // because the body is where CONTENT goes, and alert chrome there would have to fight the
     // three themes, the reader's font-size setting and the column pagination at once.
     const body = article
-      ? article.content
+      ? (showCut && article.full) || article.content
       : `<div class="obr-empty">
            <div class="obr-empty-ico" aria-hidden="true">📄</div>
            <div class="obr-empty-head">${escapeHTML(OBR.t('readerNoArticleHead'))}</div>
@@ -2847,6 +3407,7 @@
       t.replaceWith(box);
       box.appendChild(t);
     });
+    if (showCut && article && article.full) markShownCuts();
     articleLang = (article && article.lang) || '';
     cjkArticle = !!article && cjkShare(proseOf(article)) >= CJK_MIN_SHARE;
     syncVertRow();
@@ -2887,7 +3448,7 @@
     // text (what the user actually reads — selections and picks count too); the cached
     // colophon element died with pagesEl.innerHTML above; per-article time/finish state
     // belongs to the previous content (open() re-fills it from the saved entry).
-    articleWords = article ? countWords(article.textContent) : 0;
+    articleWords = article ? countWords(article.kept != null ? article.kept : article.textContent) : 0;
     articleTitle = title;
     hasArticle = !!article;
     colophonEl = null;
@@ -4137,9 +4698,10 @@
     // Colophon bookkeeping: "finished" = seeing the last CONTENT spread (the colophon
     // column, when present, is always the last column overall — possibly one spread later).
     // An open placed by the page's scroll has not been read in the reader yet: landing on the
-    // last spread that way is not a finish, only reading or resuming to it is.
+    // last spread that way is not a finish, only reading or resuming to it is. After a page turn
+    // the place is the reader's own, which a changed removal rule restores the same way.
     const placedByPage = restoreAnchor !== null && typeof restoreAnchor === 'object';
-    if (!placedByPage && currentSpread >= Math.max(0, Math.ceil(contentColumns / pagesPerSpread) - 1)) noteFinish();
+    if ((!placedByPage || navigated) && currentSpread >= Math.max(0, Math.ceil(contentColumns / pagesPerSpread) - 1)) noteFinish();
     syncColophonView();
     persistPosition();
     pauseHiddenVideos();
@@ -5382,11 +5944,14 @@
     // no live selection.
     const sel = settings.readSelection ? currentSelection() : null;
     let savedArticle = null;
-    if (!sel && OBR.loadPick) {
-      const savedSel = await OBR.loadPick(OBR.normalizeHost(location.href));
+    cuts = [];
+    showCut = false;
+    if (!sel) {
+      const [savedSel, rules] = await Promise.all([OBR.loadPick(siteHost()), OBR.loadRemoved(siteHost())]);
       if (gen !== openGen) return;
+      cuts = rules.map((rule) => ({ rule }));
       // null if the saved selector matches nothing now (stale) → falls through to whole page.
-      savedArticle = savedSel ? extractFromSelector(savedSel) : null;
+      savedArticle = savedSel ? readPage(() => extractFromSelector(savedSel)) : null;
     }
     extractionSuspect = false; // only the whole-page branch (below) may set it true
     if (sel) {
@@ -5401,7 +5966,7 @@
       // Resume the picked-content reading independently of the whole-page position.
       posKey = OBR.positionKey ? OBR.positionKey() + '#pick' : '';
     } else {
-      lastArticle = extractArticle();
+      lastArticle = readPage(extractArticle);
       pickNode = null;
       contentSource = 'whole';
       posKey = OBR.positionKey ? OBR.positionKey() : '';
@@ -5751,7 +6316,7 @@
 
   // J and L follow the reading order, whichever way the pages run.
   const LETTER_KEYS = {
-    i: startPicker, j: () => flip(-1), l: () => flip(1), h: () => pressDirection(false), v: () => pressDirection(true),
+    i: () => startPicker(), x: startRemover, j: () => flip(-1), l: () => flip(1), h: () => pressDirection(false), v: () => pressDirection(true),
   };
   // Where letters are typed, or pick an option. The other inputs take none.
   const TYPING = 'textarea, select, input:not([type=checkbox], [type=radio], [type=range], [type=button], [type=submit])';
@@ -5840,7 +6405,9 @@
   // Live-apply settings changed elsewhere (e.g. the Options page) to an open reader.
   if (globalThis.chrome && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'sync' || !active || pickerActive || !built || !changes[OBR.STORAGE_KEY]) return;
+      if (area !== 'sync' || !active || !built) return;
+      if (changes[OBR.REMOVED_KEY]) syncRules();
+      if (pickerActive || !changes[OBR.STORAGE_KEY]) return;
       OBR.loadSettings().then((s) => {
         if (pickerActive) return; // overlay is hidden mid-pick; re-apply on the next open instead
         settings = s;

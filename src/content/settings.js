@@ -1538,7 +1538,7 @@
 
   /* ------------------------------------------------------------------ map stores
    * ONE factory for every LRU-bounded map this extension keeps in chrome.storage
-   * (reading positions, saved picks, gallery layout prefs, hidden images):
+   * (reading positions, saved picks, gallery layout prefs, hidden images, removed pieces):
    * serialized writes — a chained read-modify-write, so two near-simultaneous saves
    * can't interleave and drop each other's entries — timestamped entries, and bounds
    * by entry COUNT and (optionally) serialized BYTES. These used to be hand-copied
@@ -1600,7 +1600,8 @@
     // Merge-update entry k via `fn(existing || {}) -> next` inside the same serialized
     // read-modify-write (so concurrent patches to DIFFERENT fields of one entry — e.g. the
     // debounced position fraction vs. the reading-time accumulator — can't clobber each
-    // other the way two replace-writes would). Same pruning + confirmed-write contract.
+    // other the way two replace-writes would). A null from `fn` deletes the entry. Same pruning
+    // + confirmed-write contract.
     const update = (k, fn, now) => {
       const run = () => new Promise((resolve) => {
         const a = area();
@@ -1610,7 +1611,8 @@
           a.get(key, (d) => {
             if (globalThis.chrome && chrome.runtime && chrome.runtime.lastError) return resolve(false); // see write()
             const map = (d && d[key]) || {};
-            map[k] = Object.assign({}, fn(map[k] || {}), { t: stamp });
+            const next = fn(map[k] || {});
+            if (next == null) delete map[k]; else map[k] = Object.assign({}, next, { t: stamp });
             const byAge = () => Object.keys(map).sort((x, y) => (map[x].t || 0) - (map[y].t || 0));
             let keys = byAge();
             while (keys.length > max) delete map[keys.shift()];
@@ -1819,6 +1821,51 @@
     }
     return hiddenStore.write(host, clean.length ? { p: clean.slice(0, OBR.HIDDEN_PER_HOST_MAX) } : null, now);
   };
+
+  /* ------------------------------------------------- pieces removed from articles
+   * Per-site rules for the pieces the reader leaves out of an article (the ⊘ Remove result).
+   * Map { host: { r: [rule,...], t } } in chrome.storage.SYNC, bounded like the hidden images.
+   * A rule is `css:<selector>` for a box, a picture or a place on the page, or any other text for
+   * how a paragraph begins ("Also:"). reader.js applies them (leaveOut). A selector can be followed
+   * by the words of the box, since CSS cannot match text: css:a "Our partner" is all it says,
+   * "Our partner"* is how it begins, and a + after them means that it goes on for more paragraphs. */
+  OBR.REMOVED_KEY = 'obr_removed';
+  OBR.REMOVED_HOSTS_MAX = 80;
+  OBR.REMOVED_PER_HOST_MAX = 40;
+  OBR.REMOVED_MAX_BYTES = 7500;   // headroom under chrome.storage.sync QUOTA_BYTES_PER_ITEM (8192)
+  OBR.REMOVED_RULE_MAX_LEN = 300; // one giant rule must not sink the map
+
+  const removedStore = makeMapStore({ area: syncArea, key: OBR.REMOVED_KEY, max: OBR.REMOVED_HOSTS_MAX, maxBytes: OBR.REMOVED_MAX_BYTES });
+  const removedEntry = (rules) => {
+    const clean = [];
+    for (const r of rules) {
+      const s = String(r || '').replace(/\s+/g, ' ').trim();
+      if (s && s !== 'css:' && s.length <= OBR.REMOVED_RULE_MAX_LEN && !clean.includes(s)) clean.push(s);
+    }
+    return clean.length ? { r: clean.slice(-OBR.REMOVED_PER_HOST_MAX) } : null;
+  };
+  const removedRules = (e) => (e && Array.isArray(e.r) ? e.r.slice() : []);
+  // A `css:` rule in its parts: { sel, words, cut, more }, `words` empty for a selector alone.
+  OBR.boxRule = (rule) => {
+    const [, sel, words, cut, more] = /^css:(.+?) "(.+)"(\*)?( \+)?$/.exec(rule) || [0, rule.slice(4), ''];
+    return { sel, words, cut: !!cut, more: !!more };
+  };
+
+  // The rules for `host`, oldest first, or [] when there are none.
+  OBR.loadRemoved = (host) => removedStore.read(host).then(removedRules);
+
+  // The whole map { host: [rule,...] }, for the Options list.
+  OBR.loadRemovedMap = () => removedStore.readAll().then((map) => {
+    const out = {};
+    for (const h of Object.keys(map)) if (removedRules(map[h]).length) out[h] = removedRules(map[h]);
+    return out;
+  });
+
+  // `edit` the list for `host` as stored now: another tab may have added a rule since this page read
+  // it. An empty list removes the site. TRUE on a confirmed write.
+  OBR.editRemoved = (host, edit, now) => (host
+    ? removedStore.update(host, (e) => removedEntry(edit(removedRules(e))), now) : Promise.resolve(false));
+  OBR.saveRemoved = (host, rules, now) => OBR.editRemoved(host, () => rules, now); // the whole list
 
   /* ------------------------------------------------- single-object stores
    * One tiny JSON object per storage item (reading totals, usage counters, engagement

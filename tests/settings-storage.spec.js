@@ -53,6 +53,12 @@ const cases = [
     failure: false,
   },
   {
+    name: 'removal rules (map merge update)',
+    seed: { obr_removed: { 'kept.example': { r: ['css:.promo', 'Also:'], t: 1 } } },
+    mutate: (obr) => obr.editRemoved('added.example', (rules) => rules.concat('css:.card'), 2),
+    failure: false,
+  },
+  {
     name: 'lifetime totals (object patch)',
     seed: { obr_lifetime: { articles: 9, ms: 500 } },
     mutate: (obr) => obr.bumpLifetime({ articles: 1 }),
@@ -72,7 +78,22 @@ for (const { name, seed, mutate, failure } of cases) {
     expect(success).not.toBeNull();
     expect(realm.writes).toBe(1);
     if (seed.obr_picks) expect(realm.data.obr_picks['kept.example']).toEqual(seed.obr_picks['kept.example']);
+    if (seed.obr_removed) expect(realm.data.obr_removed['kept.example']).toEqual(seed.obr_removed['kept.example']);
     if (seed.obr_positions) expect(realm.data.obr_positions['https://kept.example/article']).toEqual(seed.obr_positions['https://kept.example/article']);
     if (seed.obr_lifetime) expect(realm.data.obr_lifetime).toEqual({ articles: 10, ms: 500 });
   });
 }
+
+test('removal rules: tidied, never doubled, the newest kept past the limit, an emptied site gone', async () => {
+  const { OBR, data } = settingsRealm({ obr_unused: 1 });
+  const rules = () => data.obr_removed && data.obr_removed['a.example'] && Array.from(data.obr_removed['a.example'].r);
+  await OBR.editRemoved('a.example', (r) => r.concat('  Also: \n more ', 'css:', '', 'css:.card', 'x'.repeat(OBR.REMOVED_RULE_MAX_LEN + 1)));
+  await OBR.editRemoved('a.example', (r) => r.concat('css:.card'));
+  expect(rules()).toEqual(['Also: more', 'css:.card']);
+  await OBR.saveRemoved('a.example', Array.from({ length: OBR.REMOVED_PER_HOST_MAX + 1 }, (_, i) => 'css:.n' + i));
+  expect(rules().length).toBe(OBR.REMOVED_PER_HOST_MAX);
+  expect(rules().at(-1)).toBe('css:.n' + OBR.REMOVED_PER_HOST_MAX);
+  await OBR.editRemoved('a.example', () => []);
+  expect(rules()).toBeUndefined();
+  expect(Object.keys(data.obr_removed)).toEqual([]);
+});
