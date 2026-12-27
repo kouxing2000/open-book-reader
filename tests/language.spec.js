@@ -199,8 +199,8 @@ function killByProfile(dir) {
   }
 }
 
-/* Follow Chrome on a real Hong Kong browser. Linux takes --lang. macOS ignores it and reads
- * AppleLanguages, which a launch can be given as arguments of its own. Never through `defaults
+/* Follow Chrome on a real Hong Kong browser. Both systems ignore --lang. Linux reads LANGUAGE, and
+ * macOS AppleLanguages, which a launch can be given as arguments of its own. Never through `defaults
  * write`: that is one setting for every test browser on the Mac, and any other that starts
  * meanwhile, in this run or another, comes up in Chinese. The value is no switch, so Playwright
  * refuses it in `args` (hence the script), and Chrome takes it for a start page as well: the usual
@@ -214,12 +214,14 @@ test('Follow Chrome on a Hong Kong browser draws Traditional Chinese', async ({ 
     inChinese.executablePath = path.join(dir, 'chrome-zh-HK.sh');
     inChinese.ignoreDefaultArgs = ['about:blank'];
     writeFileSync(inChinese.executablePath, `#!/bin/sh\nexec "${chromium.executablePath()}" "$@" -AppleLanguages '(zh-HK)'\n`, { mode: 0o755 });
+  } else {
+    inChinese.env = { ...process.env, LANGUAGE: 'zh_HK' };
   }
   let ctx;
   try {
     ctx = await chromium.launchPersistentContext(dir, {
       headless: false,
-      args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--lang=zh-HK', '--headless=new'],
+      args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--headless=new'],
       locale: 'zh-HK',
       ...inChinese,
     });

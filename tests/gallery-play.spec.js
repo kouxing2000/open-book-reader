@@ -84,6 +84,8 @@ test.describe('Play N videos (the grid)', () => {
 
   test('a clip that ends after you scrolled away ends the run and leaves the grid where you are', async ({ page }) => {
     await openGallery(page);
+    // Nothing left to load: loading more unlocks the page, and a scrollbar that takes room then narrows the grid.
+    await page.evaluate(() => globalThis.OBR._galleryRescan());
     await clickInGallery(page, '.play-all');
     await playing(page, 1);
     await scrollGrid(page, 1e6);
@@ -173,25 +175,48 @@ test.describe('Play N videos (the grid)', () => {
     expect((await tile(page, 3)).player).toBe(false);
   });
 
+  // The system's font decides how wide the words are, so the widths are searched for, never given:
+  // the window is narrowed until the bar takes a second row.
   test('its words, then the layout switch\'s, show only where they do not cost the toolbar a second row', async ({ page }) => {
-    await page.setViewportSize({ width: 1600, height: 800 });
     await openGallery(page);
     const bar = () => page.evaluate(() => {
       const r = document.getElementById('obr-gallery-host').shadowRoot;
-      return { rows: r.querySelector('.bar').offsetHeight < 70 ? 1 : 2, words: r.querySelector('.play-all .lbl').offsetWidth > 1,
-        layout: r.querySelector('.lay-wall span').offsetWidth > 1 };
+      return [r.querySelector('.bar').offsetHeight < 70 ? 'one row' : 'two rows', r.querySelector('.play-all .lbl').offsetWidth > 1 && 'words',
+        r.querySelector('.lay-wall span').offsetWidth > 1 && 'layout words'].filter(Boolean).join(', ');
     });
-    expect(await bar()).toEqual({ rows: 1, words: true, layout: true });
-    await page.setViewportSize({ width: 1470, height: 800 }); // room for the button's icon, not for its words
-    await expect.poll(bar).toEqual({ rows: 1, words: false, layout: true });
+    // The gallery fits the bar 150ms after the last resize; this timer starts later and runs longer.
+    await page.evaluate(() => {
+      let timer;
+      addEventListener('resize', () => { clearTimeout(timer); timer = setTimeout(() => { globalThis.__fitted = innerWidth; }, 160); });
+    });
+    const resize = async (width) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForFunction((w) => globalThis.__fitted === w, width);
+    };
+    const steps = []; // what the bar shows, and the narrowest width that shows it
+    for (let width = 2000; width > 900 && !steps.at(-1)?.shows.startsWith('two'); width -= 20) {
+      await resize(width);
+      const shows = await bar();
+      if (steps.at(-1)?.shows === shows) steps.at(-1).width = width;
+      else steps.push({ shows, width });
+    }
+    expect(steps.map((s) => s.shows)).toEqual(['one row, words, layout words', 'one row, layout words', 'one row',
+      'two rows, words, layout words']); // two rows either way: the words are free
+    // At the widest width that goes without them, the words put back cost a second row.
+    for (const [i, words] of [[0, '.play-all .lbl'], [1, '.layout .seg-btn span']]) {
+      await resize(steps[i].width - 20);
+      expect(await page.evaluate((sel) => {
+        const r = document.getElementById('obr-gallery-host').shadowRoot;
+        r.querySelectorAll(sel).forEach((w) => { w.classList.remove('vh'); w.closest('.btn')?.classList.remove('icon-only'); });
+        return r.querySelector('.bar').offsetHeight;
+      }, words)).toBeGreaterThan(70);
+    }
+    await resize(steps[1].width); // no room to spare
+    expect(await bar()).toBe('one row, layout words');
     await clickInGallery(page, '.tile[data-idx="0"] >> .check'); // "Download (1)", "ZIP (1)": the bar holds more
-    expect(await bar()).toEqual({ rows: 1, words: false, layout: false });
+    expect(await bar()).toBe('one row');
     await clickInGallery(page, '.tile[data-idx="0"] >> .check');
-    expect(await bar()).toEqual({ rows: 1, words: false, layout: true });
-    await page.setViewportSize({ width: 1380, height: 800 });
-    await expect.poll(bar).toEqual({ rows: 1, words: false, layout: false });
-    await page.setViewportSize({ width: 1200, height: 800 }); // two rows either way: the words are free
-    await expect.poll(bar).toEqual({ rows: 2, words: true, layout: true });
+    expect(await bar()).toBe('one row, layout words');
   });
 
   test('a page with one video has no button', async ({ page }) => {
