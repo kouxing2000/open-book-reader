@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same way, or only that one, for now or for good. All but "this time" also apply to later articles on the
   site. A label under the page says how many pieces were left out, shows them again and undoes a rule;
   Options lists the rules.
+- **One article at a time on pages that keep adding more.** Some news sites put the next articles under the
+  one you opened, and reading mode ran them all together. It now opens the one on your screen, with its own
+  title, author, reading time and saved place.
 - **Play a page's videos one after another.** In image mode, "Play N videos" plays each video in the
   grid and brings the next one into view. In the big view, "Auto-next" does the same, and stays on
   once you turn it on. Pictures are skipped, and a clip the page loops plays once in full.

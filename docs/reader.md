@@ -697,7 +697,8 @@ positions persist to `chrome.storage.LOCAL` (NOT sync — per-device, can be man
 sync quota) as one bounded, LRU-pruned map `obr_positions` keyed by `OBR.positionKey`: origin +
 pathname, plus `?~` + an `OBR.fingerprint` of the query when there is one, because query-routed
 sites put every thread on one pathname (`news.ycombinator.com/item?id=`, phpBB
-`viewtopic.php?t=`). Campaign tags (the shared `TRACKING_PARAM` list) are dropped and the rest
+`viewtopic.php?t=`). A stacked story other than the first keys by its headline instead (`wholeKey`,
+see Stacked stories). Campaign tags (the shared `TRACKING_PARAM` list) are dropped and the rest
 sorted before the fingerprint, so one article reached through different links keeps one
 position. The key holds only the fingerprint, never the query text, at any length: a query can
 carry a session or sign-in token, and the map is only ever looked up, never read back as
