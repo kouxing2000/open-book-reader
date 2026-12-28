@@ -100,6 +100,48 @@ downloaded twice; `asking for pictures` in `gallery.spec.js` counts that per URL
 the big view do not retry, nor do videos (a "Play N videos" run passes over a dead one), and a closed
 gallery asks for nothing.
 
+## The bar, up or away
+
+The bar floats over the grid, as the reader's floats over its pages, and slides away (`.bar-off`) on a
+scroll down. A scroll up brings it back.
+
+- **Only full screen has an idle timer.** In a window the bar, once up,
+  stays until the next scroll down, because it holds Size, the layouts, the filters and the downloads,
+  and must not leave while someone looks for one. In full screen, the page's own or the browser's
+  (`OBR.inFullscreen`, `.wrap.fs`), it also goes once nothing has held it for `OBR.CHROME_HIDE_MS`
+  (longer on touch), the reader's own times. `syncFs` sets `fs`, since every change of full screen
+  already comes through it to redraw the button.
+- **It never takes height from the grid.** Collapsing a row of its own instead would resize the
+  scroller on every hide and show, and move every picture each time.
+- **In a window the grid's top is the bar's lower edge, bar up or away** (`barRoom`). The first row
+  starts below it (`--bar-h`, kept by `measureBar`, since the bar wraps to more rows in a narrow window
+  or a long language), and `tileTop`, the page sync and the page keys count from it. So a spot saved
+  with the bar up is the same spot with it away. In full screen that room is 0: the grid starts at the
+  window's top and the bar passes over it. The row steps alone land below the bar in both, since Next
+  row and a step back leave it up.
+- **What brings it back**: a scroll up, the mouse within 24px of the top edge, Tab, and Undo after a
+  hide (in full screen the timer waits until Undo is gone). At the grid's top
+  there is no scroll left to give, so a wheel turned up or a swipe down there counts too; without it a
+  grid that fits the window would have no way to its toolbar by touch.
+- **What holds it**: a mouse or finger on it, the mouse at the top edge, or keyboard focus in it (typing
+  a speed included, until Enter). The edge has to hold it because auto-scroll would send it away again
+  before it had slid down to the pointer. It can come up under a resting mouse, so a wheel turned over
+  it still moves the grid.
+- **A scroll moves the bar only when it agrees with someone moving the grid that way** (`steer`): a
+  wheel, a swipe, a key, a drag of the scrollbar, auto-scroll, a run of videos. A `scroll` event alone
+  says nothing, because Chrome moves the grid itself to hold its place when pictures above it load late
+  or are dropped, often while the user is still scrolling, and a relayout writes the spot it kept. New
+  code that moves the grid for the user calls `steer` with the way it goes; code that keeps a place does
+  not. Next row takes its direction back, which keeps the bar up for the next press.
+- **It ends at the grid's scrollbar** (`--sb-w`), where scrollbars take room: over it, the bar would
+  cover the thumb at the grid's top.
+- **It moves by transform, never opacity**, because the status toast hangs from it: with the bar
+  gone the toast sits at the window's top edge, so a download still reports.
+- Every open starts with the bar up, wherever the grid was placed.
+
+Headless Chromium refuses real full screen, so `the bar gets out of the way` in `gallery.spec.js`
+stands in for the API; how the bar and macOS's own menu bar share the top edge is checked by hand.
+
 ## Two layouts — Wall (masonry) + Ordered (row-major)
 
 **Two gallery layouts — Wall (masonry) + Ordered (row-major), toggled in the toolbar** (runtime

@@ -902,13 +902,20 @@
   OBR.leaveFullscreen = function () {
     if (OBR.isFullscreen()) document.exitFullscreen().catch(() => {});
   };
+  // Full screen by either route: the page's own, or the browser's.
+  OBR.inFullscreen = () => OBR.isFullscreen() || OBR._winFs;
+  // How long an overlay's floating bars stay up before auto-hiding. Touch gets longer: a mouse
+  // brings them back at the window's edge, a finger has no hover and pays a whole extra gesture
+  // for every dismissal it did not mean.
+  OBR.CHROME_HIDE_MS = 2200;
+  OBR.CHROME_HIDE_TOUCH_MS = 5000;
   // Point a toolbar button at the current state. The label carries the state (no aria-pressed:
   // a toggle whose name also flips reads as "Exit full screen, pressed"). Hidden where the page
   // cannot go full screen (an iframe without allowfullscreen, a Permissions-Policy that forbids it).
   // The reader passes its own keys: their (F) hint takes each locale's own parentheses.
   OBR.syncFullscreenBtn = function (btn, enterKey, exitKey) {
     if (!btn) return;
-    const on = OBR.isFullscreen() || OBR._winFs;
+    const on = OBR.inFullscreen();
     const label = OBR.t(on ? exitKey || 'fullscreenExit' : enterKey || 'fullscreenEnter');
     btn.hidden = !document.fullscreenEnabled;
     btn.innerHTML = on ? OBR.ICONS.fullscreenExit : OBR.ICONS.fullscreen;

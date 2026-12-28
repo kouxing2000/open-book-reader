@@ -284,7 +284,10 @@ are hand-rolled (`togglePop` / `closePop`) because the `popover` attribute needs
 manifest's floor is 102. They live inside `.obr-topbar`, so the
 page-flip click handler already ignores clicks in them; a click anywhere else while one is open only
 closes it (no page turn), Escape closes it before it closes the reader, and `scheduleHideChrome`
-never hides the bar while one is open. A popover hangs from its button's right edge, and on a phone
+never hides the bar while one is open. Keyboard focus in a bar holds it too, but a mouse click must not:
+the click leaves focus on its button, and the next key turns that into `:focus-visible`, so each bar
+hands a clicked button's focus back to the page, and re-arms the hide when focus leaves it. A popover
+hangs from its button's right edge, and on a phone
 Aa sits near the middle of the bar, so the room to its left can be less than the Aa popover's
 width (a 250px minimum, more where a language's labels run long). Shrink-to-fit gives an absolutely
 positioned box only the room left of its `right` offset, so nudging it after it renders never widens

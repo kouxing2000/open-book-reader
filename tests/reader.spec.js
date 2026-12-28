@@ -3187,6 +3187,25 @@ test.describe('width-aware toolbar (Aa + ⋯)', () => {
     await expect.poll(() => page.evaluate(() => OBR._diagReader().chromeHidden), { timeout: 5000 }).toBe(true);
   });
 
+  // A clicked button keeps focus, and the next key makes it :focus-visible, which holds the bar
+  // for someone who walked to it with Tab. Turning pages by key then never got rid of the bar.
+  test('a toolbar button clicked with the mouse does not hold the toolbar once a key turns the page', async ({ page }) => {
+    await openReader(page);
+    const hidden = () => page.evaluate(() => OBR._diagReader().chromeHidden);
+    await holdReaderChrome(page);
+    await clickInReader(page, '.obr-controls > [data-act="theme"]');
+    await page.mouse.move(640, 500);
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(hidden, { timeout: 6000 }).toBe(true);
+
+    await page.keyboard.press('Tab'); // by keyboard it does hold...
+    expect(await hidden()).toBe(false);
+    await page.waitForTimeout(2600);  // past CHROME_HIDE_MS
+    expect(await hidden()).toBe(false);
+    await page.mouse.click(640, 500); // ...until the focus leaves it
+    await expect.poll(hidden, { timeout: 6000 }).toBe(true);
+  });
+
   test('Aa mirrors the live settings: its controls, the keys, and an Options-page change', async ({ page }) => {
     await openReader(page);
     const aa = () => page.evaluate(() => {

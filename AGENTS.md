@@ -222,7 +222,7 @@ sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js ne
   file name. It does not run EPUBCheck, which needs Java; do that by hand on a saved file
   after changing `epub.js` (`docs/reader.md`, "Save as EPUB").
 - `gallery.spec.js` — image engine: collection + tiny-image filter, masonry, lightbox, download/ZIP
-  (stubbed SW), plain-source videos (still tiles, the in-grid player and what starting one does to the others, big-view playback, Space, slideshow, ZIP skip), mode switching, full screen across both modes (the Fullscreen API stood in for — headless refuses it), page-scroll sync on open/close and the open cue, the shipped auto-mode defaults, and `_buildZip`'s bytes read back
+  (stubbed SW), plain-source videos (still tiles, the in-grid player and what starting one does to the others, big-view playback, Space, slideshow, ZIP skip), mode switching, full screen across both modes (the Fullscreen API stood in for — headless refuses it), the bar that gets out of the way in a window and in full screen, page-scroll sync on open/close and the open cue, the shipped auto-mode defaults, and `_buildZip`'s bytes read back
   by real archive parsers.
 - `gallery-play.spec.js` — videos one after another: the grid's "Play N videos" run (order, a missing
   file, the scroll into view, what ends it, a relayout under it), the big view's Auto-next and its

@@ -52,6 +52,8 @@ const saved = (page) => page.evaluate(() => globalThis.OBR.loadSettings());
 const scrollGrid = (page, top) => page.evaluate((y) => {
   document.getElementById('obr-gallery-host').shadowRoot.querySelector('.scroll').scrollTop = y;
 }, top);
+// A scroll down took the bar away; the mouse at the window's top edge brings it back.
+const barUp = (page) => page.mouse.move(640, 6);
 
 test.describe('Play N videos (the grid)', () => {
   test('plays each video in its tile, skips the pictures and a missing file, and brings the next into view', async ({ page }) => {
@@ -77,6 +79,7 @@ test.describe('Play N videos (the grid)', () => {
   test('starts at the first video on screen', async ({ page }) => {
     await openGallery(page);
     await scrollGrid(page, 1e6);
+    await barUp(page);
     await clickInGallery(page, '.play-all');
     await playing(page, LAST);
     expect((await tile(page, 1)).player).toBe(false);
@@ -469,6 +472,7 @@ test.describe('Pictures only / Videos only (the grid)', () => {
     await openGallery(page);
     await scrollGrid(page, 1500);
     const at = (await top())[0];
+    await barUp(page);
     await press(page, 'images');
     const now = (await top()).find((t) => t.href === at.href);
     expect(Math.abs(now.off - at.off)).toBeLessThan(3);

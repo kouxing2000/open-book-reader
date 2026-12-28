@@ -137,7 +137,13 @@
   let host, root, wrap, gridEl, scrollerEl, rangeEl, autoSpeedEl, lbEl, lbImg, lbVideo, lbCounter, lbStrip, lbSecsEl, lbRateEl, lbControls, kindEl;
   let posEl, posNumEl, progEl, progFillEl; // the grid's reading position: the N / total pill + the bottom hairline
   let fsBtn; // the bar's full-screen toggle (OBR.syncFullscreenBtn keeps it current)
-  const syncFs = () => OBR.syncFullscreenBtn(fsBtn);
+  const syncFs = () => {
+    OBR.syncFullscreenBtn(fsBtn);
+    const on = OBR.inFullscreen();
+    if (on === wrap.classList.contains('fs')) return; // asked on every resize: only a change moves the bar
+    wrap.classList.toggle('fs', on);
+    showBar();
+  };
   let active = false, built = false;
   let restoreFocus = null;
   let openedByAuto = false; // this session was sentinel-opened (tempers the chip's ask moment)
@@ -592,10 +598,14 @@
       font: 14px/1.4 -apple-system, system-ui, "PingFang SC", sans-serif;
       display: flex; flex-direction: column;
     }
-    /* Positioned, and above the tiles' own controls (z-index up to 3), so the status toast can
-       hang below the bar over the grid. */
-    .bar { position: relative; z-index: 5; flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px;
-      padding: 10px 16px; background: #16161a; border-bottom: 1px solid #26262c; }
+    /* Floats over the grid, above the tiles' own controls (z-index up to 3), and slides away
+       (hideBar). It moves by transform alone, never opacity, so the status toast that hangs from
+       it stays readable at the window's top meanwhile. It ends at the grid's scrollbar, whose thumb
+       would otherwise sit under it at the grid's top. */
+    .bar { position: absolute; top: 0; left: 0; right: var(--sb-w, 0px); z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px;
+      padding: 10px 16px; background: #16161a; border-bottom: 1px solid #26262c; transition: transform .25s ease; }
+    .wrap.bar-off .bar { transform: translateY(-100%); }
+    @media (prefers-reduced-motion: reduce) { .bar { transition: none; } }
     .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap;
       clip-path: inset(50%); }
     .btn.icon-only { padding: 6px 9px; }
@@ -667,6 +677,7 @@
     .prog-fill { height: 100%; width: 0; background: #7c6cff; transition: width .2s ease; }
     .pos[hidden], .prog[hidden] { display: none; }
     .scroll { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; padding: 12px;
+      scroll-padding-top: var(--bar-h, 0px); /* a tile Tab walks back up to lands below the bar */
       scrollbar-gutter: stable; } /* reserve the scrollbar width so Ordered rows justify against a
                                      stable clientWidth (no over-justify + right-edge clip when the
                                      vertical scrollbar appears after images decode) */
@@ -674,6 +685,7 @@
        shortest column so already-placed tiles never move (CSS multi-column would
        re-balance and shuffle existing images on every append). */
     .grid { display: flex; align-items: flex-start; gap: 12px; }
+    .wrap:not(.fs) .grid { margin-top: var(--bar-h, 0px); } /* the first row starts below the bar (barRoom) */
     .col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
     /* Ordered layout: stacked justified ROWS, filled left->right / top->bottom so reading
        order == visual order. Each row is a horizontal flex; tile widths are set by
@@ -739,6 +751,7 @@
     .hm-s { display: block; font-size: 11px; color: #9a9aa2; margin-top: 1px;
       font-family: ui-monospace, SFMono-Regular, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .empty { padding: 60px 0; text-align: center; color: #9a9aa2; width: 100%; }
+    .wrap.fs .empty { margin-top: var(--bar-h, 0px); } /* it names a button on the bar */
     .lb { position: fixed; inset: 0; z-index: 2147483647; background: rgba(8,8,10,.94);
       display: none; align-items: center; justify-content: center; }
     .lb.open { display: flex; }
@@ -1044,11 +1057,16 @@
     }, true);
     wrap.querySelector('.rescan').addEventListener('click', () => hydratePage(true));
     wrap.querySelector('.autoscroll').addEventListener('click', () => toggleAutoScroll());
-    wrap.querySelector('.next-row').addEventListener('click', () => stepRow(1));
+    wrap.querySelector('.next-row').addEventListener('click', () => {
+      stepRow(1);
+      steerUntil = 0; showBar(); // no direction: the bar stays up for the next press
+    });
     // Typing in the speed field applies live (autoStep reads settings each frame); persist
     // on change (blur / Enter / spinner) so a multi-keystroke entry isn't saved per keystroke.
     autoSpeedEl.addEventListener('input', () => speedSetting.setLive(parseInt(autoSpeedEl.value, 10)));
     autoSpeedEl.addEventListener('change', () => speedSetting.set(parseInt(autoSpeedEl.value, 10)));
+    // Enter is done typing: a box that kept focus would hold the bar up for the rest of the scroll.
+    autoSpeedEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') autoSpeedEl.blur(); });
     scrollerEl.addEventListener('scroll', onScrollerScroll, { passive: true });
     // Tiles decoding to their real height, a relayout and a viewport resize move the position
     // without a scroll event; the grid's and the scroller's boxes catch the ones that change the
@@ -1059,6 +1077,7 @@
     // wheel/touchmove (user-gesture-only) NOT scroll — our own scrollTop writes fire scroll.
     scrollerEl.addEventListener('wheel', () => { if (autoScroll) stopAutoScroll(); }, { passive: true });
     scrollerEl.addEventListener('touchmove', () => { if (autoScroll) stopAutoScroll(); }, { passive: true });
+    wireBar();
     // Re-lay-out on viewport resize when the column count changes. Anchor the
     // topmost visible tile (keepScroll) so a resize doesn't snap the wall to the
     // top — same reading-position protection as the column-width slider.
@@ -1534,8 +1553,8 @@
   let arriving = false;
   const tileAt = (i) => gridEl.querySelector('.tile[data-idx="' + i + '"]');
   function inGridView(tile, whole) {
-    const t = tile.getBoundingClientRect(), s = scrollerEl.getBoundingClientRect();
-    return whole ? t.top >= s.top && t.bottom <= s.bottom : t.bottom > s.top && t.top < s.bottom;
+    const t = tile.getBoundingClientRect(), top = gridTop(), bottom = scrollerEl.getBoundingClientRect().bottom;
+    return whole ? t.top >= top && t.bottom <= bottom : t.bottom > top && t.top < bottom;
   }
   function togglePlayAll() {
     if (chain) { stopChain(); pauseTiles(); return; }
@@ -1598,6 +1617,7 @@
     };
     const rows = (kindEl.hidden ? [0, 1] : [0, 1, 2]).map(drop);
     drop(rows.indexOf(Math.min(...rows))); // the fewest words dropped for the fewest rows
+    measureBar();
   }
 
   function tilePlayers() { return gridEl ? gridEl.querySelectorAll('.tile.is-player video') : []; }
@@ -1701,9 +1721,28 @@
     cols[idx].appendChild(tileFor(im, i));
     colHeights[idx] += estHeight(im, px);
   }
+  // In a window the grid starts below the bar, and every position in it is counted from the bar's
+  // lower edge whether the bar is up or away. So a spot saved with it up is the same spot with it
+  // away, and a picture put at the grid's top is never under it. In full screen the grid has the
+  // whole window, and the bar passes over its top.
+  let barH = 0;
+  const barRoom = () => (wrap.classList.contains('fs') ? 0 : barH);
+  const gridTop = () => scrollerEl.getBoundingClientRect().top + barRoom();
+  const gridHeight = () => scrollerEl.clientHeight - barRoom();
+  function measureBar() {
+    const bar = wrap.querySelector('.bar');
+    if (!bar.offsetHeight) return; // a closed gallery has no layout to measure
+    wrap.style.setProperty('--sb-w', (scrollerEl.offsetWidth - scrollerEl.clientWidth) + 'px');
+    const by = bar.offsetHeight - barH;
+    if (!by) return;
+    barH += by;
+    wrap.style.setProperty('--bar-h', barH + 'px');
+    // Away, it takes on another row unseen, so the pictures must not move for it.
+    if (barRoom() && wrap.classList.contains('bar-off')) scrollerEl.scrollTop += by;
+  }
   // Content-space top of a tile (independent of the current scrollTop).
   function tileTop(t) {
-    return t.getBoundingClientRect().top - scrollerEl.getBoundingClientRect().top + scrollerEl.scrollTop;
+    return t.getBoundingClientRect().top - gridTop() + scrollerEl.scrollTop;
   }
   // Bring the tile at index i to (roughly) the middle of the grid viewport. Used when the
   // lightbox closes so paging through the big view carries the reading spot back to the wall —
@@ -1712,7 +1751,8 @@
     if (!active || i < 0 || !scrollerEl || !gridEl) return;
     const t = gridEl.querySelector('.tile[data-idx="' + i + '"]');
     if (!t) return; // tile not built yet (shouldn't happen — every image has one)
-    const mid = tileTop(t) - Math.max(0, (scrollerEl.clientHeight - t.offsetHeight) / 2);
+    const mid = tileTop(t) - Math.max(0, (gridHeight() - t.offsetHeight) / 2);
+    if (smooth) steer(mid - scrollerEl.scrollTop); // a run of videos moves on; the big view's return keeps a place
     const glide = smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     scrollerEl.scrollTo({ top: Math.max(0, mid), behavior: glide ? 'smooth' : 'instant' });
   }
@@ -1807,7 +1847,7 @@
       for (const u of urls) if ((tile = tileOf(u))) break;
       if (!tile) continue; // filtered out of the grid
       const top = tileTop(tile);
-      if (top < scrollerEl.clientHeight / 2) return 'page:' + tile.dataset.idx + ' first-screen';
+      if (top < gridHeight() / 2) return 'page:' + tile.dataset.idx + ' first-screen';
       scrollerEl.scrollTop = top;
       return 'page:' + tile.dataset.idx;
     }
@@ -1819,13 +1859,13 @@
   let cueAnims = [];
   function cueOpen(past) {
     clearCue();
-    const sr = scrollerEl.getBoundingClientRect();
+    const top = gridTop(), bottom = scrollerEl.getBoundingClientRect().bottom;
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     for (const t of gridEl.querySelectorAll('.tile')) {
       const im = images[+t.dataset.idx];
       if (!im || !past.has(im.url) || !t.animate) continue;
       const r = t.getBoundingClientRect();
-      if (r.bottom > sr.top && r.top < sr.bottom) cueAnims.push(t.animate(OBR._spotFade('opacity', 0.34, 1, still), OBR.SPOT_MS));
+      if (r.bottom > top && r.top < bottom) cueAnims.push(t.animate(OBR._spotFade('opacity', 0.34, 1, still), OBR.SPOT_MS));
     }
     return cueAnims.length ? cueAnims.length + ' scrolled past dimmed' : 'none (nothing scrolled past on screen)';
   }
@@ -2197,16 +2237,21 @@
     if (lbl) lbl.textContent = revealHidden ? OBR.t('galleryShowingHidden') : OBR.t('galleryHiddenCount', [String(hiddenNow)]);
     if (btn.style.display + btn.textContent !== was) fitBar(); // every merge comes by here
   }
+  const UNDO_MS = 6000;
+  let undoEnds = 0; // until then showBar's timer waits for it
   function flashUndo() {
     const btn = wrap && wrap.querySelector('.undo-hide');
     if (!btn) return;
     btn.style.display = '';
     fitBar();
+    undoEnds = performance.now() + UNDO_MS;
+    showBar();
     clearTimeout(undoTimer);
-    undoTimer = setTimeout(hideUndo, 6000);
+    undoTimer = setTimeout(hideUndo, UNDO_MS);
   }
   function hideUndo() {
     clearTimeout(undoTimer);
+    undoEnds = 0;
     const btn = wrap && wrap.querySelector('.undo-hide');
     if (btn) { btn.style.display = 'none'; fitBar(); }
   }
@@ -2476,6 +2521,101 @@
     if (hideMenuOpen()) closeHideMenu(); // a fixed popover would detach from its tile on scroll
     fillAhead();
     scheduleProgress();
+    followScroll();
+  }
+
+  /* ---- the bar, up or away ----
+   * It floats over the grid, as the reader's floats over its pages, and slides away once the grid
+   * moves down. It takes no height from the grid, so no picture moves when it goes or comes. It
+   * comes back when the grid moves up, for the pointer at the window's top edge, for Tab, and for a
+   * wheel or a swipe that asks for more at the grid's top, where there is no scroll left to read.
+   * In a window it then stays: its controls must not leave while someone looks for one. In full
+   * screen it also goes once nothing has held it for a while. */
+  const BAR_STEP = 8;  // px of grid travel that count as a direction; less is a trackpad's jitter
+  const BAR_EDGE = 24; // px from the window's top, the reader's distance
+  const STEER_MS = 500; // how long one wheel, swipe or key keeps explaining the scrolls that follow
+  let barTimer = 0, barAt = 0;        // barAt: where the grid was when a direction was last read
+  let overBar = false, atEdge = false; // a pointer is on the bar; the mouse is at the window's top edge
+  let byTouch = false;                // the last press was a finger
+  let steerDir = 0, steerUntil = 0;   // which way someone is moving the grid (1 down, -1 up), until when
+  let gridPressed = false;            // its scrollbar is held, which goes either way
+
+  // Someone is moving the grid that way: a wheel, a swipe, a key, auto-scroll, a run of videos. Only a
+  // scroll that agrees moves the bar. The browser scrolls the grid by itself too, to hold its place as
+  // late pictures load above, and a relayout writes the spot it kept.
+  function steer(by, ms = STEER_MS) {
+    if (!by) return;
+    steerDir = Math.sign(by);
+    steerUntil = performance.now() + ms;
+  }
+  function showBar() {
+    clearTimeout(barTimer);
+    wrap.classList.remove('bar-off');
+    if (!wrap.classList.contains('fs')) return;
+    const idle = byTouch ? OBR.CHROME_HIDE_TOUCH_MS : OBR.CHROME_HIDE_MS;
+    barTimer = setTimeout(hideBar, Math.max(idle, undoEnds - performance.now()));
+  }
+  function hideBar() {
+    const a = root.activeElement;
+    if (overBar || atEdge) return;
+    if (a && a.closest('.bar') && a.matches(':focus-visible')) return; // Tab, or typing a speed
+    clearTimeout(barTimer);
+    wrap.classList.add('bar-off');
+  }
+  function followScroll() {
+    const at = scrollerEl.scrollTop, by = at - barAt, left = steerUntil - performance.now();
+    if (!gridPressed && (left < 0 || by * steerDir < 0)) { barAt = at; return; }
+    steer(by, Math.max(left, 100)); // a flick coasts on untouched: each scroll vouches for the next frame's
+    if (Math.abs(by) < BAR_STEP) return;
+    barAt = at;
+    if (by > 0) hideBar(); else showBar();
+  }
+  function setEdge(on) {
+    if (!on && !atEdge) return;
+    atEdge = on;
+    showBar(); // coming to the edge, or starting the wait on leaving it
+  }
+  function wireBar() {
+    const bar = wrap.querySelector('.bar');
+    bar.addEventListener('pointerenter', () => { overBar = true; });
+    bar.addEventListener('pointerleave', () => { overBar = false; showBar(); }); // a finger leaves as it lifts
+    bar.addEventListener('focusout', () => showBar());
+    // It can come up under a resting pointer, so a wheel turned over it still moves the grid.
+    bar.addEventListener('wheel', (e) => {
+      if (e.ctrlKey || e.target === autoSpeedEl) return; // a zoom; the speed box takes its own wheel
+      stopAutoScroll();
+      steer(e.deltaY);
+      scrollerEl.scrollTop += e.deltaY;
+    }, { passive: true });
+    new ResizeObserver(measureBar).observe(bar);
+    // The edge holds the bar as the bar itself does: under auto-scroll the grid would otherwise send
+    // it away again before it has slid down to the pointer.
+    wrap.addEventListener('pointermove', (e) => {
+      if (!e.buttons) gridPressed = false; // a scrollbar drag can end without a pointerup
+      if (e.pointerType !== 'touch') setEdge(e.clientY <= BAR_EDGE);
+    });
+    wrap.addEventListener('pointerleave', () => setEdge(false));
+    // A mouse left on the bar while a finger does the scrolling no longer holds it.
+    wrap.addEventListener('pointerdown', (e) => {
+      byTouch = e.pointerType === 'touch';
+      if (byTouch) overBar = !!e.target.closest('.bar');
+      gridPressed = e.target === scrollerEl; // its scrollbar, which reaches into the edge
+      if (byTouch || gridPressed) setEdge(false);
+    }, true);
+    wrap.addEventListener('pointerup', () => { gridPressed = false; }, true);
+    scrollerEl.addEventListener('wheel', (e) => {
+      if (e.ctrlKey) return; // a zoom
+      steer(e.deltaY);
+      if (scrollerEl.scrollTop <= 0 && e.deltaY < 0) showBar();
+    }, { passive: true });
+    let fromY = 0, lastY = 0;
+    scrollerEl.addEventListener('touchstart', (e) => { fromY = lastY = e.touches[0].clientY; }, { passive: true });
+    scrollerEl.addEventListener('touchmove', (e) => {
+      const y = e.touches[0].clientY;
+      steer(lastY - y);
+      lastY = y;
+      if (scrollerEl.scrollTop <= 0 && y - fromY > BAR_STEP) showBar();
+    }, { passive: true });
   }
 
   // Reading position: the pill counts the images reached, every one but the tiles still wholly
@@ -2525,18 +2665,20 @@
   // auto-load and leaves the user stuck mid-feed) and pulls the next chunk directly.
   function scrollGridTo(top) {
     stopAutoScroll();
+    steer(top - scrollerEl.scrollTop);
     const goingDown = top > scrollerEl.scrollTop;
     scrollerEl.scrollTop = top;
     if (goingDown) maybeHydrateOnDown();
   }
 
-  // Ordered: the scrollTop one row on (dir 1) or one row back (dir -1). A row lands where the
-  // first row sits, one padding below the window's top. A row taller than the window is shown
-  // a window at a time first, down to its bottom, so a step never passes over part of a row.
+  // Ordered: the scrollTop one row on (dir 1) or one row back (dir -1). A row lands one padding
+  // below the bar's lower edge, in full screen too: Next row and a step back leave the bar up, and
+  // steps that landed in two places would add up to less than a row. A row taller than the window is
+  // shown a window at a time first, down to its bottom, so a step never passes over part of a row.
   function rowStepTop(dir) {
-    const st = scrollerEl.scrollTop, ch = scrollerEl.clientHeight, pg = Math.max(40, ch * 0.9);
+    const st = scrollerEl.scrollTop, ch = scrollerEl.clientHeight - barH, pg = Math.max(40, ch * 0.9);
     const pad = parseFloat(getComputedStyle(scrollerEl).paddingTop) || 0;
-    const origin = scrollerEl.getBoundingClientRect().top + scrollerEl.clientTop - st;
+    const origin = scrollerEl.getBoundingClientRect().top + barH - st;
     const rows = [...gridEl.querySelectorAll('.row')].map((r) => {
       const b = r.getBoundingClientRect();
       return { top: b.top - origin, bottom: b.bottom - origin };
@@ -2589,7 +2731,7 @@
     const speed = Math.max(1, settings.galleryAutoScrollSpeed || 60); // px/sec, read live
     autoFrac += speed * dt;
     const whole = Math.floor(autoFrac);
-    if (whole >= 1) { autoFrac -= whole; scrollerEl.scrollTop += whole; } // browser clamps to range
+    if (whole >= 1) { autoFrac -= whole; steer(1); scrollerEl.scrollTop += whole; } // browser clamps to range
 
     const remaining = scrollerEl.scrollHeight - scrollerEl.scrollTop - scrollerEl.clientHeight;
     const near = scrollerEl.clientHeight * 1.5;
@@ -2986,12 +3128,15 @@
     openedByAuto = trigger === 'auto';
     if (OBR.bumpUsage) OBR.bumpUsage(); // engagement counters: opens + distinct days (local)
     if (t) t.mark('build');
+    measureBar(); // the host shows again, so there is a layout; render's own fitBar measures the rest
     render();        // collect() scans the DOM for images, then lays out the grid
     let placed = '';
     try { placed = placeOpenGrid(pageUrls, back); } catch (e) { placed = 'placement threw: ' + e.message; } // the grid's top
     let cue = 'none';
     if (placed.startsWith('page:')) { try { cue = cueOpen(pastUrls); } catch (e) { clearCue(); cue = 'threw: ' + e.message; } }
     openWhy = scanWhy + placed + ' cue: ' + cue;
+    // Up on every open, wherever the grid was placed.
+    overBar = atEdge = gridPressed = false; steerUntil = undoEnds = 0; barAt = scrollerEl.scrollTop; showBar();
     openBack = placed.startsWith('back:') ? back : null;
     const top = captureAnchor();
     openTopUrl = top.idx >= 0 && images[top.idx] ? images[top.idx].url : '';
@@ -3185,7 +3330,7 @@
     if (OBR._ctxDead()) return void OBR._ctxLost(hardTeardown); // same three doors as reader.js
     if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (hideMenuOpen()) return OBR.tabWithin(e, hideMenuEl);
-      if (lightboxIndex >= 0) revealChrome();
+      if (lightboxIndex >= 0) revealChrome(); else showBar();
       return OBR.tabWithin(e, lightboxIndex >= 0 ? lbEl : wrap);
     }
     if (e.key === 'Enter' && !root.activeElement) { e.preventDefault(); e.stopPropagation(); return; }
@@ -3226,7 +3371,7 @@
     } else if (scrollerEl && !isFormFocused()) {
       // The overlay scroll-locks the page and the grid scrolls inside its own (unfocused)
       // container, so PageUp/Down/Home/End/space/arrows have no native target — drive it.
-      const pg = Math.max(40, scrollerEl.clientHeight * 0.9);
+      const pg = Math.max(40, gridHeight() * 0.9);
       let top = null;
       if (e.key === 'PageDown') top = scrollerEl.scrollTop + pg;
       else if (e.key === 'PageUp') top = scrollerEl.scrollTop - pg;
@@ -3240,6 +3385,8 @@
         e.preventDefault(); e.stopPropagation();
         scrollGridTo(top);
       }
+    } else if (scrollerEl) { // a control has focus: the browser itself scrolls the grid on these
+      steer(/^(PageDown|ArrowDown|End)$/.test(e.key) ? 1 : /^(PageUp|ArrowUp|Home)$/.test(e.key) ? -1 : 0);
     }
   }, true);
 })();

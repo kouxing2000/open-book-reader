@@ -49,10 +49,6 @@
   let autoOpened = false; // this open came from auto-open; cleared by its Stop (handlePickHint)
   let statusFlashTimer = null;
   const STATUS_FLASH_MS = 6000;
-  // How long the floating chrome stays up before auto-hiding. Touch gets longer: a mouse
-  // can reveal the bars at either edge, a finger has no hover and pays
-  // a whole extra tap for every dismissal it did not mean.
-  const CHROME_HIDE_MS = 2200, CHROME_HIDE_TOUCH_MS = 5000;
   // Width fraction of the left/right page-turn bands. The remainder is the middle band, which
   // on touch toggles the chrome (see the click handler in build()).
   const EDGE_FRAC = 0.28;
@@ -423,6 +419,14 @@
         if (touchMode) return;
         overControls = false; scheduleHideChrome();
       });
+      // A click leaves focus on its button, and the next key press makes that :focus-visible,
+      // which holds the bar up as if the keyboard had walked to it. So focus goes back to the
+      // page. Capture phase: an action that moves focus itself comes after and wins. A click
+      // made with Enter or Space (detail 0) keeps its place in the bar.
+      bar.addEventListener('click', (e) => {
+        if (e.detail && e.target.closest('button')) overlay.focus({ preventScroll: true });
+      }, true);
+      bar.addEventListener('focusout', scheduleHideChrome); // the focus that held the bar has left
     });
 
     applyStylesheet();
@@ -581,7 +585,7 @@
     chromeTimer = setTimeout(() => {
       if (root.activeElement?.matches(':focus-visible') && root.activeElement.closest('.obr-topbar, .obr-footer')) return;
       if (!overControls && !openPop) hideChrome();
-    }, touchMode ? CHROME_HIDE_TOUCH_MS : CHROME_HIDE_MS);
+    }, touchMode ? OBR.CHROME_HIDE_TOUCH_MS : OBR.CHROME_HIDE_MS);
   }
 
   /* ------------------------------------------------- toolbar popovers + width fit */

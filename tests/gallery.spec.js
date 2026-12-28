@@ -241,6 +241,358 @@ test.describe('image gallery', () => {
     expect(await fsOn()).toBe(true);
   });
 
+  test.describe('the bar gets out of the way', () => {
+    // A short window, so the fixture's few pictures scroll.
+    test.use({ viewport: { width: 1280, height: 420 } });
+    const bar = (page) => page.evaluate(() => {
+      const root = document.getElementById('obr-gallery-host').shadowRoot;
+      const b = root.querySelector('.bar').getBoundingClientRect(), sc = root.querySelector('.scroll');
+      return { bottom: Math.round(b.bottom), grid: sc.clientHeight, tile: root.querySelector('.tile').getBoundingClientRect().top + sc.scrollTop };
+    });
+    const shown = (page) => bar(page).then((b) => b.bottom > 0);
+    const IDLE = 2600; // past CHROME_HIDE_MS
+    // Enough pictures, all of one size, for several screens and rows.
+    const manyPictures = (page) => page.evaluate(() => {
+      document.body.innerHTML = Array.from({ length: 24 }, (_, n) => `<img width="400" height="300" src="/photo-400.png?n=${n}">`).join('');
+      return globalThis.OBR.saveSettings({ galleryColumns: 3, galleryOrderedCols: 4, galleryAutoLoad: false });
+    });
+    async function openInWindow(page) {
+      await openGallery(page);
+      await page.mouse.move(640, 300); // off the bar
+    }
+    async function openFull(page) {
+      await page.evaluate(fullscreenShim);
+      await openGallery(page);
+      await clickInGallery(page, '.btn.fullscreen');
+      await page.mouse.move(640, 300); // off the bar
+    }
+
+    test('in a window a scroll down hides it, a scroll up brings it back to stay, and no picture moves', async ({ page }) => {
+      await openInWindow(page);
+      const up = await bar(page);
+      expect(up.grid).toBe(420); // the grid has the whole window, bar shown or not
+      expect(up.tile).toBe(up.bottom + 12); // and starts below the bar
+      await page.waitForTimeout(IDLE);
+      expect(await shown(page)).toBe(true); // left alone it stays: someone may be looking for a control
+      await page.mouse.wheel(0, 60);
+      await expect.poll(() => shown(page)).toBe(false);
+      expect(await bar(page)).toEqual({ ...up, bottom: 0 });
+      await page.mouse.wheel(0, -40);
+      await expect.poll(() => bar(page)).toEqual(up);
+      await page.waitForTimeout(IDLE);
+      expect(await shown(page)).toBe(true);
+    });
+
+    test('in a window the top edge and Tab bring it back, and it stays until the next scroll down', async ({ page }) => {
+      await openInWindow(page);
+      for (const back of [() => page.mouse.move(640, 6), () => page.keyboard.press('Tab')]) {
+        await page.mouse.wheel(0, 30);
+        await expect.poll(() => shown(page)).toBe(false);
+        await back();
+        await expect.poll(() => shown(page)).toBe(true);
+        await page.mouse.move(640, 300);
+        await page.waitForTimeout(IDLE);
+        expect(await shown(page)).toBe(true);
+      }
+    });
+
+    test('a wheel turned over the bar moves the grid', async ({ page }) => {
+      await openInWindow(page);
+      await page.mouse.move(640, 8);
+      await page.mouse.wheel(0, 50);
+      await expect.poll(() => galleryState(page).then((g) => g.scrollTop)).toBe(50);
+      expect(await shown(page)).toBe(true); // the pointer holds it
+    });
+
+    test('a relayout that keeps your place is no scroll: the bar stays as it was', async ({ page }) => {
+      await manyPictures(page);
+      await openInWindow(page);
+      const relayout = async (ordered) => {
+        const was = (await galleryState(page)).scrollTop;
+        await page.evaluate((on) => globalThis.OBR._gallerySetLayout(on), ordered);
+        await page.waitForTimeout(400); // a scroll event and the slide
+        return (await galleryState(page)).scrollTop - was;
+      };
+      await page.mouse.wheel(0, 900); // far enough down that both relayouts move the grid
+      await expect.poll(() => shown(page)).toBe(false);
+      await page.waitForTimeout(700); // the wheel no longer explains what follows
+      expect(await relayout(true)).toBeLessThan(-8); // smaller pictures, so the grid moved up
+      expect(await shown(page)).toBe(false);
+      await page.mouse.move(640, 6);
+      await expect.poll(() => shown(page)).toBe(true);
+      await page.mouse.move(640, 300);
+      expect(await relayout(false)).toBeGreaterThan(8); // and back down
+      expect(await shown(page)).toBe(true);
+    });
+
+    // Chrome moves the grid itself to hold its place when a picture above takes its real height.
+    test('a picture loading above the view is no scroll: the bar stays as it was', async ({ page }) => {
+      await manyPictures(page);
+      await openInWindow(page);
+      const growAbove = (px) => page.evaluate(async (px) => {
+        const r = document.getElementById('obr-gallery-host').shadowRoot, sc = r.querySelector('.scroll');
+        const was = sc.scrollTop, t = r.querySelector('.tile');
+        t.style.height = t.offsetHeight + px + 'px';
+        await new Promise((ok) => setTimeout(ok, 400)); // a scroll event and the slide
+        return sc.scrollTop - was;
+      }, px);
+      await page.mouse.wheel(0, 900);
+      await expect.poll(() => shown(page)).toBe(false);
+      await page.waitForTimeout(250); // the wheel's own scroll is over, and it was a moment ago
+      expect(await growAbove(-60)).toBeLessThan(-8); // the case under test: the grid did move
+      expect(await shown(page)).toBe(false);
+      await page.mouse.wheel(0, -60);
+      await expect.poll(() => shown(page)).toBe(true);
+      await page.waitForTimeout(250);
+      expect(await growAbove(200)).toBeGreaterThan(8); // the other way from the wheel
+      expect(await shown(page)).toBe(true);
+      await page.mouse.wheel(0, 60);
+      await expect.poll(() => shown(page)).toBe(false);
+      await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.scroll')
+        .dispatchEvent(new WheelEvent('wheel', { deltaY: -60, ctrlKey: true }))); // a zoom
+      expect(await growAbove(-60)).toBeLessThan(-8);
+      expect(await shown(page)).toBe(false);
+      await page.mouse.move(640, 6);
+      await expect.poll(() => shown(page)).toBe(true);
+      await page.mouse.move(640, 300);
+      await page.waitForTimeout(700); // no wheel explains this one, though the last went the same way
+      expect(await growAbove(200)).toBeGreaterThan(8);
+      expect(await shown(page)).toBe(true);
+    });
+
+    test('at the fastest auto-scroll the top edge still brings the bar back, and Enter in the speed box lets it go', async ({ page }) => {
+      await manyPictures(page);
+      await page.evaluate(() => globalThis.OBR.saveSettings({ galleryAutoScrollSpeed: 400, galleryColumns: 2 })); // long enough not to run out
+      await openInWindow(page);
+      await page.evaluate(() => globalThis.OBR._galleryAutoScroll(true));
+      await expect.poll(() => shown(page)).toBe(false);
+      await page.mouse.move(640, 2);
+      await page.waitForTimeout(700);
+      expect(await shown(page)).toBe(true);
+      await page.locator('#obr-gallery-host >> .autospeed-in').click();
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.type('90');
+      await page.mouse.move(640, 300);
+      await page.waitForTimeout(700);
+      expect(await shown(page)).toBe(true); // still typing
+      await page.keyboard.press('Enter');
+      await expect.poll(() => shown(page)).toBe(false);
+      expect(await page.evaluate(() => globalThis.OBR._galleryAutoScrollOn())).toBe(true); // the case under test
+      await expect.poll(() => page.evaluate(() => globalThis.OBR.loadSettings().then((x) => x.galleryAutoScrollSpeed))).toBe(90);
+    });
+
+    test('a bar that takes another row while away moves no picture', async ({ page }) => {
+      await manyPictures(page);
+      await openInWindow(page);
+      await page.mouse.wheel(0, 500);
+      await expect.poll(() => shown(page)).toBe(false);
+      const moved = await page.evaluate(async () => {
+        const r = document.getElementById('obr-gallery-host').shadowRoot, b = r.querySelector('.bar'), t = r.querySelector('.tile');
+        const at = t.getBoundingClientRect().top, was = b.offsetHeight;
+        b.insertAdjacentHTML('beforeend', '<div style="flex: 0 0 100%; height: 40px"></div>');
+        await new Promise((ok) => setTimeout(ok, 300));
+        return { grew: b.offsetHeight - was, by: t.getBoundingClientRect().top - at };
+      });
+      expect(moved.grew).toBeGreaterThan(40);
+      expect(Math.abs(moved.by)).toBeLessThanOrEqual(1);
+      // Giving the row back moves the grid up, even as it is being scrolled down: no reason to return.
+      await page.mouse.wheel(0, 60);
+      await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.bar').lastElementChild.remove());
+      await page.waitForTimeout(400);
+      expect(await shown(page)).toBe(false);
+    });
+
+    test('the page keys hide it while a button has the focus', async ({ page }) => {
+      await manyPictures(page);
+      await openInWindow(page);
+      await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.tile-dl').focus());
+      await page.keyboard.press('PageDown'); // the browser's own scroll
+      await expect.poll(() => shown(page)).toBe(false);
+    });
+
+    test('in full screen a mouse that left the top edge over the big view does not hold the bar', async ({ page }) => {
+      await openFull(page);
+      await page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.tile').click());
+      await page.mouse.move(640, 2);
+      await page.waitForTimeout(IDLE); // the usual wait runs out at the edge
+      await page.mouse.move(640, 300);
+      await page.keyboard.press('Escape');
+      expect(await shown(page)).toBe(true); // the case under test
+      await expect.poll(() => shown(page), { timeout: 6000 }).toBe(false);
+    });
+
+    // Headless hides native scrollbars, so a border stands in for one: 15px the grid cannot use.
+    const drawScrollbar = async (page) => {
+      await page.evaluate(() => {
+        const sheet = new CSSStyleSheet(), r = document.getElementById('obr-gallery-host').shadowRoot;
+        sheet.replaceSync('.scroll { border-right: 15px solid red; }');
+        r.adoptedStyleSheets = [...r.adoptedStyleSheets, sheet];
+        r.querySelector('.bar').insertAdjacentHTML('beforeend', '<div style="flex: 0 0 100%; height: 1px"></div>'); // measured again
+      });
+      await expect.poll(() => page.evaluate(() => // the bar ends where it begins
+        document.getElementById('obr-gallery-host').shadowRoot.querySelector('.bar').getBoundingClientRect().right)).toBe(1265);
+    };
+
+    test('the bar leaves the scrollbar free, and a drag of it from the top edge hides the bar', async ({ page }) => {
+      await manyPictures(page);
+      await openInWindow(page);
+      await drawScrollbar(page);
+      await page.mouse.move(1272, 6);
+      await page.mouse.down();
+      await page.evaluate(() => { document.getElementById('obr-gallery-host').shadowRoot.querySelector('.scroll').scrollTop += 300; });
+      await expect.poll(() => shown(page)).toBe(false);
+      await page.mouse.up();
+    });
+
+    test('in full screen the message of an empty gallery is not under the bar', async ({ page }) => {
+      await page.evaluate(fullscreenShim);
+      await page.evaluate(() => { document.body.innerHTML = '<p>no pictures</p>'; return globalThis.OBR.openGallery(); });
+      await clickInGallery(page, '.btn.fullscreen');
+      const at = await page.evaluate(() => {
+        const r = document.getElementById('obr-gallery-host').shadowRoot, range = document.createRange();
+        range.selectNodeContents(r.querySelector('.empty')); // the words, not the box's padding
+        return { words: range.getBoundingClientRect().top, bar: r.querySelector('.bar').offsetHeight };
+      });
+      expect(at.words).toBeGreaterThan(at.bar);
+    });
+
+    test('a tile the keyboard walks back up to lands below the bar', async ({ page }) => {
+      await manyPictures(page);
+      await openInWindow(page);
+      const top = await page.evaluate(() => {
+        const r = document.getElementById('obr-gallery-host').shadowRoot, sc = r.querySelector('.scroll');
+        const t = r.querySelectorAll('.tile')[1], at = () => t.getBoundingClientRect().top;
+        sc.scrollTop = at() + 60; // its top is above the window's
+        const before = at();
+        t.focus();
+        return { before, below: at() - r.querySelector('.bar').offsetHeight };
+      });
+      expect(top.before).toBeLessThan(0); // the case under test
+      expect(top.below).toBeGreaterThanOrEqual(-1); // the bar's height is rounded
+    });
+
+    test('in full screen a scroll down hides it and a scroll up brings it back; no picture moves', async ({ page }) => {
+      await openFull(page);
+      const up = await bar(page);
+      expect(up.grid).toBe(420);
+      expect(up.tile).toBe(12); // the grid starts at the window's top, under the bar while it is up
+      await page.mouse.wheel(0, 60);
+      await expect.poll(() => shown(page), { timeout: 1500 }).toBe(false); // the scroll, not the timer
+      expect(await bar(page)).toEqual({ ...up, bottom: 0 });
+      await page.mouse.wheel(0, -40);
+      await expect.poll(() => bar(page)).toEqual(up);
+
+      await clickInGallery(page, '.btn.fullscreen'); // back in a window: the grid starts below it, and it stays
+      await page.mouse.move(640, 300);
+      await page.waitForTimeout(IDLE);
+      expect(await bar(page)).toEqual({ ...up, tile: up.bottom + 12 });
+    });
+
+    test('in full screen, left alone, it hides; the top edge brings it back and the pointer holds it', async ({ page }) => {
+      await openFull(page);
+      expect(await shown(page)).toBe(true);
+      await expect.poll(() => shown(page), { timeout: 6000 }).toBe(false);
+      await page.mouse.move(640, 6);
+      await expect.poll(() => shown(page)).toBe(true);
+      await page.waitForTimeout(3000);
+      expect(await shown(page)).toBe(true); // a pointer that never moved again still rests on it
+      await page.mouse.move(640, 300);
+      await expect.poll(() => shown(page), { timeout: 6000 }).toBe(false);
+      expect((await galleryState(page)).scrollTop).toBe(0); // the grid's top: a wheel turned up scrolls nothing
+      await page.mouse.wheel(0, -60);
+      await expect.poll(() => shown(page)).toBe(true);
+    });
+
+    test('in full screen Tab brings it back, and it stays while the keyboard is on it', async ({ page }) => {
+      await openFull(page);
+      await expect.poll(() => shown(page), { timeout: 6000 }).toBe(false);
+      await page.keyboard.press('Tab');
+      await expect.poll(() => shown(page)).toBe(true);
+      expect(await page.evaluate(() => !!document.getElementById('obr-gallery-host').shadowRoot.activeElement.closest('.bar'))).toBe(true);
+      await page.waitForTimeout(2600);
+      expect(await shown(page)).toBe(true);
+      await page.mouse.click(4, 300); // the grid's margin takes the focus off the bar
+      await expect.poll(() => shown(page), { timeout: 6000 }).toBe(false);
+    });
+
+    test('a hidden bar still shows its messages, and hiding a picture brings it back with Undo', async ({ page }) => {
+      await openFull(page);
+      await expect.poll(() => shown(page), { timeout: 6000 }).toBe(false);
+      const toast = await page.evaluate(() => {
+        const el = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.status');
+        el.textContent = 'Saved 3';
+        const r = el.getBoundingClientRect();
+        return { top: r.top, height: r.height, seen: el.checkVisibility({ checkOpacity: true }) };
+      });
+      expect(toast.top).toBeGreaterThanOrEqual(0);
+      expect(toast.height).toBeGreaterThan(0);
+      expect(toast.seen).toBe(true);
+      await page.evaluate(() => {
+        const root = document.getElementById('obr-gallery-host').shadowRoot;
+        return OBR._galleryHide(OBR.hidePatternsFor(root.querySelector('.tile img').src)?.image || 'nothing-matches');
+      });
+      await expect.poll(() => shown(page)).toBe(true);
+      await page.mouse.move(640, 6);
+      await page.mouse.move(640, 300); // on the bar and off it, which starts the usual wait anew
+      await page.waitForTimeout(3000); // past that wait: it stays as long as Undo is offered
+      expect(await shown(page)).toBe(true);
+      await expect.poll(() => shown(page), { timeout: 6000 }).toBe(false);
+    });
+
+    test.describe('by touch', () => {
+      test.use({ hasTouch: true });
+      test('a swipe down brings it back even at the top, where the grid cannot scroll', async ({ page }) => {
+        await openFull(page);
+        await expect.poll(() => shown(page), { timeout: 8000 }).toBe(false);
+        const cdp = await page.context().newCDPSession(page);
+        const touch = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: y == null ? [] : [{ x: 640, y }] });
+        await touch('touchStart', 150);
+        for (const y of [170, 200, 240]) await touch('touchMove', y);
+        await touch('touchEnd');
+        await expect.poll(() => shown(page)).toBe(true);
+        expect((await bar(page)).tile).toBeLessThan(20); // the grid never left its top
+      });
+
+      for (const full of [false, true]) {
+        test(`tapping Next row ${full ? 'in full screen' : 'in a window'} keeps the bar up for the next tap, with the row below it`, async ({ page }) => {
+          await manyPictures(page);
+          await (full ? openFull : openInWindow)(page);
+          await page.evaluate(() => globalThis.OBR._gallerySetLayout(true));
+          const at = await page.evaluate(() => {
+            const b = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.next-row').getBoundingClientRect();
+            return [b.x + b.width / 2, b.y + b.height / 2];
+          });
+          for (const n of [1, 2]) {
+            await page.touchscreen.tap(...at);
+            await page.waitForTimeout(400); // a scroll event and the slide
+            const b = await bar(page);
+            expect(b.bottom).toBeGreaterThan(0);
+            const row = await page.evaluate((n) => document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.row')[n].getBoundingClientRect().top, n);
+            expect(Math.abs(row - (b.bottom + 12))).toBeLessThanOrEqual(1);
+          }
+          const tops = () => page.evaluate(() => [...document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.row')].map((r) => r.getBoundingClientRect().top));
+          const was = await tops();
+          await page.keyboard.press('ArrowDown'); // the arrows go on from there, one whole row
+          expect(Math.abs((await tops())[3] - was[2])).toBeLessThanOrEqual(1);
+        });
+      }
+
+      test('in full screen a finger on Size holds the bar', async ({ page }) => {
+        await openFull(page);
+        const [x, y] = await page.evaluate(() => {
+          const b = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.range').getBoundingClientRect();
+          return [b.x + b.width / 2, b.y + b.height / 2];
+        });
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        await page.waitForTimeout(IDLE);
+        expect(await shown(page)).toBe(true);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await expect.poll(() => shown(page), { timeout: 8000 }).toBe(false);
+      });
+    });
+  });
+
   test('toolbar labels stay on one line in a narrow window (no per-character wrap)', async ({ page }) => {
     // Regression: without white-space:nowrap the flex bar dumped all its shrink onto
     // the only shrinkable items (the text labels), collapsing "Images" / "Select all" /
@@ -1080,7 +1432,7 @@ test.describe('gallery downloads', () => {
   test('a clicked control lets go of focus, so Space and the arrows still scroll the grid', async ({ page }) => {
     const sc = 'document.getElementById("obr-gallery-host").shadowRoot.querySelector(".scroll")';
     const top = () => page.evaluate(`${sc}.scrollTop`);
-    const home = () => page.evaluate(`${sc}.scrollTop = 0`);
+    const home = () => page.keyboard.press('Home'); // brings the toolbar back too, as a scroll from script does not
     // Measured from where the click left the grid: clicking a tile control scrolls it into view.
     const scrolls = async (key) => { const before = await top(); await page.keyboard.press(key); return (await top()) > before; };
     const selCount = async () => (await galleryState(page)).selCount;
@@ -2843,11 +3195,11 @@ test.describe('ordered gallery layout', () => {
     expect(Math.min(...m.imgWidths)).toBeGreaterThan(502);
   });
 
-  // Each Ordered row's top and bottom, measured from the top of the grid's window.
+  // Each Ordered row's top and bottom, measured from the grid's top (the bar's lower edge).
   const rowView = (page) => page.evaluate(() => {
     const r = document.getElementById('obr-gallery-host').shadowRoot, sc = r.querySelector('.scroll');
-    const top = sc.getBoundingClientRect().top + sc.clientTop;
-    return { ch: sc.clientHeight, st: sc.scrollTop,
+    const top = r.querySelector('.bar').offsetHeight;
+    return { ch: sc.clientHeight - top, st: sc.scrollTop,
       rows: [...r.querySelectorAll('.row')].map((x) => { const b = x.getBoundingClientRect(); return [b.top - top, b.bottom - top]; }) };
   });
   const near = (a, b) => expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
@@ -4444,7 +4796,7 @@ test.describe('page scroll and the grid follow each other', () => {
   // The tile nearest the grid's top edge: its photo, how far it is scrolled past, the scroll.
   const gridTop = (page) => page.evaluate(() => {
     const r = document.getElementById('obr-gallery-host').shadowRoot;
-    const s = r.querySelector('.scroll'), st = s.getBoundingClientRect().top;
+    const s = r.querySelector('.scroll'), st = r.querySelector('.bar').offsetHeight; // up or away, the bar's lower edge
     const n = (src) => Array.from(document.images).findIndex((i) => i.src === src) + 1;
     let best = null;
     for (const t of r.querySelectorAll('.tile')) {
@@ -4456,9 +4808,8 @@ test.describe('page scroll and the grid follow each other', () => {
   // How far photo n's tile sits below the grid's top edge.
   const tileBelowTop = (page, n) => page.evaluate((n) => {
     const r = document.getElementById('obr-gallery-host').shadowRoot;
-    const s = r.querySelector('.scroll');
     const t = Array.from(r.querySelectorAll('.tile')).find((x) => x.querySelector('img').src === document.images[n - 1].src);
-    return Math.round(t.getBoundingClientRect().top - s.getBoundingClientRect().top);
+    return Math.round(t.getBoundingClientRect().top - r.querySelector('.bar').offsetHeight);
   }, n);
   // The first photo on the page's screen, and where its top sits.
   const pageTop = (page) => page.evaluate(() => {
@@ -4574,7 +4925,7 @@ test.describe('page scroll and the grid follow each other', () => {
     await scrollGridBy(page, await page.evaluate((src) => {
       const r = document.getElementById('obr-gallery-host').shadowRoot;
       const t = Array.from(r.querySelectorAll('.tile')).find((x) => x.querySelector('img').src === src);
-      return t.getBoundingClientRect().top - r.querySelector('.scroll').getBoundingClientRect().top;
+      return t.getBoundingClientRect().top - r.querySelector('.bar').offsetHeight;
     }, src18));
     await page.evaluate(() => globalThis.OBR.closeGallery());
     expect(Math.abs(await main18())).toBeLessThan(2);
@@ -4640,7 +4991,7 @@ test.describe('page scroll and the grid follow each other', () => {
       const r = document.getElementById('obr-gallery-host').shadowRoot;
       const s = r.querySelector('.scroll');
       const t = Array.from(r.querySelectorAll('.tile')).find((x) => x.href === src);
-      s.scrollTop += t.getBoundingClientRect().top - s.getBoundingClientRect().top;
+      s.scrollTop += t.getBoundingClientRect().top - r.querySelector('.bar').offsetHeight;
     }, tile20);
     await page.evaluate(() => globalThis.OBR.closeGallery());
     expect(Math.abs(await page.evaluate(() => Math.round(document.images[19].getBoundingClientRect().top)))).toBeLessThan(2);
@@ -4755,7 +5106,7 @@ test.describe('page scroll and the grid follow each other', () => {
       const r = document.getElementById('obr-gallery-host').shadowRoot;
       const src = document.querySelectorAll('main img')[19].src;
       const t = Array.from(r.querySelectorAll('.tile')).find((x) => x.querySelector('img').src === src);
-      return Math.round(t.getBoundingClientRect().top - r.querySelector('.scroll').getBoundingClientRect().top);
+      return Math.round(t.getBoundingClientRect().top - r.querySelector('.bar').offsetHeight);
     });
     expect(Math.abs(below)).toBeLessThan(1);
   });
@@ -4814,7 +5165,7 @@ test.describe('page scroll and the grid follow each other', () => {
     const seen = at((r) => r.bottom > 0 && r.top < innerHeight), past = at((r) => r.bottom <= 0);
     await globalThis.OBR.openGallery();
     const r = document.getElementById('obr-gallery-host').shadowRoot;
-    const sr = r.querySelector('.scroll').getBoundingClientRect();
+    const sr = { top: r.querySelector('.bar').offsetHeight, bottom: innerHeight };
     const cue = (t) => t.getAnimations().filter((a) => !(a instanceof CSSAnimation) && !(a instanceof CSSTransition));
     return Array.from(r.querySelectorAll('.tile')).filter((t) => {
       const b = t.getBoundingClientRect();
@@ -4915,13 +5266,13 @@ test('switching from the grid to the reader keeps the place', async ({ page }) =
     const s = r.querySelector('.scroll');
     const src = document.querySelectorAll('article img')[15].src;
     const t = Array.from(r.querySelectorAll('.tile')).find((x) => x.querySelector('img').src === src);
-    s.scrollTop += t.getBoundingClientRect().top - s.getBoundingClientRect().top;
+    s.scrollTop += t.getBoundingClientRect().top - r.querySelector('.bar').offsetHeight;
   });
   expect(await page.evaluate(() => { // a positive landmark: the grid really is on plate 16
     const r = document.getElementById('obr-gallery-host').shadowRoot;
     const src = document.querySelectorAll('article img')[15].src;
     const t = Array.from(r.querySelectorAll('.tile')).find((x) => x.querySelector('img').src === src);
-    return Math.round(Math.abs(t.getBoundingClientRect().top - r.querySelector('.scroll').getBoundingClientRect().top));
+    return Math.round(Math.abs(t.getBoundingClientRect().top - r.querySelector('.bar').offsetHeight));
   })).toBeLessThan(1);
   await page.evaluate(() => globalThis.OBR.open()); // the reader takes over from the grid
   await expect.poll(() => page.evaluate(() => {
