@@ -1146,7 +1146,7 @@
         const remove = document.createElement('button');
         remove.className = 'ghost site-remove'; remove.textContent = '✕'; remove.title = OBR.t('optRemoveHidden');
         remove.addEventListener('click', () => {
-          OBR.editHidden(host, (pats) => pats.filter((p) => p !== pat)).then((next) => {
+          OBR.editHidden(host, { remove: [pat] }).then((next) => {
             if (!next) return flashSaved(false);
             if (next.length) hiddenMap[host] = next; else delete hiddenMap[host];
             renderHidden(); flashSaved();
@@ -1159,42 +1159,27 @@
     });
   }
 
-  document.getElementById('reset').addEventListener('click', () => {
-    // Reset to defaults wipes the settings blob (incl. site rules), the saved-pick map, the removal
-    // rules AND the hidden-images map — a full clear of the user's customizations.
-    // The auto rules are about to vanish, so the site permissions they asked for would outlive
-    // the only thing referencing them: an orphaned grant that nothing in the UI explains. The
-    // rules are taken BEFORE the wipe (`rules` is emptied below) and their access handed back
-    // after, through the same OBR.releaseRuleChange as every rule edit. Rule-derived only —
-    // a broad <all_urls> grant belongs to the ZIP and EPUB pictures and to the opt-in to open
-    // shared links in reading mode, not to any rule, so a settings reset is not the place to
-    // revoke it.
-    // The settings write goes first and must be confirmed: until it is, the rules are still
-    // stored, so their site access stays and nothing on the page changes.
-    const before = rules;
-    chrome.storage.sync.set({ [OBR.STORAGE_KEY]: {} }, () => {
-      if (chrome.runtime.lastError) return void flashSaved(false);
-      chrome.storage.sync.remove([OBR.PICKS_KEY, OBR.HIDDEN_KEY, OBR.REMOVED_KEY], () => {
-        const cleared = !chrome.runtime.lastError; // else those three lists are still stored
-        OBR.loadSettings().then((s) => {
-          SLIDERS.forEach((k) => { setSliderFromSetting(k, s[k]); reflectValue(k); });
-          SEGMENTS.forEach((k) => setSegment(k, s[k]));
-          SELECTS.forEach((k) => { document.getElementById(k).value = s[k]; });
-          CHECKBOXES.forEach((k) => { document.getElementById(k).checked = !!s[k]; });
-          syncVerticalRow();
-          setFonts(s);
-          setSiteFonts(s);
-          rules = [];
-          renderSites();
-          if (cleared) { picks = {}; hiddenMap = {}; removedMap = {}; }
-          renderPicks();
-          renderRemoved();
-          renderHidden();
-          flashSaved(cleared);
-          OBR.releaseRuleChange(before, []).then(renderSiteAccess);
-        });
-      });
-    });
+  document.getElementById('reset').addEventListener('click', async () => {
+    const reset = await OBR.resetSettings();
+    if (!reset) return flashSaved(false);
+    // Release only the cleared rules' access. A broad grant belongs to exports
+    // and shared links and is independent of these rules.
+    OBR.releaseRuleChange(reset.before, []).then(renderSiteAccess);
+    const s = await OBR.loadSettings();
+    SLIDERS.forEach((k) => { setSliderFromSetting(k, s[k]); reflectValue(k); });
+    SEGMENTS.forEach((k) => setSegment(k, s[k]));
+    SELECTS.forEach((k) => { document.getElementById(k).value = s[k]; });
+    CHECKBOXES.forEach((k) => { document.getElementById(k).checked = !!s[k]; });
+    syncVerticalRow();
+    setFonts(s);
+    setSiteFonts(s);
+    rules = s.siteRules;
+    renderSites();
+    if (reset.cleared) { picks = {}; hiddenMap = {}; removedMap = {}; }
+    renderPicks();
+    renderRemoved();
+    renderHidden();
+    flashSaved(reset.cleared);
   });
 
   document.getElementById('shortcutsBtn').addEventListener('click', (e) => {

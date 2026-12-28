@@ -66,7 +66,7 @@ const cases = [
   {
     name: 'removal rules (map merge update)',
     seed: { obr_removed: { 'kept.example': { r: ['css:.promo', 'Also:'], t: 1 } } },
-    mutate: (obr) => obr.editRemoved('added.example', (rules) => rules.concat('css:.card'), 2),
+    mutate: (obr) => obr.editRemoved('added.example', { add: 'css:.card' }, 2),
     failure: false,
   },
   {
@@ -98,13 +98,13 @@ for (const { name, seed, mutate, failure } of cases) {
 test('removal rules: tidied, never doubled, the newest kept past the limit, an emptied site gone', async () => {
   const { OBR, data } = settingsRealm({});
   const rules = () => data.obr_removed && data.obr_removed['a.example'] && Array.from(data.obr_removed['a.example'].r);
-  await OBR.editRemoved('a.example', (r) => r.concat('  Also: \n more ', 'css:', '', 'css:.card', 'x'.repeat(OBR.REMOVED_RULE_MAX_LEN + 1)));
-  await OBR.editRemoved('a.example', (r) => r.concat('css:.card'));
+  await OBR.saveRemoved('a.example', ['  Also: \n more ', 'css:', '', 'css:.card', 'x'.repeat(OBR.REMOVED_RULE_MAX_LEN + 1)]);
+  await OBR.editRemoved('a.example', { add: 'css:.card' });
   expect(rules()).toEqual(['Also: more', 'css:.card']);
   await OBR.saveRemoved('a.example', Array.from({ length: OBR.REMOVED_PER_HOST_MAX + 1 }, (_, i) => 'css:.n' + i));
   expect(rules().length).toBe(OBR.REMOVED_PER_HOST_MAX);
   expect(rules().at(-1)).toBe('css:.n' + OBR.REMOVED_PER_HOST_MAX);
-  await OBR.editRemoved('a.example', () => []);
+  await OBR.saveRemoved('a.example', []);
   expect(rules()).toBeUndefined();
   expect(Object.keys(data.obr_removed)).toEqual([]);
 });
@@ -128,7 +128,7 @@ for (const { key, field, edit, load, prefix, success, failure } of [
       [`site${i}.example`, { [field]: rules, t: 1000 + i }]));
     const { OBR, data } = settingsRealm({ [key]: seed });
 
-    expect(await OBR[edit]('new.example', () => rules, 2000)).toEqual(success(rules));
+    expect(await OBR[edit]('new.example', { replace: rules }, 2000)).toEqual(success(rules));
     expect(Buffer.byteLength(key + JSON.stringify(data[key]), 'utf8')).toBeLessThanOrEqual(7500);
     expect(await OBR[load]('new.example')).toEqual(rules);
     expect(await OBR[load]('site5.example')).toEqual(rules);
@@ -139,7 +139,7 @@ for (const { key, field, edit, load, prefix, success, failure } of [
     const seed = { [key]: { 'kept.example': { [field]: rulesFor(1), t: 1000 } } };
     const realm = settingsRealm(seed);
 
-    expect(await realm.OBR[edit]('new.example', () => rulesFor(14), 2000)).toBe(failure);
+    expect(await realm.OBR[edit]('new.example', { replace: rulesFor(14) }, 2000)).toBe(failure);
     expect(realm.writes).toBe(0);
     expect(realm.data).toEqual(seed);
   });

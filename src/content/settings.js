@@ -392,9 +392,6 @@
    * writes for a private reader. */
   OBR._incognito = OBR._incognito === true;
   const skipPassiveWrite = () => OBR._incognito === true;
-  // Exported so passive writers OUTSIDE this file (e.g. the reader's colophon-impression
-  // counter) gate on the same predicate instead of re-testing the flag by hand.
-  OBR._skipPassiveWrite = skipPassiveWrite;
 
   OBR._debug = false;
   OBR.debugTiming = function (on) {
@@ -1466,8 +1463,15 @@
   // `*://host/*` per image host, the same string as half a rule's pair, so a release here also
   // takes back a ZIP grant for images on that host.
   OBR.releaseRuleChange = function (before, after) {
-    const origins = OBR.releasedOrigins(before, after);
-    return origins.length ? OBR.revokeOrigins(origins) : Promise.resolve(null);
+    if (!OBR.releasedOrigins(before, after).length) return Promise.resolve(null);
+    // A queued edit can re-enable a rule between its removal and this release.
+    // Keep access needed by either the original survivors or the latest rules.
+    return withStorageWrite(async () => {
+      const raw = await readRawSettings();
+      if (!raw) return undefined;
+      const origins = OBR.releasedOrigins(before, after.concat(raw.siteRules));
+      return origins.length ? OBR.revokeOrigins(origins) : null;
+    });
   };
 
   // Migrate the legacy exact-host `sites` map ({host:{mode}}) into `siteRules` on a RAW
@@ -1517,8 +1521,9 @@
   // 'auto': decide per page). Two places call it once the site's grant is held: the service
   // worker, and the permission page on its own Allow. The page is the one that cannot miss it:
   // the worker that asked routinely dies while the prompt is up, and its callback with it.
-  OBR.storeAutoRule = function (host, done) {
-    return OBR.updateSettings((raw) => {
+  OBR.storeAutoRule = function (host, done, stillGranted) {
+    return OBR.updateSettings(async (raw) => {
+      if (stillGranted && !await stillGranted()) return false;
       const prev = raw.siteRules.find((r) => r && r.match === host);
       OBR.upsertSiteRule(raw, host, (prev && prev.mode) || 'auto', { auto: true });
     }).then((saved) => {
@@ -1540,50 +1545,91 @@
     });
   };
 
-  // Read settings merged over defaults (chrome.storage.sync).
-  OBR.loadSettings = function () {
+  // A display can fall back to defaults. A write or permission release must
+  // distinguish an unreadable item (null) from a successful read of no settings.
+  function readRawSettings() {
     return new Promise((resolve) => {
       try {
         chrome.storage.sync.get(OBR.STORAGE_KEY, (data) => {
-          const saved = (data && data[OBR.STORAGE_KEY]) || {};
-          resolve(OBR.migrateSiteRules(Object.assign({}, OBR.DEFAULTS, saved)));
+          if ((chrome.runtime && chrome.runtime.lastError) || !data) return resolve(null);
+          resolve(OBR.migrateSiteRules({ ...data[OBR.STORAGE_KEY] }));
         });
-      } catch (e) {
-        resolve(OBR.migrateSiteRules(Object.assign({}, OBR.DEFAULTS)));
-      }
+      } catch (e) { resolve(null); }
     });
+  }
+  OBR.loadSettings = async () => ({ ...OBR.DEFAULTS, ...await readRawSettings() });
+
+  // Web Locks share an origin. The worker and extension pages hold this one from the
+  // fresh read through the write callback, including a reset across several items.
+  // A content script runs on the site's origin and must relay its edit to the worker.
+  function withStorageWrite(run, failure = false) {
+    if (ownOrigin()) return navigator.locks.request('obr-storage', run).catch(() => failure);
+    if (OBR._hadCtx) return Promise.resolve(failure);
+    // The standalone page harness has no extension. Retain its queue on reinjection.
+    const tail = OBR._storageWrites || Promise.resolve();
+    OBR._storageWrites = tail.then(run).catch(() => failure);
+    return OBR._storageWrites;
+  }
+
+  // Only these data-only operations can arrive from a tab. Never replay a lost
+  // response locally: the worker may already have committed an increment.
+  const pageWrites = new Map();
+  function registerWrite(name, apply, { passive = false, failure = false } = {}) {
+    pageWrites.set(name, { apply, passive });
+    OBR[name] = async (...args) => {
+      if (passive && skipPassiveWrite()) return false;
+      if (!OBR._hadCtx || ownOrigin()) return apply(...args);
+      const reply = await OBR.sendSW({ type: 'obr-storage-write', name, args });
+      return reply?.value ?? failure;
+    };
+  }
+
+  OBR._runStorageWrite = async function ({ name, args }, sender) {
+    const op = pageWrites.get(name);
+    if (!op || !Array.isArray(args) || !sender?.tab || sender.frameId !== 0) return null;
+    if (op.passive && sender.tab.incognito) return false;
+    // A page can set individual preferences. Structured settings (in particular
+    // auto-open rules and their grants) have their own writers.
+    if (name === 'saveSettings' && (!args[0] || Object.keys(args[0]).some((k) =>
+      !Object.hasOwn(OBR.DEFAULTS, k) || typeof OBR.DEFAULTS[k] === 'object'
+      || typeof args[0][k] !== typeof OBR.DEFAULTS[k]))) return false;
+    return op.apply(...args);
   };
 
-  // One queue per script realm, retained when settings.js is reinjected into a live page.
-  // Each synchronous mutation reads fresh RAW state, migrates it, and confirms its write.
-  // Returning false aborts without writing. Separate tabs remain best-effort: their queues
-  // do not share a realm, and chrome.storage offers no cross-context transaction.
-  OBR._settingsWriteChain = OBR._settingsWriteChain || Promise.resolve();
-  OBR.updateSettings = function (mutate) {
-    const run = () => new Promise((resolve) => {
-      try {
-        chrome.storage.sync.get(OBR.STORAGE_KEY, (data) => {
-          try {
-            if ((chrome.runtime && chrome.runtime.lastError) || !data) return resolve(false);
-            const raw = OBR.migrateSiteRules(Object.assign({}, data[OBR.STORAGE_KEY] || {}));
-            if (mutate(raw) === false) return resolve(false);
-            chrome.storage.sync.set({ [OBR.STORAGE_KEY]: raw },
-              () => resolve(!(chrome.runtime && chrome.runtime.lastError)));
-          } catch (e) {
-            resolve(false);
-          }
-        });
-      } catch (e) {
-        resolve(false);
-      }
+  // Keep the lock through the final grant check and write. A mutation can
+  // return false to abort. Never wait for a user prompt inside a mutation.
+  async function writeSettings(mutate) {
+    const raw = await readRawSettings();
+    if (!raw || await mutate(raw) === false) return false;
+    return new Promise((resolve) => {
+      chrome.storage.sync.set({ [OBR.STORAGE_KEY]: raw },
+        () => resolve(!(chrome.runtime && chrome.runtime.lastError)));
     });
-    OBR._settingsWriteChain = OBR._settingsWriteChain.then(run, run);
+  }
+  OBR.updateSettings = function (mutate) {
+    OBR._settingsWriteChain = withStorageWrite(() => writeSettings(mutate));
     return OBR._settingsWriteChain;
   };
 
+  // Capture the rules actually cleared, even if another tab changed them since
+  // Options rendered. A rejected settings write leaves the lists and grants alone.
+  OBR.resetSettings = () => withStorageWrite(async () => {
+    let before;
+    const saved = await writeSettings((raw) => {
+      before = raw.siteRules;
+      for (const key of Object.keys(raw)) delete raw[key];
+    });
+    if (!saved) return null;
+    const cleared = await new Promise((resolve) => {
+      chrome.storage.sync.remove([OBR.PICKS_KEY, OBR.HIDDEN_KEY, OBR.REMOVED_KEY],
+        () => resolve(!chrome.runtime.lastError));
+    });
+    return { before, cleared };
+  }, null);
+
   // Persist only explicit changes over raw saved state, so unset keys still follow DEFAULTS.
   // Migration precedes the partial update, allowing siteRules:[] to deliberately clear rules.
-  OBR.saveSettings = (partial) => OBR.updateSettings((raw) => { Object.assign(raw, partial); });
+  registerWrite('saveSettings', (partial) => OBR.updateSettings((raw) => { Object.assign(raw, partial); }));
 
   /* ---------------------------------------------------------- reading position
    * Per-article reading position so the reader resumes where you left off.
@@ -1638,13 +1684,8 @@
   /* ------------------------------------------------------------------ map stores
    * ONE factory for every LRU-bounded map this extension keeps in chrome.storage
    * (reading positions, saved picks, gallery layout prefs, hidden images, removed pieces):
-   * serialized writes — a chained read-modify-write, so two near-simultaneous saves
-   * can't interleave and drop each other's entries — timestamped entries, and bounds
-   * by entry COUNT and (optionally) serialized BYTES. These used to be hand-copied
-   * near-clones, and the copies DRIFTED: the hidden-images clone shipped without the
-   * byte bound savePick had, a real sync-quota bug — so the shape now lives here
-   * once. (Cross-PROCESS atomicity — two tabs at once — is still best-effort;
-   * chrome.storage offers no lock.)
+   * serialized read-modify-write, timestamped entries, and bounds by entry
+   * COUNT and (optionally) serialized BYTES.
    *   area:     () => storage area, resolved lazily (absent in the test harness)
    *   key:      the single storage item holding the whole map
    *   max:      LRU entry-count bound
@@ -1653,13 +1694,16 @@
    * {…val, t} (val == null deletes k), prunes, resolves TRUE only on a CONFIRMED
    * write / FALSE on failure (quota, unavailable, lastError) · remove(k). */
   function makeMapStore({ area, key, max, maxBytes }) {
-    // A sentinel and a later full injection share the same in-flight writes.
-    const queues = OBR._mapWriteChains || (OBR._mapWriteChains = Object.create(null));
-    const read = (k) => new Promise((resolve) => {
+    const read = (k, missing = null) => new Promise((resolve) => {
       const a = area();
       if (!a || !k) return resolve(null);
-      try { a.get(key, (d) => { const m = (d && d[key]) || {}; resolve(k in m ? m[k] : null); }); }
-      catch (e) { resolve(null); }
+      try {
+        a.get(key, (d) => {
+          if ((chrome.runtime && chrome.runtime.lastError) || !d) return resolve(null);
+          const map = d[key] || {};
+          resolve(k in map ? map[k] : missing);
+        });
+      } catch (e) { resolve(null); }
     });
     const readAll = () => new Promise((resolve) => {
       const a = area();
@@ -1705,9 +1749,7 @@
           });
         } catch (e) { resolve(false); }
       });
-      const chain = queues[key] || Promise.resolve();
-      queues[key] = chain.then(run, run);
-      return queues[key];
+      return withStorageWrite(run);
     };
     const write = (k, val, now) => update(k, () => val, now);
     return { read, readAll, write, update, remove: (k) => write(k, null) };
@@ -1727,37 +1769,34 @@
   // (`ms`, `fin`), which a replace-write would silently drop. `pageKey` fingerprints the
   // paragraph at the top of the page (reader.js pageSpot), stored as `p` so the next open can
   // tell whether the page has moved since.
-  OBR.savePosition = function (key, fraction, now, pageKey) {
-    if (skipPassiveWrite()) return Promise.resolve(false); // incognito: no reading trace on disk
-    if (!key || typeof fraction !== 'number') return Promise.resolve(false);
+  registerWrite('savePosition', (key, fraction, now, pageKey) => {
+    if (!key || typeof fraction !== 'number') return false;
     const f = Math.max(0, Math.min(1, fraction));
     // Always rewritten, even to nothing: a stale `p` could later match a page that has moved.
     return positionsStore.update(key, (e) => Object.assign({}, e, { f, p: pageKey || undefined }), now);
-  };
+  }, { passive: true });
 
   // Add a session's active reading time to the article's entry. Capped per article (24h)
   // as a sanity backstop — the caller already pauses on tab-hide and caps idle gaps.
-  OBR.addReadingTime = function (key, deltaMs, now) {
-    if (skipPassiveWrite()) return Promise.resolve(false); // incognito: no reading trace on disk
-    if (!key || !(deltaMs > 0)) return Promise.resolve(false);
+  registerWrite('addReadingTime', (key, deltaMs, now) => {
+    if (!key || !(deltaMs > 0)) return false;
     return positionsStore.update(key,
       (e) => Object.assign({}, e, { ms: Math.min((e.ms || 0) + Math.round(deltaMs), 86400000) }), now);
-  };
+  }, { passive: true });
 
-  // Mark the article as finished (reached its last content page). Resolves TRUE only when
-  // the flag was NEWLY set — decided atomically inside the store's serialized
-  // read-modify-write, so the caller can gate the lifetime "articles finished" bump on the
-  // STORED flag. The reader's in-memory copy can be stale (e.g. "Use full page" rebuilds
-  // its per-article state), and trusting it would double-count.
-  OBR.markPositionFinished = function (key, now) {
-    if (skipPassiveWrite()) return Promise.resolve(false); // incognito: no reading trace on disk
-    if (!key) return Promise.resolve(false);
+  // Only the first confirmed finish counts. Complete the lifetime increment here
+  // because the reader may close before the worker's reply reaches it.
+  registerWrite('markPositionFinished', async (key, now) => {
+    if (!key) return false;
     let fresh = false;
-    return positionsStore.update(key, (e) => {
+    const saved = await positionsStore.update(key, (e) => {
       fresh = !e.fin;
       return Object.assign({}, e, { fin: 1 });
-    }, now).then((ok) => !!ok && fresh);
-  };
+    }, now);
+    if (!saved || !fresh) return false;
+    await OBR.bumpLifetime({ articles: 1 });
+    return true;
+  }, { passive: true });
 
   /* --------------------------------------------------------------- saved picks
    * Per-site "read THIS block" override — the result of the ⌖ element picker. A
@@ -1784,12 +1823,12 @@
 
   // Resolves to TRUE on a confirmed write, FALSE on any failure (quota, unavailable,
   // lastError) — so callers can tell the user instead of falsely reporting "saved".
-  OBR.savePick = function (host, sel, now) {
-    if (!host || !sel) return Promise.resolve(false);
+  registerWrite('savePick', (host, sel, now) => {
+    if (!host || !sel) return false;
     return picksStore.write(host, { sel: String(sel) }, now);
-  };
+  });
 
-  OBR.clearPick = (host) => (host ? picksStore.remove(host) : Promise.resolve(false));
+  registerWrite('clearPick', (host) => (host ? picksStore.remove(host) : false));
 
   /* --------------------------------------------------------- gallery layout prefs
    * Per-site memory of the image-gallery LAYOUT (Wall masonry vs Ordered row-major) and
@@ -1812,10 +1851,10 @@
 
   // Persist { ordered, cols } for `host`, LRU-pruning to GALLERY_MAX entries. Resolves TRUE
   // on a confirmed write, FALSE on any failure.
-  OBR.saveGalleryPref = function (host, pref, now) {
-    if (!host || !pref) return Promise.resolve(false);
+  registerWrite('saveGalleryPref', (host, pref, now) => {
+    if (!host || !pref) return false;
     return galleryStore.write(host, { ordered: !!pref.ordered, cols: typeof pref.cols === 'number' ? pref.cols : 2 }, now);
-  };
+  });
 
   /* --------------------------------------------------------- hidden images
    * Per-site image filter: a list of URL glob patterns whose matches the gallery drops
@@ -1881,9 +1920,9 @@
 
   const hiddenStore = makeMapStore({ area: syncArea, key: OBR.HIDDEN_KEY, max: OBR.HIDDEN_HOSTS_MAX, maxBytes: OBR.HIDDEN_MAX_BYTES });
 
-  // Read the hidden-pattern list for `host` (a fresh array copy), or [] when none.
+  // Unhide must distinguish a failed read (null) from a site with no rules ([]).
   const hiddenRules = (e) => (e && Array.isArray(e.p) ? e.p.slice() : []);
-  OBR.loadHidden = (host) => hiddenStore.read(host).then(hiddenRules);
+  OBR.loadHidden = (host) => hiddenStore.read(host, {}).then((entry) => entry && hiddenRules(entry));
 
   // The whole hidden map { host: [pattern,...] } — for the Options list view.
   OBR.loadHiddenMap = () => hiddenStore.readAll().then((map) => {
@@ -1892,14 +1931,22 @@
     return out;
   });
 
+  // Apply the change to the latest list. A full replacement belongs to an
+  // explicit list save, such as the text area in Options.
+  function applyRuleEdit(rules, edit) {
+    if (Array.isArray(edit.replace)) return edit.replace;
+    if (Array.isArray(edit.remove)) return rules.filter((r) => !edit.remove.includes(r));
+    return rules.concat(edit.add);
+  }
+
   // Apply one edit to the current list, even if Options or another gallery changed it.
   // Return the confirmed list, or null on failure. Truncating would report a successful
   // Hide or Unhide while dropping a new rule or evicting one the user still needs.
-  OBR.editHidden = async function (host, edit, now) {
+  registerWrite('editHidden', async (host, edit, now) => {
     if (!host) return null;
     const clean = [];
     const saved = await hiddenStore.update(host, (entry) => {
-      for (const p of edit(hiddenRules(entry))) {
+      for (const p of applyRuleEdit(hiddenRules(entry), edit)) {
         const s = String(p || '').trim();
         if (s.length > OBR.HIDDEN_PAT_MAX_LEN) return false;
         if (s && !clean.includes(s)) clean.push(s);
@@ -1908,8 +1955,8 @@
       return clean.length ? { p: clean } : null;
     }, now);
     return saved ? clean : null;
-  };
-  OBR.saveHidden = (host, pats, now) => OBR.editHidden(host, () => pats || [], now).then(Boolean);
+  }, { failure: null });
+  OBR.saveHidden = (host, pats, now) => OBR.editHidden(host, { replace: pats || [] }, now).then(Boolean);
 
   /* ------------------------------------------------- pieces removed from articles
    * Per-site rules for the pieces the reader leaves out of an article (the ⊘ Remove result).
@@ -1952,18 +1999,17 @@
 
   // `edit` the list for `host` as stored now: another tab may have added a rule since this page read
   // it. An empty list removes the site. TRUE on a confirmed write.
-  OBR.editRemoved = (host, edit, now) => (host
-    ? removedStore.update(host, (e) => removedEntry(edit(removedRules(e))), now) : Promise.resolve(false));
-  OBR.saveRemoved = (host, rules, now) => OBR.editRemoved(host, () => rules, now); // the whole list
+  registerWrite('editRemoved', (host, edit, now) => (host
+    ? removedStore.update(host, (e) => removedEntry(applyRuleEdit(removedRules(e), edit)), now) : false));
+  OBR.saveRemoved = (host, rules, now) => OBR.editRemoved(host, { replace: rules }, now);
 
   /* ------------------------------------------------- single-object stores
    * One tiny JSON object per storage item (reading totals, usage counters, engagement
-   * state), read-modify-write serialized on a chain like makeMapStore — same rationale:
+   * state), read-modify-write serialized like makeMapStore — same rationale:
    * two near-simultaneous patches must not interleave and drop each other's fields.
    * patch() takes an object (shallow-merged) or a function (prev -> next); resolves the
    * UPDATED object on a confirmed write, null on failure. All best-effort. */
   function makeObjStore(area, key) {
-    let chain = Promise.resolve();
     const load = () => new Promise((resolve) => {
       const a = area();
       if (!a) return resolve({});
@@ -1976,18 +2022,18 @@
         try {
           a.get(key, (d) => {
             // A failed read is not an empty object: patching it would reset the stored totals.
-            if (globalThis.chrome && chrome.runtime && chrome.runtime.lastError) return resolve(null);
-            const prev = (d && d[key]) || {};
-            const next = typeof p === 'function' ? p(prev) : Object.assign({}, prev, p);
             try {
+              if ((chrome.runtime && chrome.runtime.lastError) || !d) return resolve(null);
+              const prev = d[key] || {};
+              const next = typeof p === 'function' ? p(prev) : Object.assign({}, prev, p);
+              if (!next) return resolve(null);
               a.set({ [key]: next },
                 () => resolve((globalThis.chrome && chrome.runtime && chrome.runtime.lastError) ? null : next));
             } catch (e) { resolve(null); }
           });
         } catch (e) { resolve(null); }
       });
-      chain = chain.then(run, run);
-      return chain;
+      return withStorageWrite(run, null);
     };
     return { load, patch };
   }
@@ -2011,22 +2057,25 @@
   const lifetimeStore = makeObjStore(localArea, OBR.LIFETIME_KEY);
   OBR.loadLifetime = lifetimeStore.load;
   // Add deltas to the device totals: { articles?, ms? }.
-  OBR.bumpLifetime = (delta) => skipPassiveWrite() ? Promise.resolve(false) : lifetimeStore.patch((p) => ({
+  registerWrite('bumpLifetime', (delta) => lifetimeStore.patch((p) => ({
     articles: (p.articles || 0) + ((delta && delta.articles) || 0),
     ms: (p.ms || 0) + ((delta && delta.ms) || 0),
-  }));
+  })), { passive: true, failure: null });
 
   const usageStore = makeObjStore(localArea, OBR.USAGE_KEY);
   OBR.loadUsage = usageStore.load;
   // Count one reader/gallery open; `days` counts DISTINCT days (regularity signal).
-  OBR.bumpUsage = (now) => skipPassiveWrite() ? Promise.resolve(false) : usageStore.patch((p) => {
+  registerWrite('bumpUsage', (now) => usageStore.patch((p) => {
     const day = new Date(typeof now === 'number' ? now : Date.now()).toISOString().slice(0, 10);
     return { opens: (p.opens || 0) + 1, days: (p.days || 0) + (day === p.lastDay ? 0 : 1), lastDay: day };
-  });
+  }), { passive: true, failure: null });
 
   const engageStore = makeObjStore(syncArea, OBR.ENGAGE_KEY);
   OBR.loadEngage = engageStore.load;
-  OBR.saveEngage = engageStore.patch;
+  registerWrite('markEngageDone', () => engageStore.patch({ done: true }), { failure: null });
+  registerWrite('noteColophon', () => engageStore.patch((p) => ({
+    ...p, colSeen: (p.colSeen || 0) + 1,
+  })), { passive: true, failure: null });
 
   OBR.ENGAGE_MIN_OPENS = 5;                        // chip: only after real, repeated use...
   OBR.ENGAGE_MIN_DAYS = 2;                         // ...across at least two distinct days
@@ -2201,9 +2250,9 @@
   };
 
   // Read-modify-write over the stored map, so a site set from another tab is never lost.
-  OBR.saveSiteFont = function (host, entry) {
+  registerWrite('saveSiteFont', (host, entry) => {
     return OBR.updateSettings((raw) => { raw.siteFonts = OBR.withSiteFont(raw.siteFonts, host, entry); });
-  };
+  });
 
   // Your fonts as stored, cleaned: usable entries only, no repeats, at most FONT_LIST_MAX.
   // A missing list is the default one; an empty list stays empty (Aa then offers just the
@@ -2264,20 +2313,12 @@
   // call permissions.remove, so doing it in-page would clear `auto` while KEEPING the site
   // grant — the chip and the context menu share the verb "Stop auto-opening", and they must
   // not differ in what happens to the permission. The SW's stopAutoOpen owns both halves.
-  // Falls back to the local write when messaging is unavailable (the test harness), which is
-  // the old behaviour: flag cleared, grant kept.
-  OBR._stopAutoHere = function () {
+  // Only the standalone harness has a local store without an extension worker.
+  OBR._stopAutoHere = async function () {
     const url = location.href;
-    const local = () => OBR.stopAutoRule(url, OBR.updateSettings);
-    return new Promise((resolve) => {
-      try {
-        if (!globalThis.chrome?.runtime?.sendMessage) return resolve(local());
-        chrome.runtime.sendMessage({ type: 'obr-stop-auto' }, (resp) => {
-          if (chrome.runtime.lastError || !resp) return resolve(local()); // SW asleep/absent
-          resolve(resp.ok === null ? null : !!resp.ok);
-        });
-      } catch (e) { resolve(local()); }
-    });
+    const resp = await OBR.sendSW({ type: 'obr-stop-auto' });
+    if (!resp && !OBR._hadCtx) return OBR.stopAutoRule(url, OBR.updateSettings);
+    return resp?.ok === null ? null : !!resp?.ok;
   };
 
   // Transient auto-open status chip, in its OWN tiny shadow host so it rides above
@@ -2384,7 +2425,7 @@
       const chip = document.createElement('div');
       chip.className = 'chip';
       const gone = () => { clearTimeout(engageChipTimer); el.remove(); };
-      const done = () => { try { OBR.saveEngage({ done: true }); } catch (e) { /* */ } };
+      const done = () => OBR.markEngageDone();
       const msg = document.createElement('span');
       msg.className = 'msg';
       msg.textContent = OBR.t('colophonAsk');
@@ -2443,25 +2484,19 @@
     } catch (e) { /* best-effort — never break a close over it */ }
   };
 
-  // The one entry point: called on user-initiated closes (reader + gallery). Loads the
-  // counters, applies the pure policy, records the ask BEFORE showing (an ignored ask
-  // must still count toward the cap, or an ignoring user would be asked forever).
-  OBR._maybeEngageAsk = function (now) {
-    // Incognito: suppress the ask ENTIRELY. Gating only the write would show the chip and
-    // never record it, so it would reappear on every close; and obr_engage is SYNC storage,
-    // so recording it would push incognito-derived state to every device the user owns.
-    if (skipPassiveWrite()) return Promise.resolve(false);
+  // Two tabs may close together. Check the cap and the gap against the same
+  // stored value we increment, so only one can claim this ask.
+  registerWrite('claimEngageAsk', async (ts) => {
+    const usage = await OBR.loadUsage();
+    return !!await engageStore.patch((p) => OBR._shouldAskEngage(usage, p, ts)
+      ? { ...p, asks: (p.asks || 0) + 1, lastAsk: ts } : null);
+  }, { passive: true });
+
+  // An ignored ask must count toward the cap. Incognito claims nothing and shows nothing.
+  OBR._maybeEngageAsk = async function (now) {
     const ts = typeof now === 'number' ? now : Date.now();
-    try {
-      return Promise.all([OBR.loadUsage(), OBR.loadEngage()]).then(([usage, engage]) => {
-        if (!OBR._shouldAskEngage(usage, engage, ts)) return false;
-        // Function-form patch: increment against the STORED counter inside the serialized
-        // write — the snapshot above is only for the gate, and another surface/device may
-        // have recorded an ask meanwhile.
-        return Promise.resolve(OBR.saveEngage((p) => Object.assign({}, p,
-          { asks: (p.asks || 0) + 1, lastAsk: ts })))
-          .then(() => { OBR._showEngageChip(); return true; });
-      });
-    } catch (e) { return Promise.resolve(false); }
+    if (!await OBR.claimEngageAsk(ts)) return false;
+    OBR._showEngageChip();
+    return true;
   };
 })();

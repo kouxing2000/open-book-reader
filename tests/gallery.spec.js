@@ -3079,6 +3079,44 @@ test.describe('gallery image filter', () => {
     expect(await page.evaluate(() => globalThis.OBR._galleryHiddenPatterns().length)).toBe(1);
   });
 
+  test('Unhide survives a close, removes new matches and keeps unrelated edits from another tab', async ({ page }) => {
+    const url = await addServedImg(page);
+    await openGallery(page);
+    await page.evaluate(async (url) => {
+      const pattern = OBR.hiddenTarget(url);
+      await OBR._galleryHide(pattern);
+      await OBR.saveHidden(OBR.normalizeHost(location.href), [pattern, 'css:#served-img', 'css:.other']);
+      OBR._galleryRevealHidden(true);
+      const read = OBR.loadHidden;
+      OBR.loadHidden = (host) => new Promise((resolve) => {
+        OBR.loadHidden = read;
+        window.finishRead = () => resolve(read(host));
+      });
+    }, url);
+    await clickInGallery(page, '.tile.tile-is-hidden .tile-unhide');
+    await page.evaluate(() => { OBR.closeGallery(); window.finishRead(); });
+    await expect.poll(() => page.evaluate(() => OBR.loadHidden(OBR.normalizeHost(location.href)))).toEqual(['css:.other']);
+  });
+
+  test('a failed read while matching Unhide leaves the filter in place and reports the failure', async ({ page }) => {
+    const url = await addServedImg(page);
+    await openGallery(page);
+    await page.evaluate(async (url) => {
+      await OBR._galleryHide(OBR.hiddenTarget(url));
+      OBR._galleryRevealHidden(true);
+      const sync = chrome.storage.sync;
+      const read = sync.get;
+      sync.get = (key, cb) => {
+        if (key !== OBR.HIDDEN_KEY) return read(key, cb);
+        sync.get = read;
+        cb(undefined);
+      };
+    }, url);
+    await clickInGallery(page, '.tile.tile-is-hidden .tile-unhide');
+    await expect.poll(() => galleryState(page).then((s) => s.status)).toBe("Couldn't save — try again");
+    expect(await page.evaluate(() => OBR.loadHidden(OBR.normalizeHost(location.href)))).toEqual([new URL(url).hostname + '/pic.png']);
+  });
+
   test('a hidden image stays hidden across a reopen (per-site memory)', async ({ page }) => {
     const url = await addServedImg(page);
     await openGallery(page);

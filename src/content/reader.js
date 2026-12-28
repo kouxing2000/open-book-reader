@@ -3036,7 +3036,7 @@
     cuts = cuts.concat(cut);
     at.article = article;
     if (cut.rule) {
-      saveRules((rules) => rules.concat(cut.rule)).then((ok) => {
+      saveRules({ add: cut.rule }).then((ok) => {
         if (ok) return;
         if (cutting === at) at.unsaved = true; else flashStatus(OBR.t('readerCutSaveFailed'));
       });
@@ -3095,7 +3095,7 @@
   function dropCut(cut) {
     cuts = cuts.filter((c) => c !== cut);
     if (cut.rule) {
-      saveRules((rules) => rules.filter((r) => r !== cut.rule))
+      saveRules({ remove: [cut.rule] })
         .then((ok) => { if (!ok) flashStatus(OBR.t('readerCutSaveFailed')); });
     }
     recut();
@@ -3620,7 +3620,7 @@
   // everywhere, forever (synced). The stats page itself is unaffected.
   function persistAskDone() {
     engageState = Object.assign({}, engageState, { done: true });
-    if (OBR.saveEngage) OBR.saveEngage({ done: true });
+    OBR.markEngageDone();
   }
 
   function recordAskDone() {
@@ -3920,7 +3920,6 @@
       priorFin = true;
       OBR.markPositionFinished(reading.key).then((newlyFinished) => {
         if (!newlyFinished) return; // finished before, in some earlier session or path
-        if (OBR.bumpLifetime) OBR.bumpLifetime({ articles: 1 });
         if (lifetimeStats) lifetimeStats.articles = (lifetimeStats.articles || 0) + 1;
         updateColophonContent(); // the lifetime line may already be on screen — refresh it
       });
@@ -3949,14 +3948,7 @@
       colSeenThisOpen = true;
       engageState = Object.assign({}, engageState,
         { colSeen: ((engageState && engageState.colSeen) || 0) + 1 });
-      // Function-form patch: increment against the STORED counter — obr_engage is synced,
-      // and another device may have advanced it since this session's snapshot loaded.
-      // PASSIVE impression counter, and a load-bearing one: a single colSeen permanently
-      // retires the engagement chip (settings.js _shouldAskEngage) and obr_engage is SYNC, so
-      // recording one incognito read would silently burn that channel on every device forever.
-      if (OBR.saveEngage && !(OBR._skipPassiveWrite && OBR._skipPassiveWrite())) {
-        OBR.saveEngage((p) => Object.assign({}, p, { colSeen: (p.colSeen || 0) + 1 }));
-      }
+      OBR.noteColophon();
     }
   }
 

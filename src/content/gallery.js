@@ -544,7 +544,7 @@
     const h = OBR.normalizeHost ? OBR.normalizeHost(location.href) : '';
     const gen = openGen;
     return (OBR.loadHidden ? OBR.loadHidden(h) : Promise.resolve([]))
-      .catch(() => []).then((p) => { if (gen === openGen && !active) hiddenPatterns = p; });
+      .catch(() => []).then((p) => { if (gen === openGen && !active) hiddenPatterns = p || []; });
   }
   OBR._loadImageFilter = loadImageFilter;
 
@@ -2132,8 +2132,14 @@
   function hideMenuOpen() { return !!hideMenuEl && hideMenuEl.style.display === 'block'; }
   // The visible filter and its Undo belong to the gallery that started the save.
   async function persistHidden(edit, added) {
-    const gen = openGen;
-    const saved = await OBR.editHidden(galleryHost, edit);
+    const gen = openGen, site = galleryHost;
+    // Only the page can match live elements. Include matching rules added in
+    // another tab and send just the matches, so unrelated additions survive.
+    if (typeof edit.remove === 'function') {
+      const rules = await OBR.loadHidden(site);
+      edit = rules && { remove: rules.filter(edit.remove) };
+    }
+    const saved = edit && await OBR.editHidden(site, edit);
     if (!active || gen !== openGen) return;
     if (!saved) {
       setStatus(OBR.t('optSaveFailed'));
@@ -2154,11 +2160,11 @@
   }
   function applyHide(pattern) {
     if (!pattern) return;
-    return persistHidden((rules) => rules.concat(pattern), pattern);
+    return persistHidden({ add: pattern }, pattern);
   }
   function undoLastHide() {
     const pattern = lastHide;
-    if (pattern) return persistHidden((rules) => rules.filter((p) => p !== pattern));
+    if (pattern) return persistHidden({ remove: [pattern] });
   }
   // Un-hide a specific revealed image. Auto-hidden (avatar filter) → store a per-image '+'
   // allow entry; manual hides → drop every stored pattern that matches it (usually one) —
@@ -2167,15 +2173,15 @@
     if (im.auto) {
       const t = OBR.hiddenTarget && OBR.hiddenTarget(im.url);
       if (!t) return; // no stable key to allow (data: avatar) — the Options toggle remains
-      return persistHidden((rules) => rules.concat('+' + t));
+      return persistHidden({ add: '+' + t });
     }
     const imgEl = findImgFor(im.url);
-    return persistHidden((rules) => rules.filter((p) => {
-      if (typeof p === 'string' && p.startsWith('css:')) return !(imgEl && matchesCssHidden(imgEl, [p.slice(4)]));
-      if (typeof p === 'string' && p.startsWith('+')) return true; // allows are unhide state — keep
-      if (!OBR.urlMatchesHidden) return true;
-      return !(OBR.urlMatchesHidden(im.url, [p]) || (imgEl && loadedAs(imgEl).some((u) => OBR.urlMatchesHidden(u, [p]))));
-    }));
+    const remove = (p) => {
+      if (typeof p === 'string' && p.startsWith('css:')) return imgEl && matchesCssHidden(imgEl, [p.slice(4)]);
+      if (typeof p === 'string' && p.startsWith('+')) return false;
+      return OBR.urlMatchesHidden(im.url, [p]) || (imgEl && loadedAs(imgEl).some((u) => OBR.urlMatchesHidden(u, [p])));
+    };
+    return persistHidden({ remove });
   }
   function toggleReveal() { revealHidden = !revealHidden; refreshFilter(); }
   function updateHiddenToggle() {

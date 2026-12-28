@@ -762,10 +762,28 @@ function enableAutoOpen(host, tab, owner = { tabId: tab?.id }) {
     await syncSentinelRegistration(); // storage.onChanged also fires, but be explicit + ordered
     injectSentinelNow(tab && tab.id);
   };
+  // A rule release can be in progress when we see a grant. Recheck inside
+  // the write, watching for navigation even while waiting for the lock.
+  const saveIfHeld = () => {
+    permChecks.add(owner);
+    watchPermOwners();
+    let held;
+    const stillGranted = async () => {
+      held = await readPermission({ origins });
+      return held && permChecks.has(owner);
+    };
+    OBR.storeAutoRule(host, (saved) => {
+      const live = permChecks.delete(owner);
+      watchPermOwners();
+      if (!live) return;
+      if (held === false) ask();
+      else finish(saved);
+    }, stillGranted);
+  };
   const ask = () => requestPerm({ origins, reason: 'auto-open', host }, (granted, prompted) => {
     if (!granted) return;
     if (!(prompted && prompted.reason === 'auto-open' && prompted.host === host)) {
-      return void OBR.storeAutoRule(host, finish);
+      return saveIfHeld();
     }
     chrome.storage.sync.get(OBR.STORAGE_KEY, (data) => {
       if (chrome.runtime.lastError) return;
@@ -776,7 +794,7 @@ function enableAutoOpen(host, tab, owner = { tabId: tab?.id }) {
   // Share choices already checked the article's grant before reaching here.
   if (owner.share) ask();
   else checkPerm({ origins }, owner, (has) => {
-    if (has) OBR.storeAutoRule(host, finish);
+    if (has) saveIfHeld();
     else if (has === false) ask();
   });
   return true;
@@ -1281,19 +1299,24 @@ function requestPerm(need, cb, owner) {
   openPermPopup();
 }
 
+function readPermission(need) {
+  return new Promise((resolve) => {
+    try {
+      chrome.permissions.contains(permsOnly(need), (has) => resolve(chrome.runtime.lastError ? null : has));
+    } catch (e) { resolve(null); }
+  });
+}
+
 // The tab can leave even before the first grant read returns. Keep the same
 // request identity from that read through the queue and window creation.
 function checkPerm(need, owner, cb) {
   permChecks.add(owner);
   watchPermOwners();
-  const finish = (has) => {
+  readPermission(need).then((has) => {
     const live = permChecks.delete(owner);
     cb(live ? has : null);
     watchPermOwners();
-  };
-  try {
-    chrome.permissions.contains(need, (has) => finish(chrome.runtime.lastError ? null : has));
-  } catch (e) { finish(null); }
+  });
 }
 
 // Watch only while a request is live. A new document in the same tab does
@@ -1340,11 +1363,7 @@ async function resolveWaiters(shown = true) {
   resolvingPerms = true;
   const batch = [...permWaiters];
   const prompted = batch[0].need;
-  const held = await Promise.all(batch.map(({ need }) => new Promise((resolve) => {
-    try {
-      chrome.permissions.contains(permsOnly(need), (has) => resolve(chrome.runtime.lastError ? null : has));
-    } catch (e) { resolve(null); }
-  })));
+  const held = await Promise.all(batch.map(({ need }) => readPermission(need)));
   resolvingPerms = false;
   batch.forEach((w, i) => {
     if (held[i] === false && !samePrompt(w.need, prompted)) return;
@@ -1486,6 +1505,12 @@ function openShared(url, tab, sendResponse) {
 
 function handleMessage(msg, _sender, sendResponse) {
   if (!msg || typeof msg.type !== 'string') return;
+
+  if (msg.type === 'obr-storage-write') {
+    OBR._runStorageWrite(msg, _sender).then(
+      (value) => sendResponse({ value }), () => sendResponse(null));
+    return true;
+  }
 
   // The permission page reports its result; re-evaluate everything waiting.
   // Respond so the page's close() is driven by a real reply, not a closed channel.

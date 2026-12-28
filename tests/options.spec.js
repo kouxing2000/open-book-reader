@@ -667,6 +667,30 @@ test('reset to defaults hands back the site access its auto-open rules used', as
   await expect.poll(() => page.evaluate(() => window.__granted)).toEqual(['*://plain.test/*']);
 });
 
+test('reset retains access for a rule re-enabled from another tab during the clear', async ({
+  page, extensionId, serviceWorker,
+}) => {
+  const shared = ['*://shared.test/*', '*://www.shared.test/*'];
+  await stubGrants(page, [...shared, '*://old.test/*', '*://www.old.test/*']);
+  await page.goto(optionsUrl(extensionId));
+  await page.evaluate(async () => {
+    await OBR.storeAutoRule('shared.test');
+    await OBR.storeAutoRule('old.test');
+    const sync = chrome.storage.sync;
+    const remove = sync.remove.bind(sync);
+    sync.remove = (keys, done) => { window.finishClear = () => remove(keys, done); };
+  });
+  await expect(page.locator('.site-row')).toHaveCount(2);
+  await page.locator('#reset').click();
+  await page.waitForFunction(() => !!window.finishClear);
+  await serviceWorker.evaluate(() => { globalThis.enabled = OBR.storeAutoRule('shared.test'); });
+  await page.evaluate(() => window.finishClear());
+  expect(await serviceWorker.evaluate(() => globalThis.enabled)).toBe(true);
+  await expect(page.locator('.site-row')).toHaveCount(1);
+  // The unrelated site's pair going away proves the release has run.
+  await expect.poll(() => page.evaluate(() => window.__granted)).toEqual(shared);
+});
+
 test('the Auto-open checkbox asks for the site permission — grant, uncheck, and deny paths', async ({ page, extensionId }) => {
   await page.goto(optionsUrl(extensionId));
   // Stub the permission prompt: a real permissions.request pops a native dialog headless
