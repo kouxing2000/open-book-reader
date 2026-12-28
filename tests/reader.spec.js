@@ -8,7 +8,7 @@
 
 import fs from 'node:fs';
 import { test, expect } from './fixtures.js';
-import { gotoArticle, gotoPictureArticle, gotoWrongContent, gotoThinPage, gotoTallFigures, gotoFixture, injectReader, injectAll, openReader, readState, clickInReader, clickReaderAction, readStatus, clickStatusAction, holdReaderChrome, seedSettings, readerPicture, turnToPicture, zoomViewer, READER_JS } from './helpers.js';
+import { preparePageOverflow, pageOverflow, gotoArticle, gotoPictureArticle, gotoWrongContent, gotoThinPage, gotoTallFigures, gotoFixture, injectReader, injectAll, openReader, readState, clickInReader, clickReaderAction, readStatus, clickStatusAction, holdReaderChrome, seedSettings, readerPicture, turnToPicture, zoomViewer, READER_JS } from './helpers.js';
 
 test.beforeEach(async ({ page }) => {
   await gotoArticle(page);
@@ -1769,6 +1769,56 @@ test('a settings read that finishes after close preserves the saved position', a
   expect(await storedFraction(page)).toBeCloseTo(fraction, 5);
 });
 
+test('Pick, Escape and reader close preserve the page scroll and inline overflow', async ({ page }) => {
+  const original = await preparePageOverflow(page);
+  await openReader(page);
+  const locked = () => page.evaluate(() => {
+    const { overflowX, overflowY } = getComputedStyle(document.documentElement);
+    return [overflowX, overflowY];
+  });
+  expect(await locked()).toEqual(['hidden', 'hidden']);
+  await clickReaderAction(page, 'pick');
+  await expect(page.locator('#obr-pick-host .obr-pickbar')).toBeVisible();
+  expect(await pageOverflow(page)).toEqual(original);
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#obr-host .obr-overlay')).toBeVisible();
+  expect(await locked()).toEqual(['hidden', 'hidden']);
+  await page.evaluate(() => OBR.close());
+  expect(await pageOverflow(page)).toEqual(original);
+
+  await openReader(page);
+  await page.evaluate(() => document.documentElement.style.setProperty('overflow-x', 'auto', 'important'));
+  await page.evaluate(() => OBR.close());
+  expect(await pageOverflow(page)).toEqual({ ...original, computed: 'auto', overflow: [['auto', 'important'], ['auto', '']] });
+});
+
+for (const legacy of [false, true]) {
+  test('a variable-based overflow survives repeated opens and a page edit to one axis' + (legacy ? ' without logical overflow' : ''), async ({ page }) => {
+    if (legacy) await page.evaluate(() => {
+      const supports = CSS.supports.bind(CSS);
+      CSS.supports = (name, value) => name !== 'overflow-block' && supports(name, value);
+    });
+    const state = await page.evaluate(async () => {
+      const root = document.documentElement, style = root.style;
+      style.setProperty('--mode', 'scroll auto');
+      style.setProperty('overflow', 'var(--mode)', 'important');
+      await OBR.open();
+      OBR.close();
+      const unchanged = [style.overflow, style.getPropertyPriority('overflow')];
+      await OBR.open();
+      style.setProperty('overflow-x', 'hidden', 'important');
+      OBR.close();
+      await OBR.open(); // the mixed declaration now has an empty overflow-y in CSSOM
+      OBR.close();
+      style.setProperty('--mode', 'auto scroll');
+      return { unchanged, edited: [style.overflowX, style.getPropertyPriority('overflow-x'), getComputedStyle(root).overflowY] };
+    });
+    expect(state.unchanged).toEqual(['var(--mode)', 'important']);
+    expect(state.edited).toEqual(['hidden', 'important', 'scroll']);
+  });
+}
+
 test('closing after turning pages scrolls the page to the paragraph the reader is on', async ({ page }) => {
   await gotoFixture(page, 'long-article.html');
   await injectReader(page);
@@ -2617,11 +2667,11 @@ test('shows an estimated reading time for the article', async ({ page }) => {
 test('Escape closes the reader and restores the page', async ({ page }) => {
   await openReader(page);
   expect((await readState(page)).hostDisplay).not.toBe('none');
-  expect(await page.evaluate(() => document.documentElement.style.overflow)).toBe('hidden');
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflow)).toBe('hidden');
 
   await page.keyboard.press('Escape');
   expect((await readState(page)).hostDisplay).toBe('none');
-  expect(await page.evaluate(() => document.documentElement.style.overflow)).toBe('');
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflow)).toBe('visible');
 });
 
 test('OBR.toggle() opens, closes, and reopens', async ({ page }) => {
@@ -3699,6 +3749,7 @@ test.describe('content override', () => {
     });
     await page.reload();
     await injectReader(page);
+    const original = await preparePageOverflow(page);
     await page.evaluate(() => globalThis.OBR.open());
     await expect.poll(() => page.evaluate(() => !!globalThis.OBR._diagReader().active)).toBe(true);
     // Positive landmark: it really did open, so the assertions below measure the reload and not
@@ -3713,7 +3764,6 @@ test.describe('content override', () => {
       return {
         dead: before,
         hostGone: !document.getElementById('obr-host'),         // retired, not left on screen
-        scrollUnlocked: document.documentElement.style.overflow === '',
         notice: notice && notice.shadowRoot ? notice.shadowRoot.querySelector('.msg').textContent : '',
         acts: notice && notice.shadowRoot
           ? Array.from(notice.shadowRoot.querySelectorAll('button')).map((b) => b.textContent) : [],
@@ -3721,7 +3771,7 @@ test.describe('content override', () => {
     });
     expect(r.dead).toBe(true);
     expect(r.hostGone).toBe(true);
-    expect(r.scrollUnlocked).toBe(true);
+    expect(await pageOverflow(page)).toEqual(original);
     // Localized, because the strings were snapshotted at load while the context was alive —
     // OBR.t cannot run any more, so a banner resolved on demand would show raw keys.
     expect(r.notice).toContain('was updated');
@@ -3755,17 +3805,17 @@ test.describe('content override', () => {
     const retired = await page.evaluate(() => ({
       readerPresent: !!document.getElementById('obr-host'),
       pickerPresent: !!document.getElementById('obr-pick-host'),
-      overflow: document.documentElement.style.overflow,
+      overflow: getComputedStyle(document.documentElement).overflow,
       active: OBR._diagReader().active,
     }));
     await page.keyboard.press('Escape');
     const afterEscape = await page.evaluate(() => ({
       readerPresent: !!document.getElementById('obr-host'),
       pickerPresent: !!document.getElementById('obr-pick-host'),
-      overflow: document.documentElement.style.overflow,
+      overflow: getComputedStyle(document.documentElement).overflow,
       active: OBR._diagReader().active,
     }));
-    const released = { readerPresent: false, pickerPresent: false, overflow: '', active: false };
+    const released = { readerPresent: false, pickerPresent: false, overflow: 'visible', active: false };
     expect({ retired, afterEscape }).toEqual({ retired: released, afterEscape: released });
     await page.locator('#after-retire').click();
     expect(await page.evaluate(() => window.__pageClicks)).toBe(1);
@@ -3793,17 +3843,17 @@ test.describe('content override', () => {
       delete chrome.runtime.id;                        // the extension reload
       document.getElementById('obr-host').click();     // first retire → banner
       const first = { host: !!document.getElementById('obr-host'),
-                      overflow: document.documentElement.style.overflow };
+                      overflow: getComputedStyle(document.documentElement).overflow };
       await globalThis.OBR.open();                     // …and the trigger the worker still sends
       return { first, second: { host: !!document.getElementById('obr-host'),
-                                overflow: document.documentElement.style.overflow,
+                                overflow: getComputedStyle(document.documentElement).overflow,
                                 active: globalThis.OBR._diagReader().active } };
     });
     expect(r.first.host).toBe(false);
-    expect(r.first.overflow).toBe('');
+    expect(r.first.overflow).toBe('visible');
     // The re-open must not leave a live overlay behind in a world that cannot drive it.
     expect(r.second.host).toBe(false);
-    expect(r.second.overflow).toBe('');   // scroll never left locked
+    expect(r.second.overflow).toBe('visible');   // scroll never left locked
     expect(r.second.active).toBe(false);
   });
 
@@ -4018,6 +4068,43 @@ test.describe('content override', () => {
     });
     expect(r.content).not.toMatch(/onerror/i);     // inline handler stripped
     expect(r.content).not.toMatch(/javascript:/i); // javascript: URL neutralized
+  });
+
+  test('an interrupted cleanup yields the empty reader and no raw picked block', async ({ page }) => {
+    const result = await page.evaluate(async () => {
+      const block = document.createElement('div');
+      block.innerHTML = '<p>Article text.</p><form>Excluded text.</form>';
+      // Make both extraction paths reach the same mandatory cleanup step.
+      Readability.prototype.parse = () => ({ content: block.innerHTML, textContent: block.textContent });
+      let interruptions = 0;
+      HTMLFormElement.prototype.remove = () => { interruptions++; throw new Error('cleanup interrupted'); };
+      await OBR.open();
+      const root = document.getElementById('obr-host').shadowRoot;
+      Readability.prototype.parse = () => null; // force the raw fallback for the pick
+      const picked = OBR._extractFromNode(block);
+      return { empty: !!root.querySelector('.obr-empty'), picked, interruptions };
+    });
+    expect(result.interruptions).toBeGreaterThanOrEqual(2);
+    expect(result.empty).toBe(true);
+    expect(result.picked).toBeNull();
+  });
+
+  test('an interrupted section repair keeps the cleaned article', async ({ page }) => {
+    const result = await page.evaluate(() => {
+      const append = HTMLDetailsElement.prototype.appendChild;
+      let interrupted = false;
+      HTMLDetailsElement.prototype.appendChild = function (child) {
+        append.call(this, child);
+        interrupted = true;
+        throw new Error('section repair interrupted after moving its heading');
+      };
+      const html = OBR._sanitizeContentHTML('<div><summary>Title</summary><p>Article text.</p></div><form>Excluded text.</form>');
+      return { html, interrupted };
+    });
+    expect(result.interrupted).toBe(true);
+    expect(result.html).toContain('Title');
+    expect(result.html).toContain('Article text.');
+    expect(result.html).not.toContain('Excluded text.');
   });
 
   // Direct unit test of the sanitizer itself — no Readability in the loop (a substantial root

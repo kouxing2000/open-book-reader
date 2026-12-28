@@ -32,7 +32,7 @@ function observe(page) {
       readerShown: shown(host),
       galleryShown: shown(gal),
       topmostId: idOf(top),                       // what is painted mid-viewport
-      scrollLocked: document.documentElement.style.overflow === 'hidden',
+      scrollLocked: getComputedStyle(document.documentElement).overflow === 'hidden',
       body: host && host.shadowRoot
         ? (host.shadowRoot.querySelector('.obr-content')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140)
         : '',

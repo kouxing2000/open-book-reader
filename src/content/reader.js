@@ -81,7 +81,7 @@
   // only while it is set vertically.
   let vertical = false, cjkArticle = false, articleLang = '';
   let fullBookW = 0; // the book's width at Full in this window (layout())
-  let savedScrollY = 0;
+  let savedScrollX = 0, savedScrollY = 0, unlockScroll = null;
   // Whether the user turned a page this session — the one case close() moves the page to the
   // reader's position instead of back to savedScrollY (see readingAnchors).
   let navigated = false;
@@ -1339,11 +1339,6 @@
       || (n.nodeType === 1 && (n.textContent.trim() || n.matches(MEDIA) || n.querySelector(MEDIA)))));
   }
 
-  // Run the full extraction pipeline against a `base` DOCUMENT clone: hydrate lazy
-  // images, parse with Readability, then the image-rescue re-parse. Shared by the
-  // whole-page path (extractArticle) and the scoped paths (a picked node / a
-  // selection) so all three behave identically. `base` must be a Document (kept a
-  // clone of the live document, so baseURI/documentURI resolve relative URLs).
   // Strip live-script + embedded-chrome vectors from an extracted-content HTML string: <script>/
   // <style>/<noscript>/<iframe>/<form>, every inline on* handler, and javascript: URLs. <iframe>
   // (cross-origin framing / clickjacking inside the trusted reader overlay) and <form> (a phishing
@@ -1354,30 +1349,36 @@
   // rawFallback) runs through this, making the "no live handlers" trust model actually true.
   // innerHTML never executes <script> or fires handlers on insertion; we remove on* before any
   // later event (e.g. an <img onerror> after hydrateLazyImages rewrites its src) can fire.
-  function sanitizeContentHTML(html, barred = []) {
-    try {
-      const doc = new DOMParser().parseFromString(html || '', 'text/html');
-      doc.querySelectorAll('script, style, noscript, iframe, form').forEach((n) => n.remove());
-      doc.querySelectorAll('*').forEach((n) => {
-        for (const a of Array.from(n.attributes)) {
-          const name = a.name.toLowerCase();
-          // srcdoc carries inline HTML that an <iframe> runs in THIS page's origin —
-          // a path our <script>/on* stripping never sees. <iframe> itself is now removed
-          // wholesale above, so this is belt-and-suspenders for any stray srcdoc carrier;
-          // src-based media embeds (<video>/<audio>) still work.
-          if (name.startsWith('on') || name === 'srcdoc') n.removeAttribute(a.name);
-          else if (name === 'href' || name === 'src' || name === 'xlink:href'
-            || name === 'action' || name === 'formaction') { // form*action can also carry javascript:
-            // Browsers strip leading C0-control/space AND every embedded TAB/LF/CR before
-            // resolving a URL scheme, so "java\tscript:", "\x01javascript:", "javascript\r:"
-            // all execute despite a bare /^\s*javascript:/ check (\s misses C0 controls and
-            // mid-scheme chars). Normalize the same way before testing.
-            const v = a.value.replace(/[\u0000-\u0020]+/g, '');
-            if (/^javascript:/i.test(v)) n.removeAttribute(a.name);
-          }
+  function cleanContentDocument(html) {
+    // Mandatory cleanup must finish before any markup is returned. Extraction
+    // handles a failure here just like a failed parse, including for raw picks.
+    const doc = new DOMParser().parseFromString(html || '', 'text/html');
+    doc.querySelectorAll('script, style, noscript, iframe, form').forEach((n) => n.remove());
+    doc.querySelectorAll('*').forEach((n) => {
+      for (const a of Array.from(n.attributes)) {
+        const name = a.name.toLowerCase();
+        // srcdoc carries inline HTML that an <iframe> runs in THIS page's origin —
+        // a path our <script>/on* stripping never sees. <iframe> itself is now removed
+        // wholesale above, so this is belt-and-suspenders for any stray srcdoc carrier;
+        // src-based media embeds (<video>/<audio>) still work.
+        if (name.startsWith('on') || name === 'srcdoc') n.removeAttribute(a.name);
+        else if (name === 'href' || name === 'src' || name === 'xlink:href'
+          || name === 'action' || name === 'formaction') { // form*action can also carry javascript:
+          // Browsers strip leading C0-control/space AND every embedded TAB/LF/CR before
+          // resolving a URL scheme, so "java\tscript:", "\x01javascript:", "javascript\r:"
+          // all execute despite a bare /^\s*javascript:/ check (\s misses C0 controls and
+          // mid-scheme chars). Normalize the same way before testing.
+          const v = a.value.replace(/[\u0000-\u0020]+/g, '');
+          if (/^javascript:/i.test(v)) n.removeAttribute(a.name);
         }
-      });
-      // Every content path passes here, so this is also where collapsible sections are settled.
+      }
+    });
+    return doc;
+  }
+
+  function sanitizeContentHTML(html, barred = []) {
+    const doc = cleanContentDocument(html);
+    try {
       // Readability renames a section it appends beside the main text to <div>
       // (ALTER_TO_DIV_EXCEPTIONS), which strands its <summary> as a plain line and drops that
       // level from the outline. A <summary> is only valid inside <details>, so a div led by one
@@ -1399,11 +1400,15 @@
       // Then open them all: a book hides no text, a closed section would be flipped past unseen,
       // and print would leave it out. reader.style.js keeps each level labelled and indented.
       doc.querySelectorAll('details').forEach((d) => d.setAttribute('open', ''));
-      // Its own try: the catch below hands back the html as it came, unsanitized.
-      try { settleEmphasis(doc); } catch (e) { console.warn('[OpenBookReader] emphasis not kept:', e); }
-      try { settleBars(doc, barred); } catch (e) { console.warn('[OpenBookReader] barred quotes not kept:', e); }
+      settleEmphasis(doc);
+      settleBars(doc, barred);
       return doc.body.innerHTML;
-    } catch (e) { return html; }
+    } catch (e) {
+      // A failed move can strand text in a detached node. Rebuild only on
+      // failure, with mandatory cleanup and without the formatting passes.
+      console.warn('[OpenBookReader] article formatting failed:', e);
+      return cleanContentDocument(html).body.innerHTML;
+    }
   }
 
   // A theme can tag the post body itself with where its share buttons go: the JNews WordPress
@@ -1833,6 +1838,7 @@
   }
   OBR._readPage = (read, rules) => readPage(read, rules.map((rule) => ({ rule }))); // for tests
 
+  // Parse a clone of the live document so relative URLs still resolve.
   function parseBaseDoc(base) {
     hydrateLazyImages(base);
     stripHeadingChrome(base);
@@ -2719,7 +2725,8 @@
     // Reveal the real page: hide the reader and unlock scroll so the user can reach
     // the content (restored in endPicker, mirroring open()/close()).
     host.style.display = 'none';
-    document.documentElement.style.overflow = '';
+    unlockScroll();
+    unlockScroll = null;
     document.addEventListener('mousemove', onPickMove, true);
     document.addEventListener('click', onPickClick, true);
     window.addEventListener('keydown', onPickKey, true);
@@ -2751,7 +2758,7 @@
     const cut = cutting;
     disposePicker();
     // Restore the reader: re-lock scroll and show the host again.
-    document.documentElement.style.overflow = 'hidden';
+    unlockScroll = OBR.lockPageScroll();
     host.style.display = '';
     overlay.focus({ preventScroll: true });
     fitControls(); // a resize during the pick was skipped while the host was hidden
@@ -6160,9 +6167,10 @@
     // A page can replace its children while the cached overlay is closed and unwatched.
     if (!host.isConnected) document.documentElement.appendChild(host);
     reattached = false;
+    savedScrollX = window.scrollX;
     savedScrollY = window.scrollY;
     host.style.display = '';
-    document.documentElement.style.overflow = 'hidden';
+    unlockScroll = OBR.lockPageScroll();
     active = true;
     restoreFocus = OBR.focusOverlay(overlay);
     OBR.refreshWindowFs(syncFsBtn); // the gallery, or the browser, may have changed it while this was closed
@@ -6224,6 +6232,7 @@
    * chrome.storage, which is precisely what is broken here. */
   function hardTeardown() {
     openGen++;
+    const wasActive = active;
     active = false;
     disposePicker();
     if (pickHost) pickHost.remove();
@@ -6233,9 +6242,11 @@
     unwatchImages();
     try { clearSpotlight(); } catch (e) { /* */ }
     if (hostWatch) { try { hostWatch.disconnect(); } catch (e) { /* */ } }
-    try { document.documentElement.style.overflow = ''; } catch (e) { /* */ }
+    try { unlockScroll?.(); } catch (e) { /* */ }
+    unlockScroll = null;
     try { OBR.leaveFullscreen(); } catch (e) { /* */ }
     try { if (host) host.remove(); } catch (e) { /* */ }
+    if (wasActive) window.scrollTo({ left: savedScrollX, top: savedScrollY, behavior: 'instant' });
     restoreFocus?.();
     restoreFocus = null;
   }
@@ -6328,7 +6339,7 @@
     if (pickerActive) {
       disposePicker();
       // Closing measures the reader before hiding it; the picker left that host hidden.
-      document.documentElement.style.overflow = 'hidden';
+      unlockScroll = OBR.lockPageScroll();
       host.style.display = '';
     }
     clearInterval(ctxTimer);  // nothing to watch once the overlay is gone
@@ -6353,10 +6364,11 @@
       try { anchors = readingAnchors(); why = ''; } catch (e) { anchors = null; why = 'measure threw: ' + e.message; }
     }
     host.style.display = 'none';
-    document.documentElement.style.overflow = '';
+    unlockScroll();
+    unlockScroll = null;
     let synced = false; // or what the page was synced to
     try { synced = syncPage(anchors); } catch (e) { synced = false; why = 'scroll threw: ' + e.message; } // after the unlock: scrolling needs it
-    if (!synced) window.scrollTo(0, savedScrollY);
+    if (!synced) window.scrollTo({ left: savedScrollX, top: savedScrollY, behavior: 'instant' });
     else { try { const at = pageSpot(false); if (at) pagePk = at.key; } catch (e) { /* keep the open-time spot */ } }
     if (OBR._debug) {
       if (!synced && !why) {

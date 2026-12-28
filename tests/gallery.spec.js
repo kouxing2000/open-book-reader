@@ -9,7 +9,7 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import {
-  gotoImages, injectGallery, openGallery, galleryState, clickInGallery, sentMessages,
+  preparePageOverflow, pageOverflow, gotoImages, injectGallery, openGallery, galleryState, clickInGallery, sentMessages,
   gotoArticle, injectAll, readState, clickInReader, gotoIllustratedArticle, gotoLazyImages,
   gotoGrowNoImages, gotoFixture, openReader, holdReaderChrome, CONTENT_FILES, GALLERY_FILES,
 } from './helpers.js';
@@ -2302,11 +2302,24 @@ test.describe('lazy / late images', () => {
         + prose.repeat(40) + '</article>';
     });
     await injectAll(page);
-    await page.evaluate(() => globalThis.OBR.openGallery()); // one tile: the grid's end is on screen, so it sweeps
-    await page.waitForTimeout(300);
-    await openReader(page);
-    await page.waitForTimeout(700); // past the step the gallery's sweep was dwelling in
-    expect(await page.evaluate(() => document.documentElement.style.overflow)).toBe('hidden');
+    const originalPage = await preparePageOverflow(page);
+    await page.evaluate(() => OBR.saveSettings({ galleryAutoLoad: false }));
+    await openGallery(page);
+    const sweepY = await page.evaluate(async () => {
+      const sweep = OBR._galleryLoadMore();
+      const y = window.scrollY;
+      await OBR.open(); // switch before giving the sweep's first dwell a chance to finish
+      await sweep;
+      return y;
+    });
+    expect(sweepY).toBeGreaterThan(originalPage.scroll[1]);
+    await expect(page.locator('#obr-host .obr-overlay')).toBeVisible();
+    expect(await page.evaluate(() => {
+      const { overflowX, overflowY } = getComputedStyle(document.documentElement);
+      return [overflowX, overflowY];
+    })).toEqual(['hidden', 'hidden']);
+    await page.evaluate(() => OBR.close());
+    expect(await pageOverflow(page)).toEqual(originalPage);
   });
 
   test('merges a picture whose src the page swaps in after every scheduled merge', async ({ page }) => {
@@ -2429,6 +2442,29 @@ test.describe('lazy / late images', () => {
     expect(await page.evaluate(() => window.__obrInjected())).toBe(2);
   });
 
+  for (const auto of [false, true]) {
+    test(`${auto ? 'Auto-load' : 'Load all'} reaches the bottom when body overflow normally scrolls the viewport`, async ({ page }) => {
+      await gotoLazyImages(page);
+      await page.evaluate(() => {
+        document.body.style.cssText = 'height:100vh;overflow-y:auto;margin:0';
+        document.getElementById('more').style.minHeight = '3500px';
+      });
+      await injectGallery(page);
+      await page.evaluate((galleryAutoLoad) => OBR.saveSettings({ galleryAutoLoad }), auto);
+      await openGallery(page);
+      if (!auto) {
+        expect((await galleryState(page)).tiles).toBe(4);
+        await page.evaluate(() => OBR._galleryRescan());
+      }
+      await expect.poll(() => page.evaluate(() => {
+        const root = document.getElementById('obr-gallery-host').shadowRoot;
+        const grid = root.querySelector('.scroll');
+        grid.scrollTop = grid.scrollHeight;
+        return [window.__obrInjected(), root.querySelectorAll('.tile').length, getComputedStyle(document.documentElement).overflow];
+      }), { timeout: 15000 }).toEqual([2, 10, 'hidden']);
+    });
+  }
+
   test('auto-load prefetches a chunk on open when the grid is short', async ({ page }) => {
     await gotoLazyImages(page);
     await injectGallery(page);
@@ -2436,16 +2472,36 @@ test.describe('lazy / late images', () => {
     await expect.poll(() => galleryState(page).then((s) => s.tiles)).toBe(7); // 4 + shallow batch
   });
 
-  test('closing mid-Load-all stops scrolling and restores the page position', async ({ page }) => {
-    await openManual(page); // page at scrollY 0; auto-load off
-    expect(await page.evaluate(() => window.scrollY)).toBe(0);
-    // Start a full sweep (scrolls the page in 200ms steps) but DON'T await it; close after one step.
-    await page.evaluate(() => { globalThis.OBR._galleryRescan(); return new Promise((r) => setTimeout(r, 280)); });
-    await page.evaluate(() => globalThis.OBR.closeGallery());
-    // Give any in-flight sweep step time to (not) clobber the restored position.
-    await page.evaluate(() => new Promise((r) => setTimeout(r, 600)));
-    expect(await page.evaluate(() => window.scrollY)).toBe(0); // restored, not left mid-sweep
-  });
+  for (const exit of ['closing', 'retiring an orphan']) {
+    test(`${exit} mid-Load-all restores the page position and inline overflow`, async ({ page }) => {
+      await gotoLazyImages(page);
+      if (exit !== 'closing') {
+        await page.evaluate(() => {
+          chrome.runtime = Object.assign({}, chrome.runtime, { id: 'test-extension-id' });
+        });
+      }
+      await injectGallery(page);
+      const originalPage = await preparePageOverflow(page);
+      await page.evaluate(() => OBR.saveSettings({ galleryAutoLoad: false }));
+      await openGallery(page);
+      const during = await page.evaluate(async (exit) => {
+        const sweep = OBR._galleryRescan();
+        const y = window.scrollY;
+        if (exit === 'closing') {
+          OBR.closeGallery();
+        } else {
+          delete chrome.runtime.id;
+          document.getElementById('obr-gallery-host').click();
+        }
+        await sweep;
+        return y;
+      }, exit);
+      expect(during).not.toBe(originalPage.scroll[1]);
+      if (exit === 'closing') await expect(page.locator('#obr-gallery-host')).toBeHidden();
+      else await expect(page.locator('#obr-gallery-host')).toHaveCount(0);
+      expect(await pageOverflow(page)).toEqual(originalPage);
+    });
+  }
 
   test('an interrupted Load all cannot scroll a reopened gallery or block the next scan', async ({ page }) => {
     await openManual(page);
@@ -3912,11 +3968,14 @@ test.describe('ZIP download SSRF hardening (service-worker fetchBytesBase64)', (
     // CDNs serve real images with this type, and demanding image/* would fail them.
     const b64 = await serviceWorker.evaluate(async () => {
       const realFetch = self.fetch;
-      self.fetch = () => Promise.resolve(
-        new Response(new Uint8Array([1, 2, 3]), {
-          status: 200, headers: { 'content-type': 'application/octet-stream' },
-        })
-      );
+      // The chunk boundary must not introduce padding in the middle of the image.
+      self.fetch = async () => new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1]));
+          controller.enqueue(new Uint8Array([2, 3]));
+          controller.close();
+        },
+      }), { headers: { 'content-type': 'application/octet-stream' } });
       try { return await self.__obrFetchBytesBase64('https://example.test/pic.png'); }
       finally { self.fetch = realFetch; }
     });
@@ -4211,21 +4270,28 @@ test.describe('a ZIP larger than one extension message', () => {
     expect(await serviceWorker.evaluate(() => self.__obrFetches)).toBe(PICS); // each picture fetched once
   });
 
-  test('a picture too big for any message comes back failed, in a reply that arrives', async ({ page, extensionId, serviceWorker }) => {
-    test.slow(); // 40 MiB through base64
-    // 40 MiB is 53 MiB once base64: under Chrome's ceiling, over the worker's own cap, which
-    // keeps each reply well clear of it.
-    await serviceWorker.evaluate((bytes) => {
+  test('the worker cancels on the first byte over the picture limit and replies with failure', async ({ page, extensionId, serviceWorker }) => {
+    await serviceWorker.evaluate(() => {
       chrome.permissions.contains = (_need, cb) => cb(true);
-      self.fetch = () => Promise.resolve(new Response(new Uint8Array(bytes).fill(7),
-        { status: 200, headers: { 'content-type': 'image/jpeg' } }));
-    }, 40 * 1024 * 1024);
+      const chunk = new Uint8Array(1024 * 1024);
+      const state = self.__pictureRead = { pulls: 0, cancelled: false };
+      // 36 MiB fills the 48 MiB base64 allowance. No Content-Length or queued read-ahead.
+      self.fetch = async () => new Response(new ReadableStream({
+        pull(controller) {
+          if (++state.pulls <= 36) controller.enqueue(chunk);
+          else if (state.pulls === 37) controller.enqueue(new Uint8Array(1));
+          else controller.error(new Error('read past the limit'));
+        },
+        cancel() { state.cancelled = true; },
+      }, { highWaterMark: 0 }));
+    });
     await page.goto(`chrome-extension://${extensionId}/src/options/options.html`);
     const ask = (urls) => page.evaluate((urls) => new Promise((r) => chrome.runtime.sendMessage(
       { type: 'obr-fetch-bytes', urls, noPrompt: true },
       (resp) => { void chrome.runtime.lastError; r(resp === undefined ? null : resp); })), urls);
-    expect(await ask(['https://img.example.test/huge.jpg']))
-      .toEqual({ results: [{ url: 'https://img.example.test/huge.jpg', ok: false }] });
+    const response = await ask(['https://img.example.test/huge.jpg']);
+    expect(await serviceWorker.evaluate(() => self.__pictureRead)).toEqual({ pulls: 37, cancelled: true });
+    expect(response).toEqual({ results: [{ url: 'https://img.example.test/huge.jpg', ok: false }] });
   });
 });
 

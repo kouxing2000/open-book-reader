@@ -152,6 +152,7 @@
   let rewaits = 0;           // steps this open that waited twice (read by tests)
   let dryRewaits = 0;        // second waits in a row this open that brought no picture
   let sweepY = 0;            // how far down the page we've hydrated so far (px)
+  let sweepHeight = 0;       // page height with its own overflow, before the root lock
   let topY = null;           // "Load all"'s own cursor through the page above where the grid
                              // opened (null = nothing owed)
   let fullyHydrated = false; // confirmed end of page (set by "Load all"); stop for good
@@ -159,7 +160,7 @@
   let softDone = false;      // chunk path hit the end with nothing new — pause auto-
                              // prefetch until more content appears (self-heals on merge)
   let endSweeps = 0;         // empty chunks swept in a row with the grid's last tiles on screen
-  let savedPageX = 0, savedPageY = 0; // user's real page scroll, restored on close
+  let savedPageX = 0, savedPageY = 0, unlockScroll = null;
   let domObserver = null;    // watches the page for late/inserted images
   let mergeTimer = null, hydrateTimers = [], resizeTimer = null; // debounced re-collect / relayout
   let cols = [], colHeights = []; // JS-masonry columns + their estimated heights
@@ -2356,7 +2357,10 @@
     const loading = toBottom ? OBR.t('galleryLoadingAll') : OBR.t('galleryLoadingMore');
     setStatus(loading);
     const de = document.documentElement;
-    de.style.overflow = ''; // open() locked this to 'hidden'; allow programmatic scroll
+    // A root lock can turn a viewport-height body into its own scroll box.
+    // Measure and scroll with the page's own overflow for the entire sweep.
+    unlockScroll();
+    unlockScroll = null;
     // Small steps with a dwell at each: big jumps can skip a page's IntersectionObserver
     // triggers (and overshoot the content), so creep down letting loaders fire.
     const step = Math.max(150, Math.floor(window.innerHeight * 0.6));
@@ -2377,7 +2381,7 @@
           sweepY = Math.min(sweepY + step, Math.max(0, h0 - 1));
           y = sweepY;
         }
-        window.scrollTo(0, y);
+        window.scrollTo({ top: y, behavior: 'instant' });
         await wait(DWELL); // let native lazy / IntersectionObserver loaders fire + mount
         if (gen !== openGen) return added;
         let got = mergeNewImages();
@@ -2410,9 +2414,8 @@
       endRun();
     }
     if (gen === openGen) {
-      // Re-lock while the gallery is open. Once closed, close() has unlocked the page, and the
-      // reader may have locked it again since: a closed gallery's sweep leaves it alone.
-      if (active) de.style.overflow = 'hidden';
+      sweepHeight = de.scrollHeight;
+      if (active) unlockScroll = OBR.lockPageScroll();
       sweeping = false;
       scheduleProgress(); // busy dot off; the sweep may have reached the page's end (drops the +)
       // A progressive chunk that surfaced NO new images means there's nothing more to
@@ -2449,7 +2452,9 @@
   const END_SWEEP_MAX = 26;
   // The hydration cursor has reached the page's bottom: no part of the page is left unswept. A
   // page that grows afterwards (infinite scroll) makes this false again.
-  function sweptToEnd() { return sweepY + window.innerHeight >= document.documentElement.scrollHeight - 2; }
+  function sweptToEnd() {
+    return sweepY + window.innerHeight >= Math.max(sweepHeight, document.documentElement.scrollHeight) - 2;
+  }
   function fillAhead() {
     if (!scrollerEl || sweeping || fullyHydrated || !settings.galleryAutoLoad) return;
     const remaining = scrollerEl.scrollHeight - scrollerEl.scrollTop - scrollerEl.clientHeight;
@@ -2961,12 +2966,13 @@
     } catch (e) { back = null; }
     // Fresh hydration cursor per open, from where the page stands: the grid can open mid-way, and
     // a first chunk swept from the page's top would find nothing new and pause loading.
+    sweepHeight = document.documentElement.scrollHeight;
     sweepY = savedPageY; topY = savedPageY > 0 ? 0 : null; fullyHydrated = false; softDone = false; endSweeps = 0; rewaits = 0; dryRewaits = 0; pageGrew = false;
     autoScroll = false; autoFrac = 0; autoRetriedAtBottom = false; // fresh auto-scroll state
     slideOn = false; clearTimeout(slideTimer); slideTimer = 0; // fresh slideshow state
     if (!host.isConnected) document.documentElement.appendChild(host);
     host.style.display = '';
-    document.documentElement.style.overflow = 'hidden';
+    unlockScroll = OBR.lockPageScroll();
     watchCtx();
     active = true;
     restoreFocus = OBR.focusOverlay(wrap);
@@ -3011,6 +3017,7 @@
    * chrome.storage, which is exactly what is broken here. */
   function hardTeardown() {
     openGen++;
+    const wasActive = active;
     active = false;
     clearInterval(ctxTimer);
     try { stopAutoScroll(); } catch (e) { /* */ }
@@ -3019,14 +3026,15 @@
     // closeLightbox stops the slideshow, which otherwise keeps re-arming itself against a
     // DETACHED tree and pulling full-size images off the network long after the gallery is gone.
     try { closeLightbox(); } catch (e) { /* */ }
-    try { document.documentElement.style.overflow = ''; } catch (e) { /* */ }
+    try { unlockScroll?.(); } catch (e) { /* */ }
+    unlockScroll = null;
     try { OBR.leaveFullscreen(); } catch (e) { /* */ }
     try { if (host) host.remove(); } catch (e) { /* */ }
     restoreFocus?.();
     restoreFocus = null;
     // Progressive hydration physically scrolls the host page; without this the user is left
     // hundreds of screens down a page they never scrolled. Pure DOM — nothing stops us doing it.
-    try { window.scrollTo(savedPageX, savedPageY); } catch (e) { /* */ }
+    if (wasActive) window.scrollTo({ left: savedPageX, top: savedPageY, behavior: 'instant' });
   }
 
   function close(opts) {
@@ -3053,7 +3061,8 @@
     const atUrl = at.idx >= 0 && images[at.idx] ? images[at.idx].url : '';
     const gridScrolled = !!scrollerEl && scrollerEl.scrollTop > 0;
     host.style.display = 'none';
-    document.documentElement.style.overflow = '';
+    unlockScroll?.(); // a sweep already released it
+    unlockScroll = null;
     // Only a grid that moved moves the page: untouched, it still shows what the page did. Moved
     // means the big view is open, or the top tile or its offset is not what open placed. A grid
     // empty at open moved if it scrolled at all.
@@ -3068,7 +3077,7 @@
     if (!moved) target = null;
     if (target) { try { OBR._revealOnPage(target); } catch (e) { target = null; why = 'reveal threw: ' + e.message; } }
     // Else back where it was: the page may have been scrolled to hydrate.
-    if (!target) window.scrollTo(savedPageX, savedPageY);
+    if (!target) window.scrollTo({ left: savedPageX, top: savedPageY, behavior: 'instant' });
     // An unmoved close puts the page back where this open found it, so a spot it restored stays good.
     closeSpot = target ? { url: url, offset: at.offset, top: target.getBoundingClientRect().top } : !moved ? openBack : null;
     closeWhy = (target ? 'synced:' : why ? why + ' at ' : url ? 'no live copy:' : 'unmoved:') + at.idx;

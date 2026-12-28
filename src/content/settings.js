@@ -930,6 +930,26 @@
     return { host, root: host.attachShadow({ mode: 'open' }) };
   };
 
+  // Lock with logical properties where available. Overwriting a physical
+  // axis can destroy an unresolved overflow:var(...) that CSSOM can't read
+  // back once the page overrides just one axis. Keep edits made under the lock.
+  OBR.lockPageScroll = function () {
+    const style = document.documentElement.style;
+    const logical = CSS.supports('overflow-block', 'hidden');
+    const axes = logical ? ['overflow-inline', 'overflow-block'] : ['overflow-x', 'overflow-y'].filter((key) =>
+      // A pending longhand with no readable shorthand cannot be put back.
+      style.overflow || style.getPropertyValue(key) || !Array.from(style).includes(key));
+    const priority = logical ? 'important' : '';
+    const read = (key) => [key, style.getPropertyValue(key), style.getPropertyPriority(key)];
+    const saved = !logical && style.overflow ? [read('overflow')] : axes.map(read);
+    for (const key of axes) style.setProperty(key, 'hidden', priority);
+    return () => {
+      const edits = axes.map(read).filter(([, value, level]) => value !== 'hidden' || level !== priority);
+      if (edits.length === axes.length) return;
+      for (const declaration of [...saved, ...edits]) style.setProperty(...declaration);
+    };
+  };
+
   // An overlay covers the page visually, but the page's last button still owns Enter
   // until focus moves. Restore the actual control (including one inside an open shadow)
   // without undoing either engine's page-scroll sync.

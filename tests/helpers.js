@@ -184,6 +184,29 @@ export async function openReader(page) {
   await expect.poll(() => readState(page).then((s) => s.indicator)).toContain('pages');
 }
 
+export const pageOverflow = (page) => page.evaluate(() => {
+  const style = document.documentElement.style;
+  return {
+    scroll: [window.scrollX, window.scrollY],
+    computed: getComputedStyle(document.documentElement).overflow,
+    overflow: ['overflow-x', 'overflow-y'].map((axis) => [style.getPropertyValue(axis), style.getPropertyPriority(axis)]),
+  };
+});
+
+export async function preparePageOverflow(page) {
+  await page.evaluate(() => {
+    document.body.style.minWidth = 'calc(100vw + 600px)';
+    document.body.style.minHeight = 'calc(100vh + 400px)';
+    const style = document.documentElement.style;
+    style.setProperty('overflow-x', 'scroll', 'important');
+    style.setProperty('overflow-y', 'auto');
+    window.scrollTo({ left: 260, top: 80, behavior: 'instant' });
+  });
+  const original = { scroll: [260, 80], computed: 'scroll auto', overflow: [['scroll', 'important'], ['auto', '']] };
+  expect(await pageOverflow(page)).toEqual(original);
+  return original;
+}
+
 /** Open the reader on the fixture article loaded as an EXTENSION page, with the engine injected
  *  from the extension's own files, so it runs on the real chrome.storage and chrome.i18n the
  *  Options page uses — an http fixture has only the per-page shims, which no other tab sees.

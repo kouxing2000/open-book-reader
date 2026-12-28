@@ -1061,10 +1061,25 @@ async function fetchBytesBase64(url, ownHost) {
   const ctype = (res.headers.get('content-type') || '').toLowerCase();
   if (ctype.startsWith('text/html')) throw new Error('not an image: ' + ctype);
 
-  const buf = new Uint8Array(await res.arrayBuffer());
+  // Limit decoded bytes even for compressed responses and absent Content-Length.
+  // Each four base64 characters carry at most three bytes.
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const maxBytes = Math.floor(REPLY_MAX / 4) * 3;
   let bin = '';
-  for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
-  return btoa(bin);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return btoa(bin);
+    if (bin.length + value.byteLength > maxBytes) {
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    // Keep each call below the argument limit. Encode once so only the final
+    // bytes can get base64 padding, regardless of where the stream split.
+    for (let i = 0; i < value.length; i += 0x8000) {
+      bin += String.fromCharCode(...value.subarray(i, i + 0x8000));
+    }
+  }
 }
 
 // Test-only hook: exposes the ZIP-fetch helper so the e2e suite can assert the SSRF
@@ -1125,8 +1140,10 @@ function runDownload(msg, sendResponse, sender) {
     // The first message only asks for the permission, over every picture at once.
     if (msg.askOnly) return sendResponse({ ok: true });
     runPool(msg.urls, FETCH_CONCURRENCY, async (url) => {
-      try { return { url, ok: true, b64: await fetchBytesBase64(url, ownHost) }; }
-      catch (e) { return { url, ok: false, refused: !!e.refused }; } // refused: the site itself said no
+      try {
+        const b64 = await fetchBytesBase64(url, ownHost);
+        return b64 === null ? { url, ok: false } : { url, ok: true, b64 };
+      } catch (e) { return { url, ok: false, refused: !!e.refused }; } // refused: the site itself said no
     }).then((results) => sendResponse({ results: fitReply(results) }), () => sendResponse({ results: [] }));
   }
 }
