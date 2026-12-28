@@ -722,21 +722,24 @@
 
   /* Pictures packed into a file, by the gallery's ZIP and the reader's EPUB, in two steps.
    *
-   * First the permission, over every picture at once and fetching nothing: it is the one send
+   * First the permission, over every remote picture at once and fetching nothing: it is the one send
    * that can open the prompt, so the only one whose silence can mean a human is still deciding.
    * `onWait` runs when that happens. Resolves the worker's answer ({ok} or {denied}), or null
    * when the wait ran out. */
+  const webPicture = (url) => /^https?:/i.test(url);
   OBR.askForPictures = async function (urls, onWait) {
-    const ask = { type: 'obr-fetch-bytes', urls, askOnly: true };
+    const remote = urls.filter(webPicture);
+    if (!remote.length) return { ok: true };
+    const ask = { type: 'obr-fetch-bytes', urls: remote, askOnly: true };
     const resp = await OBR.sendSW(ask);
     if (resp) return resp;
     onWait();
     return OBR.retryUntilAnswered(ask);
   };
 
-  // Then the pictures, each in its own message, FETCH_LANES at a time: Chrome refuses an extension
+  // Then the pictures, each remote one in its own message, FETCH_LANES at a time: Chrome refuses an extension
   // message over 64 MiB, so a selection sent back as one reply never arrives past about 48 MB.
-  // Resolves what `use(bytes, url)` made of each picture, in order, or null for one that did not
+  // Resolves what `use(bytes, url, type)` made of each picture, in order, or null for one that did not
   // arrive or that `use` threw on. These sends never prompt, so one with no answer is that picture
   // failing, never a wait. Past OBR.ZIP_MAX_BYTES it stops and marks the list `tooLarge`: an
   // archive is built in this page's memory, about three copies of the selection at once, and
@@ -756,25 +759,37 @@
   // until the last picture has an answer. A slow line that keeps moving is waited for.
   OBR.PAGE_FETCH_MS = 30000;
   const NO_REPLY = new Error('no reply');
-  OBR.readFromPage = async function (url) {
+  OBR.readFromPage = async function (url, budget) {
     const stop = new AbortController();
-    let timer;
+    let timer, body;
+    const cancel = () => {
+      stop.abort();
+      if (body) body.cancel().catch(() => {});
+    };
+    budget?.signal.addEventListener('abort', cancel);
     const wait = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), OBR.PAGE_FETCH_MS); };
     wait();
     try {
       const res = await fetch(url, { credentials: 'omit', signal: stop.signal })
         .catch((e) => { throw stop.signal.aborted ? NO_REPLY : e; });
-      if (!res.ok || /^text\/html/i.test(res.headers.get('content-type') || '')) throw new Error('refused: ' + res.status);
+      const type = res.headers.get('content-type') || '';
+      if (!res.ok || /^text\/html/i.test(type)) throw new Error('refused: ' + res.status);
       if (hostOf(res.url) !== hostOf(url)) throw new Error('answered by another host');
-      const body = res.body.getReader(), parts = [];
+      body = res.body.getReader();
+      const parts = [];
       for (;;) {
         wait();
         const { done, value } = await body.read();
+        if (budget?.signal.aborted) throw budget.signal.reason;
         if (done) break;
+        budget?.charge(value.byteLength);
         parts.push(value);
       }
-      return new Uint8Array(await new Blob(parts).arrayBuffer());
-    } finally { clearTimeout(timer); }
+      return { bytes: new Uint8Array(await new Blob(parts).arrayBuffer()), type };
+    } finally {
+      clearTimeout(timer);
+      budget?.signal.removeEventListener('abort', cancel);
+    }
   };
   const hostOf = (url) => { try { return new URL(url, document.baseURI).hostname; } catch (e) { return ''; } };
   // The sites this page keeps its own address from, by a referrer policy on the page or on one of
@@ -798,27 +813,49 @@
     const out = new Array(urls.length).fill(null);
     const keptFrom = sitesKeptFrom();
     const silent = new Set(); // sites that sent a request from here no reply at all: asked once, not once per picture
-    let next = 0, total = 0;
+    // All lanes spend the same budget. Stop in-flight page reads before a
+    // second copy of an oversized picture is assembled from its chunks.
+    const overflow = new AbortController();
+    let next = 0, remaining = OBR.ZIP_MAX_BYTES;
+    const budget = {
+      signal: overflow.signal,
+      charge(size) {
+        remaining -= size;
+        if (remaining < 0) {
+          overflow.abort();
+          throw overflow.signal.reason;
+        }
+      },
+    };
     const lane = async () => {
-      while (next < urls.length && total <= OBR.ZIP_MAX_BYTES) {
-        const i = next++;
-        const resp = await OBR.sendSW({ type: 'obr-fetch-bytes', urls: [urls[i]], noPrompt: true });
-        const r = resp && resp.results && resp.results[0];
-        const host = hostOf(urls[i]);
-        const again = r && r.refused && !keptFrom(host) && !silent.has(host);
-        if (!r || !(r.ok || again)) continue; // no access to that site, no answer, or no picture
+      while (next < urls.length && !budget.signal.aborted) {
+        const i = next++, url = urls[i];
+        const host = hostOf(url);
         try {
-          const bytes = r.ok ? fromBase64(r.b64 || '') : await OBR.readFromPage(urls[i]);
+          let picture;
+          if (webPicture(url)) {
+            const resp = await OBR.sendSW({ type: 'obr-fetch-bytes', urls: [url], noPrompt: true });
+            if (budget.signal.aborted) return;
+            const r = resp && resp.results && resp.results[0];
+            if (r && r.ok) {
+              picture = { bytes: fromBase64(r.b64 || '') };
+              budget.charge(picture.bytes.length);
+            } else if (r && r.refused && !keptFrom(host) && !silent.has(host)) picture = await OBR.readFromPage(url, budget);
+            else continue;
+          } else if (/^(data:image\/|blob:)/i.test(url)) {
+            picture = await OBR.readFromPage(url, budget);
+          } else continue;
+          const { bytes, type } = picture;
+          if (budget.signal.aborted) return;
           if (!bytes.length) continue; // an empty file is no picture
-          total += bytes.length;
-          out[i] = await use(bytes, urls[i]);
+          out[i] = await use(bytes, url, type);
         } catch (e) { // refused, out of time, or no picture in it: null
           if (e === NO_REPLY) silent.add(host);
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(FETCH_LANES, urls.length) }, lane));
-    out.tooLarge = total > OBR.ZIP_MAX_BYTES;
+    out.tooLarge = budget.signal.aborted;
     return out;
   };
 
@@ -1314,15 +1351,19 @@
   OBR.originsForRule = function (match) {
     const p = OBR.normalizePattern(match);
     if (!p) return [];
-    const host = p.split('/')[0].replace(/:\d+$/, ''); // match patterns can't carry a port
-    if (!host) return [];
-    if (host.startsWith('*.')) {
-      const base = host.slice(2);
-      // A match-pattern host allows ONE leading "*." wildcard and nothing else.
-      if (!base || base.includes('*')) return [];
-      return ['*://*.' + base + '/*'];
-    }
-    if (host.includes('*')) return []; // mid-host wildcard — not expressible as a match pattern
+    const subdomains = p.startsWith('*.');
+    const base = p.split('/')[0].replace(/^\*\./, '');
+    // Validate even previously stored rules. A pasted URL leaves "https:" here,
+    // which URL would accept as a host with an empty port.
+    if (!base || base.endsWith(':') || /[\s?#@%\\]/.test(base)) return [];
+    let host;
+    try { host = new URL('https://' + base).hostname; } catch (e) { return []; }
+    // A full-width asterisk can normalize to a wildcard or an escaped host byte.
+    if (!host || /[*%]/.test(host)) return [];
+    // IP literals have no www alias or subdomains. Chrome rejects www. followed by an IP.
+    const ip = host.startsWith('[') || /^\d+\.\d+\.\d+\.\d+$/.test(host);
+    if (subdomains) return ip ? [] : ['*://*.' + host + '/*'];
+    if (ip) return ['*://' + host + '/*'];
     return ['*://' + host + '/*', '*://www.' + host + '/*'];
   };
 
@@ -1347,12 +1388,12 @@
   // Whether origin pattern `o` grants everything pattern `n` asks for. A `*://*.base/*` grant
   // covers base and every subdomain of it (Chrome's match-pattern rule); any other pattern
   // covers only itself.
-  function coversOrigin(o, n) {
+  OBR.coversOrigin = function (o, n) {
     if (o === n) return true;
     const wild = /^\*:\/\/\*\.([^/]+)\/\*$/.exec(o);
     const host = (/^\*:\/\/(?:\*\.)?([^/]+)\/\*$/.exec(n) || [])[1];
     return !!(wild && host) && (host === wild[1] || host.endsWith('.' + wild[1]));
-  }
+  };
 
   // The origins a rule can give back once it is no longer auto: its own, MINUS any that still
   // covers what a remaining auto rule needs. Origins are HOST-scoped (a rule's path is enforced
@@ -1365,7 +1406,7 @@
     const mine = OBR.originsForRule(rule && rule.match);
     if (!mine.length) return [];
     const needed = OBR.autoRuleOrigins(remainingRules);
-    return mine.filter((o) => !needed.some((n) => coversOrigin(o, n)));
+    return mine.filter((o) => !needed.some((n) => OBR.coversOrigin(o, n)));
   };
 
   // What a rule change hands back: everything an auto rule BEFORE the change could give back
@@ -1383,18 +1424,19 @@
   // resolves true even for origins never granted, and under a COVERING grant (<all_urls>) the
   // per-site entries vanish from getAll() while contains() stays true: the bookkeeping changes,
   // the access does not. contains() afterwards is the only honest signal. The worker and the
-  // Options page have chrome.permissions; a content script does not, and resolves false.
-  OBR.revokeOrigins = function (origins) {
-    return new Promise((res) => {
-      try {
-        const p = globalThis.chrome && chrome.permissions;
-        if (!p || !p.remove || !p.contains || !origins || !origins.length) return res(false);
-        p.remove({ origins }, () => {
-          void chrome.runtime.lastError;
-          p.contains({ origins }, (still) => { void chrome.runtime.lastError; res(!still); });
-        });
-      } catch (e) { res(false); }
-    });
+  // Options page have chrome.permissions. An API error leaves the result unknown.
+  OBR.revokeOrigins = async function (origins) {
+    if (!origins || !origins.length) return;
+    try {
+      const p = chrome.permissions;
+      await new Promise((resolve, reject) => p.remove({ origins }, () =>
+        chrome.runtime.lastError ? reject(chrome.runtime.lastError) : resolve()));
+      // contains(pair) is false as soon as ONE half is gone.
+      const gone = await Promise.all(origins.map((origin) => new Promise((resolve, reject) =>
+        p.contains({ origins: [origin] }, (still) =>
+          chrome.runtime.lastError ? reject(chrome.runtime.lastError) : resolve(still === false)))));
+      return gone.every(Boolean);
+    } catch (e) { return undefined; }
   };
 
   // THE owner of handing site access back: every site-rule write calls this with the rules
@@ -1502,8 +1544,8 @@
       try {
         chrome.storage.sync.get(OBR.STORAGE_KEY, (data) => {
           try {
-            if (chrome.runtime && chrome.runtime.lastError) return resolve(false);
-            const raw = OBR.migrateSiteRules(Object.assign({}, (data && data[OBR.STORAGE_KEY]) || {}));
+            if ((chrome.runtime && chrome.runtime.lastError) || !data) return resolve(false);
+            const raw = OBR.migrateSiteRules(Object.assign({}, data[OBR.STORAGE_KEY] || {}));
             if (mutate(raw) === false) return resolve(false);
             chrome.storage.sync.set({ [OBR.STORAGE_KEY]: raw },
               () => resolve(!(chrome.runtime && chrome.runtime.lastError)));
@@ -1591,7 +1633,8 @@
    * {…val, t} (val == null deletes k), prunes, resolves TRUE only on a CONFIRMED
    * write / FALSE on failure (quota, unavailable, lastError) · remove(k). */
   function makeMapStore({ area, key, max, maxBytes }) {
-    let chain = Promise.resolve();
+    // A sentinel and a later full injection share the same in-flight writes.
+    const queues = OBR._mapWriteChains || (OBR._mapWriteChains = Object.create(null));
     const read = (k) => new Promise((resolve) => {
       const a = area();
       if (!a || !k) return resolve(null);
@@ -1603,42 +1646,8 @@
       if (!a) return resolve({});
       try { a.get(key, (d) => resolve((d && d[key]) || {})); } catch (e) { resolve({}); }
     });
-    const write = (k, val, now) => {
-      const run = () => new Promise((resolve) => {
-        const a = area();
-        if (!a || !k) return resolve(false);
-        const stamp = typeof now === 'number' ? now : Date.now();
-        try {
-          a.get(key, (d) => {
-            // A failed read is not an empty map: writing now would replace every saved entry.
-            if (globalThis.chrome && chrome.runtime && chrome.runtime.lastError) return resolve(false);
-            const map = (d && d[key]) || {};
-            if (val == null) {
-              if (!(k in map)) return resolve(true); // nothing to delete — skip the write
-              delete map[k];
-            } else {
-              map[k] = Object.assign({}, val, { t: stamp });
-            }
-            // LRU-prune by entry count, then (optionally) by serialized bytes.
-            const byAge = () => Object.keys(map).sort((x, y) => (map[x].t || 0) - (map[y].t || 0));
-            let keys = byAge();
-            while (keys.length > max) delete map[keys.shift()];
-            if (maxBytes) while (keys.length > 1 && JSON.stringify(map).length > maxBytes) delete map[(keys = byAge()).shift()];
-            try {
-              a.set({ [key]: map },
-                () => resolve(!(globalThis.chrome && chrome.runtime && chrome.runtime.lastError)));
-            } catch (e) { resolve(false); }
-          });
-        } catch (e) { resolve(false); }
-      });
-      chain = chain.then(run, run); // chain through failures too
-      return chain;
-    };
-    // Merge-update entry k via `fn(existing || {}) -> next` inside the same serialized
-    // read-modify-write (so concurrent patches to DIFFERENT fields of one entry — e.g. the
-    // debounced position fraction vs. the reading-time accumulator — can't clobber each
-    // other the way two replace-writes would). A null from `fn` deletes the entry. A false
-    // rejects the edit without touching the stored map.
+    // A replacement and a merge share the same queue and bounds. Returning null
+    // deletes this entry, false rejects the edit without changing storage.
     const update = (k, fn, now) => {
       const run = () => new Promise((resolve) => {
         const a = area();
@@ -1646,25 +1655,41 @@
         const stamp = typeof now === 'number' ? now : Date.now();
         try {
           a.get(key, (d) => {
-            if (globalThis.chrome && chrome.runtime && chrome.runtime.lastError) return resolve(false); // see write()
-            const map = (d && d[key]) || {};
-            const next = fn(map[k] || {});
-            if (next === false) return resolve(false);
-            if (next == null) delete map[k]; else map[k] = Object.assign({}, next, { t: stamp });
-            const byAge = () => Object.keys(map).sort((x, y) => (map[x].t || 0) - (map[y].t || 0));
-            let keys = byAge();
-            while (keys.length > max) delete map[keys.shift()];
-            if (maxBytes) while (keys.length > 1 && JSON.stringify(map).length > maxBytes) delete map[(keys = byAge()).shift()];
             try {
-              a.set({ [key]: map },
-                () => resolve(!(globalThis.chrome && chrome.runtime && chrome.runtime.lastError)));
+              // A failed read is not an empty map: writing now would replace every saved entry.
+              if ((chrome.runtime && chrome.runtime.lastError) || !d) return resolve(false);
+              const map = d[key] || {};
+              const next = fn(map[k] || {});
+              if (next === false) return resolve(false);
+              if (next == null) {
+                if (!(k in map)) return resolve(true);
+                delete map[k];
+              } else {
+                map[k] = Object.assign({}, next, { t: stamp });
+                // A different device's clock can run ahead. Never prune the edit being saved.
+                const oldest = Object.keys(map).filter((id) => id !== k)
+                  .sort((x, y) => (map[x].t || 0) - (map[y].t || 0));
+                while (oldest.length + 1 > max) delete map[oldest.shift()];
+                if (maxBytes) {
+                  // Sync charges the UTF-8 bytes of the key and serialized value.
+                  const encoder = new TextEncoder();
+                  const room = maxBytes - encoder.encode(key).length;
+                  while (encoder.encode(JSON.stringify(map)).length > room) {
+                    if (!oldest.length) return resolve(false); // even this entry alone cannot fit
+                    delete map[oldest.shift()];
+                  }
+                }
+              }
+              a.set({ [key]: map }, () => resolve(!(chrome.runtime && chrome.runtime.lastError)));
             } catch (e) { resolve(false); }
           });
         } catch (e) { resolve(false); }
       });
-      chain = chain.then(run, run);
-      return chain;
+      const chain = queues[key] || Promise.resolve();
+      queues[key] = chain.then(run, run);
+      return queues[key];
     };
+    const write = (k, val, now) => update(k, () => val, now);
     return { read, readAll, write, update, remove: (k) => write(k, null) };
   }
 
@@ -2189,10 +2214,12 @@
   // put every topic on one pathname — an Esc keyed on pathname alone would silence the
   // whole forum. The set is in-memory (page-session lifetime), so it keeps the whole query as
   // text; OBR.positionKey, whose key is stored, keeps only a fingerprint of it.
-  OBR._autoPageKey = function () {
-    try { return location.origin + location.pathname + location.search; }
+  OBR._autoPageKey = function (loc = location) {
+    try { return loc.origin + loc.pathname + loc.search; }
     catch (e) { return (globalThis.location && location.href) || ''; }
   };
+  OBR._autoOpenCurrent = (key) =>
+    key === OBR._autoPageKey() && !OBR._autoSuppressed?.has(key);
 
   // Record a user-initiated dismissal of reading mode on this page. The sentinel never
   // auto-opens a recorded page again this page session; a full reload starts fresh.
@@ -2202,7 +2229,17 @@
 
   // Clear the auto flag on whichever rule matched the current URL (possibly a path
   // rule), KEEPING its mode — "stop automating" must not also forget "this site is a
-  // gallery site". Resolves true on a confirmed write, false when nothing matched.
+  // gallery site". True means saved, null means already off, false means the save failed.
+  OBR.stopAutoRule = async function (url, write) {
+    let alreadyOff = false;
+    const saved = await write((raw) => {
+      const rule = OBR.matchSiteRuleEx(url, raw.siteRules);
+      if (!rule || !rule.auto) { alreadyOff = true; return false; }
+      raw.siteRules = OBR.setRuleAuto(raw.siteRules, rule.match, false);
+    });
+    return alreadyOff ? null : saved;
+  };
+
   // Relay to the service worker rather than clearing the flag here. A content script cannot
   // call permissions.remove, so doing it in-page would clear `auto` while KEEPING the site
   // grant — the chip and the context menu share the verb "Stop auto-opening", and they must
@@ -2210,20 +2247,17 @@
   // Falls back to the local write when messaging is unavailable (the test harness), which is
   // the old behaviour: flag cleared, grant kept.
   OBR._stopAutoHere = function () {
-    const local = () => OBR.loadSettings().then((s) => {
-      const rule = OBR.matchSiteRuleEx(location.href, s.siteRules);
-      if (!rule || !rule.auto) return false;
-      return OBR.saveSettings({ siteRules: OBR.setRuleAuto(s.siteRules, rule.match, false) });
-    });
-    try {
-      if (!(globalThis.chrome && chrome.runtime && chrome.runtime.sendMessage)) return local();
-      return new Promise((resolve) => {
+    const url = location.href;
+    const local = () => OBR.stopAutoRule(url, OBR.updateSettings);
+    return new Promise((resolve) => {
+      try {
+        if (!globalThis.chrome?.runtime?.sendMessage) return resolve(local());
         chrome.runtime.sendMessage({ type: 'obr-stop-auto' }, (resp) => {
-          if (chrome.runtime.lastError || !resp) return local().then(resolve); // SW asleep/absent
-          resolve(!!resp.ok);
+          if (chrome.runtime.lastError || !resp) return resolve(local()); // SW asleep/absent
+          resolve(resp.ok === null ? null : !!resp.ok);
         });
-      });
-    } catch (e) { return local(); }
+      } catch (e) { resolve(local()); }
+    });
   };
 
   // Transient auto-open status chip, in its OWN tiny shadow host so it rides above
@@ -2280,10 +2314,16 @@
         stop.className = 'stop';
         stop.textContent = OBR.t('autoChipStop');
         stop.addEventListener('click', () => {
-          // Only confirm "turned off" when a rule was actually cleared — _stopAutoHere
-          // resolves false on a no-op (no matching auto rule), so don't flash a misleading
-          // confirmation then.
-          OBR._stopAutoHere().then((ok) => { if (ok) OBR._showAutoChip('stopped'); });
+          clearTimeout(chipTimer);
+          stop.disabled = true;
+          OBR._stopAutoHere().then((ok) => {
+            if (!el.isConnected) return;
+            if (ok === null) return gone();
+            if (ok) return OBR._showAutoChip('stopped');
+            stop.disabled = false;
+            msg.textContent = OBR.t('optSaveFailed');
+            chipTimer = setTimeout(gone, 6000);
+          });
         });
         chip.append(msg, stop);
       } else {

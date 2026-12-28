@@ -482,6 +482,7 @@
   "optAccessWhyUnused": { "message": "Не используется ни одним правилом автооткрытия." },
   "optAccessRemove": { "message": "Удалить" },
   "optAccessRevoke": { "message": "Отозвать" },
+  "optSavedCheckAccess": { "message": "Изменение сохранено. Проверьте раздел «Доступ к сайтам»." },
   "optAccessRevoked": { "message": "Доступ к сайту удалён" },
   "optAccessStillGranted": { "message": "Всё ещё предоставлен — покрыт доступом ко всем сайтам" },
   "optAutoPaused": { "message": "⚠ Нет доступа к сайту — автооткрытие приостановлено." },

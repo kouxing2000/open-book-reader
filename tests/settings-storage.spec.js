@@ -9,11 +9,10 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../src/content/settings.js', import.meta.url), 'utf8');
 
-// The first read of the seeded key fails once; later reads and every write succeed.
-function settingsRealm(seed) {
+// When requested, the first read of the seeded key fails once.
+function settingsRealm(seed, { rejectRead = false } = {}) {
   const data = structuredClone(seed);
   const runtime = { lastError: null };
-  let rejectRead = true;
   let writes = 0;
   const area = {
     get(keys, callback) {
@@ -33,11 +32,23 @@ function settingsRealm(seed) {
   };
   const realm = vm.createContext({
     chrome: { runtime, storage: { sync: area, local: area } },
-    URL, console, setTimeout, clearTimeout,
+    URL, TextEncoder, console, setTimeout, clearTimeout,
   });
-  new vm.Script(source, { filename: 'settings.js' }).runInContext(realm);
-  return { OBR: realm.OBR, data, get writes() { return writes; } };
+  const script = new vm.Script(source, { filename: 'settings.js' });
+  const inject = () => script.runInContext(realm);
+  inject();
+  return { OBR: realm.OBR, inject, data, get writes() { return writes; } };
 }
+
+test('a second injection shares the pending pick write with the first one', async () => {
+  const { OBR, inject } = settingsRealm({});
+  const first = OBR.savePick('first.example', '#first');
+  inject();
+  const second = OBR.savePick('second.example', '#second');
+  expect(await Promise.all([first, second])).toEqual([true, true]);
+  expect(await OBR.loadPick('first.example')).toBe('#first');
+  expect(await OBR.loadPick('second.example')).toBe('#second');
+});
 
 const cases = [
   {
@@ -68,7 +79,7 @@ const cases = [
 
 for (const { name, seed, mutate, failure } of cases) {
   test(`${name}: a failed read keeps the stored records and the next save still works`, async () => {
-    const realm = settingsRealm(seed);
+    const realm = settingsRealm(seed, { rejectRead: true });
     expect(await mutate(realm.OBR)).toBe(failure);
     expect(realm.writes).toBe(0);
     expect(realm.data).toEqual(seed);
@@ -85,7 +96,7 @@ for (const { name, seed, mutate, failure } of cases) {
 }
 
 test('removal rules: tidied, never doubled, the newest kept past the limit, an emptied site gone', async () => {
-  const { OBR, data } = settingsRealm({ obr_unused: 1 });
+  const { OBR, data } = settingsRealm({});
   const rules = () => data.obr_removed && data.obr_removed['a.example'] && Array.from(data.obr_removed['a.example'].r);
   await OBR.editRemoved('a.example', (r) => r.concat('  Also: \n more ', 'css:', '', 'css:.card', 'x'.repeat(OBR.REMOVED_RULE_MAX_LEN + 1)));
   await OBR.editRemoved('a.example', (r) => r.concat('css:.card'));
@@ -96,4 +107,61 @@ test('removal rules: tidied, never doubled, the newest kept past the limit, an e
   await OBR.editRemoved('a.example', () => []);
   expect(rules()).toBeUndefined();
   expect(Object.keys(data.obr_removed)).toEqual([]);
+});
+
+for (const { key, field, edit, load, prefix, success, failure } of [
+  {
+    key: 'obr_hidden', field: 'p', edit: 'editHidden', load: 'loadHidden',
+    prefix: 'images.example/', success: (rules) => rules, failure: null,
+  },
+  {
+    key: 'obr_removed', field: 'r', edit: 'editRemoved', load: 'loadRemoved',
+    prefix: 'css:.', success: () => true, failure: false,
+  },
+]) {
+  const rulesFor = (count) => Array.from({ length: count }, (_, i) =>
+    prefix + '文🙂'.repeat(80) + i);
+
+  test(`${key}: multibyte edits prune the oldest sites and preserve the complete new rules`, async () => {
+    const rules = rulesFor(2);
+    const seed = Object.fromEntries(Array.from({ length: 6 }, (_, i) =>
+      [`site${i}.example`, { [field]: rules, t: 1000 + i }]));
+    const { OBR, data } = settingsRealm({ [key]: seed });
+
+    expect(await OBR[edit]('new.example', () => rules, 2000)).toEqual(success(rules));
+    expect(Buffer.byteLength(key + JSON.stringify(data[key]), 'utf8')).toBeLessThanOrEqual(7500);
+    expect(await OBR[load]('new.example')).toEqual(rules);
+    expect(await OBR[load]('site5.example')).toEqual(rules);
+    expect(await OBR[load]('site0.example')).toEqual([]);
+  });
+
+  test(`${key}: rejects a single oversize entry and keeps unrelated rules`, async () => {
+    const seed = { [key]: { 'kept.example': { [field]: rulesFor(1), t: 1000 } } };
+    const realm = settingsRealm(seed);
+
+    expect(await realm.OBR[edit]('new.example', () => rulesFor(14), 2000)).toBe(failure);
+    expect(realm.writes).toBe(0);
+    expect(realm.data).toEqual(seed);
+  });
+}
+
+test('savePick keeps the current edit in a full map when this device clock is behind', async () => {
+  const picks = Object.fromEntries(Array.from({ length: 50 }, (_, i) =>
+    [`site${i}.example`, { sel: '#article', t: 1000 + i }]));
+  const { OBR, data } = settingsRealm({ obr_picks: picks });
+
+  expect(await OBR.savePick('new.example', '#new', 1)).toBe(true);
+  expect(await OBR.loadPick('new.example')).toBe('#new');
+  expect(await OBR.loadPick('site0.example')).toBeNull();
+  expect(await OBR.loadPick('site49.example')).toBe('#article');
+  expect(Object.keys(data.obr_picks)).toHaveLength(50);
+});
+
+test('savePick counts the storage key in the per-item budget', async () => {
+  const { OBR } = settingsRealm({});
+  const selector = '#' + 'x'.repeat(7460);
+  // The JSON value occupies 7491 bytes. The nine-byte key brings it to 7500.
+  expect(await OBR.savePick('a.example', selector, 1)).toBe(true);
+  expect(await OBR.savePick('a.example', selector + 'x', 2)).toBe(false);
+  expect(await OBR.loadPick('a.example')).toBe(selector);
 });

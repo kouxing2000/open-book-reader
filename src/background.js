@@ -302,11 +302,15 @@ async function runInvoke(tabId, url, mode, opts) {
   // there would appear unprompted (and could stick if the worker is evicted mid-timer).
   if (!(opts && opts.auto)) showWorking(tabId); // cleared in the finally below, whatever happens
   try {
+    // The sentinel's decision belongs to one document. A same-document navigation
+    // also needs the route check at dispatch, even when the document id still matches.
+    const target = opts && opts.documentId ? { tabId, documentIds: [opts.documentId] } : { tabId };
+    const autoKey = opts && opts.auto && !opts.trigger ? OBR._autoPageKey(new URL(url)) : null;
     // Probe the tab. Returns the full page-side STATE, not just "is the engine loaded": a
     // trigger that silently does nothing on a page the reader already worked on is a state
     // problem, not an injection one, and the bare boolean could never show which.
     const [{ result } = {}] = await chrome.scripting.executeScript({
-      target: { tabId },
+      target,
       func: () => {
         const O = globalThis.OBR;
         let ctxAlive = false;
@@ -343,17 +347,18 @@ async function runInvoke(tabId, url, mode, opts) {
       failure = 'reload'; // …and say the same thing on the toolbar, where the user will see it
     }
     if (!st.engine) {
-      await chrome.scripting.executeScript({ target: { tabId }, files: FILES });
+      await chrome.scripting.executeScript({ target, files: FILES });
       if (t) t.mark('inject');
     }
 
     // Toggle the requested mode. Reports what it actually DID (and any throw) so a dispatch
     // that quietly does nothing is visible in the trace instead of looking like a dead trigger.
     const [{ result: acted } = {}] = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: (m, auto, debug, incognito, trigger) => {
+      target,
+      func: (m, auto, debug, incognito, trigger, autoKey) => {
         const OBR = globalThis.OBR;
         if (!OBR) return { did: 'NO OBR IN PAGE — injection did not take' };
+        if (autoKey && !OBR._autoOpenCurrent(autoKey)) return { did: 'stale auto-open' };
         OBR._debug = !!debug; // carry the flag BOTH ways, so turning debug off propagates too
         // A content script cannot tell an incognito tab from a normal one; only the SW can
         // (tab.incognito). Set BEFORE any open() so the very first position/usage write is
@@ -387,14 +392,14 @@ async function runInvoke(tabId, url, mode, opts) {
         }
         return { did: did, before: before, after: snap() };
       },
-      args: [mode, !!(opts && opts.auto), dbg, !!(opts && opts.incognito), (opts && opts.trigger) || null]
+      args: [mode, !!(opts && opts.auto), dbg, !!(opts && opts.incognito), (opts && opts.trigger) || null, autoKey]
     });
     if (t) t.mark('dispatch');
     if (swWant()) swLog('dispatch:', JSON.stringify(acted));
     // Before this func caught its own exceptions, a throw (canonically "Extension context
     // invalidated" from an orphaned engine) rejected executeScript and printed via the outer
     // catch. Capturing it must not make it QUIETER, so surface any non-success unconditionally.
-    if (acted && acted.did && acted.did !== 'dispatched') {
+    if (acted && acted.did && acted.did !== 'dispatched' && acted.did !== 'stale auto-open') {
       console.warn('[OpenBookReader] trigger did not take effect:', acted.did);
     }
     if (t) t.flush('mode=' + mode);
@@ -671,10 +676,11 @@ const SENTINEL_FILES = ['src/content/settings.js', 'src/content/sentinel.js'];
 let sentinelSync = Promise.resolve();
 function syncSentinelRegistration() {
   sentinelSync = sentinelSync.then(async () => {
-    const raw = await new Promise((res) => {
-      try { chrome.storage.sync.get('obr_settings', (d) => { void chrome.runtime.lastError; res((d && d.obr_settings) || {}); }); }
-      catch (e) { res({}); }
-    });
+    const raw = await new Promise((resolve, reject) =>
+      chrome.storage.sync.get(OBR.STORAGE_KEY, (d) => {
+        if (chrome.runtime.lastError || !d) return reject(chrome.runtime.lastError || new Error('No settings response'));
+        resolve(d[OBR.STORAGE_KEY] || {});
+      }));
     OBR.migrateSiteRules(raw);
     // The union of origin patterns over all auto rules (the shared definition — the options
     // page's revoke guard reads the SAME function, so a grant is never released while this
@@ -687,13 +693,14 @@ function syncSentinelRegistration() {
     // rejects a whole registerContentScripts call.)
     const granted = [];
     for (const p of patterns) {
-      const has = await new Promise((res) => {
-        try { chrome.permissions.contains({ origins: [p] }, (h) => { void chrome.runtime.lastError; res(!!h); }); }
-        catch (e) { res(false); }
-      });
+      const has = await new Promise((resolve, reject) =>
+        chrome.permissions.contains({ origins: [p] }, (held) => {
+          if (chrome.runtime.lastError || typeof held !== 'boolean') return reject(chrome.runtime.lastError || new Error('No permission response'));
+          resolve(held);
+        }));
       if (has) granted.push(p);
     }
-    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [SENTINEL_ID] }).catch(() => []);
+    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [SENTINEL_ID] });
     const current = existing && existing[0];
     if (!granted.length) {
       // No active auto rules → UNREGISTER entirely (an empty `matches` array is invalid).
@@ -747,7 +754,7 @@ async function injectSentinelNow(tabId) {
 // since this worker may not outlive it. A request queued behind another prompt writes here
 // when that prompt grants its access too; the other page cannot commit this host's rule.
 // Returns false when the host cannot form a match pattern.
-function enableAutoOpen(host, tab, ask = requestPerm) {
+function enableAutoOpen(host, tab, owner = { tabId: tab?.id }) {
   const origins = OBR.originsForRule(host);
   if (!origins.length) return false; // host can't form a match pattern — options page explains this case
   const finish = async (saved) => {
@@ -755,25 +762,23 @@ function enableAutoOpen(host, tab, ask = requestPerm) {
     await syncSentinelRegistration(); // storage.onChanged also fires, but be explicit + ordered
     injectSentinelNow(tab && tab.id);
   };
-  try {
-    chrome.permissions.contains({ origins }, (has) => {
-      void chrome.runtime.lastError;
-      if (has) return void OBR.storeAutoRule(host, finish);
-      ask({ origins, reason: 'auto-open', host }, (granted, prompted) => {
-        if (!granted) return;
-        if (!(prompted && prompted.reason === 'auto-open' && prompted.host === host)) {
-          return void OBR.storeAutoRule(host, finish);
-        }
-        chrome.storage.sync.get(OBR.STORAGE_KEY, (data) => {
-          if (chrome.runtime.lastError) return;
-          const raw = OBR.migrateSiteRules((data && data[OBR.STORAGE_KEY]) || {});
-          finish(raw.siteRules.some((rule) => rule && rule.match === host && rule.auto === true));
-        });
-      });
+  const ask = () => requestPerm({ origins, reason: 'auto-open', host }, (granted, prompted) => {
+    if (!granted) return;
+    if (!(prompted && prompted.reason === 'auto-open' && prompted.host === host)) {
+      return void OBR.storeAutoRule(host, finish);
+    }
+    chrome.storage.sync.get(OBR.STORAGE_KEY, (data) => {
+      if (chrome.runtime.lastError) return;
+      const raw = OBR.migrateSiteRules((data && data[OBR.STORAGE_KEY]) || {});
+      finish(raw.siteRules.some((rule) => rule && rule.match === host && rule.auto === true));
     });
-  } catch (e) {
-    console.warn('[OpenBookReader] auto-open enable failed:', e && e.message ? e.message : e);
-  }
+  }, owner);
+  // Share choices already checked the article's grant before reaching here.
+  if (owner.share) ask();
+  else checkPerm({ origins }, owner, (has) => {
+    if (has) OBR.storeAutoRule(host, finish);
+    else if (has === false) ask();
+  });
   return true;
 }
 
@@ -810,11 +815,7 @@ chrome.permissions.onRemoved.addListener(() => { syncSentinelRegistration(); });
 // needs no user gesture (only `request` does), so the worker can do it itself.
 function stopAutoOpen(src, done) {
   const finish = (ok) => { if (done) { try { done(ok); } catch (e) { /* receiver gone */ } } };
-  return writeRules((raw) => {
-    const rule = OBR.matchSiteRuleEx(src, raw.siteRules);
-    if (!(rule && rule.auto)) return false;
-    raw.siteRules = OBR.setRuleAuto(raw.siteRules, rule.match, false);
-  }).then((saved) => {
+  return OBR.stopAutoRule(src, writeRules).then((saved) => {
     finish(saved);
     return saved;
   });
@@ -1114,10 +1115,12 @@ function runDownload(msg, sendResponse, sender) {
     let scheme;
     try { scheme = new URL(msg.url).protocol; } catch (e) { scheme = ''; }
     if (!/^(https?|data):$/.test(scheme)) return sendResponse({ ok: false });
-    chrome.downloads.download(
-      { url: msg.url, filename: msg.filename || undefined, conflictAction: 'uniquify' },
-      () => { void chrome.runtime.lastError; sendResponse({ ok: true }); }
-    );
+    try {
+      chrome.downloads.download(
+        { url: msg.url, filename: msg.filename || undefined, conflictAction: 'uniquify' },
+        (id) => sendResponse({ ok: !chrome.runtime.lastError && Number.isInteger(id) && id >= 0 })
+      );
+    } catch (e) { sendResponse({ ok: false }); }
   } else if (msg.type === 'obr-fetch-bytes') {
     // The first message only asks for the permission, over every picture at once.
     if (msg.askOnly) return sendResponse({ ok: true });
@@ -1192,8 +1195,10 @@ function permsFor(msg, ownHost) {
   return null;
 }
 
-let permWindowId = null;
-const permWaiters = []; // { need, cb }; cb(granted, promptedNeed) runs once the prompt resolves
+let permPopup = null;
+const permWaiters = new Set(); // insertion order, with identity preserved across permission reads
+const permChecks = new Set(); // initial grant reads that can lead to a prompt
+let resolvingPerms = false;
 
 /* Surviving the prompt: the PAGE holds the request, the worker holds nothing.
  *
@@ -1224,8 +1229,13 @@ function permsOnly(need) {
   return clean;
 }
 
-function openPermPopup(need) {
+function openPermPopup() {
+  if (permPopup || resolvingPerms || !permWaiters.size) return;
+  const { need, owner } = permWaiters.values().next().value;
   const params = new URLSearchParams();
+  // Two consecutive prompts can ask for the exact same origins. Identify the
+  // page before windows.create returns, even across a worker restart.
+  params.set('request', crypto.randomUUID());
   if (need.permissions) params.set('perms', need.permissions.join(','));
   if (need.origins) params.set('origins', need.origins.join(','));
   if (need.reason) params.set('reason', need.reason);
@@ -1235,71 +1245,105 @@ function openPermPopup(need) {
   // the exact content height after load) so there's no visible jump — and so the escape link is
   // visible even if that resize ever no-ops.
   const isZip = need.origins && need.reason !== 'auto-open' && need.reason !== 'shared-links';
-  chrome.windows.create(
-    {
-      url: chrome.runtime.getURL('src/permission.html') + '?' + params.toString(),
-      type: 'popup',
-      width: 460,
-      height: isZip ? 460 : 340,
-    },
-    (win) => {
+  const popup = { url: chrome.runtime.getURL('src/permission.html') + '?' + params, id: null, owner };
+  permPopup = popup;
+  try {
+    chrome.windows.create({ url: popup.url, type: 'popup', width: 460, height: isZip ? 460 : 340 }, (win) => {
       void chrome.runtime.lastError;
-      if (win) permWindowId = win.id;
-      else resolveWaiters(); // couldn't open the prompt — don't leave callers hanging
-    }
-  );
+      if (popup.replaced && win) chrome.windows.remove(win.id, () => void chrome.runtime.lastError);
+      if (permPopup !== popup) return;
+      if (win) popup.id = win.id;
+      else resolveWaiters(false); // failure to open is not a refusal
+    });
+  } catch (e) { resolveWaiters(false); }
 }
 
-function requestPerm(need, cb) {
-  const wasIdle = permWaiters.length === 0;
-  permWaiters.push({ need, cb });
-  if (wasIdle) openPermPopup(need); // one popup at a time; later requests queue
+function requestPerm(need, cb, owner) {
+  permWaiters.add({ need, cb, owner });
+  watchPermOwners();
+  openPermPopup();
 }
 
-// The share page's asks replace each other instead of queuing: a friend who clicks one choice
-// and then the other has changed their mind, and the window must ask what the page now says it
-// asks. Only a window that holds share-page asks alone is closed; anything else queues as usual.
-// This worker knows only a window it opened itself (permWindowId): after a restart, or before
-// the first window's create callback, the new ask opens beside the old window instead.
-function requestSharePerm(need, cb) {
-  need.share = true;
-  const stale = permWindowId;
-  if (stale === null || !permWaiters.length || !permWaiters.every((w) => w.need.share)) return requestPerm(need, cb);
-  // Take the replaced asks off the queue now, so an ask arriving while the window closes (a ZIP
-  // from another tab) opens its own window instead of being settled with them.
-  const replaced = permWaiters.splice(0);
-  const prompted = replaced[0].need;
-  permWindowId = null;
-  chrome.windows.remove(stale, () => {
-    void chrome.runtime.lastError;
-    // Each replaced ask ends as whatever Chrome holds now (no grant: a no).
-    replaced.forEach((w) => chrome.permissions.contains(permsOnly(w.need), (has) => w.cb(!!has, prompted)));
-    requestPerm(need, cb);
+// The tab can leave even before the first grant read returns. Keep the same
+// request identity from that read through the queue and window creation.
+function checkPerm(need, owner, cb) {
+  permChecks.add(owner);
+  watchPermOwners();
+  const finish = (has) => {
+    const live = permChecks.delete(owner);
+    cb(live ? has : null);
+    watchPermOwners();
+  };
+  try {
+    chrome.permissions.contains(need, (has) => finish(chrome.runtime.lastError ? null : has));
+  } catch (e) { finish(null); }
+}
+
+// Watch only while a request is live. A new document in the same tab does
+// not inherit its predecessor's pending choices, even on a same-URL reload.
+const permTabClosed = (id) => cancelPerms(id);
+const permTabUpdated = (id, info) => { if (info.status === 'loading') cancelPerms(id); };
+let watchingPerms = false;
+function watchPermOwners() {
+  const active = !!(permChecks.size || permWaiters.size);
+  if (active === watchingPerms) return;
+  watchingPerms = active;
+  const method = active ? 'addListener' : 'removeListener';
+  chrome.tabs.onRemoved[method](permTabClosed);
+  chrome.tabs.onUpdated[method](permTabUpdated);
+}
+
+function cancelPerms(tabId, shareOnly = false) {
+  const matches = (owner) => owner && owner.tabId === tabId && (!shareOnly || owner.share);
+  for (const owner of permChecks) if (matches(owner)) permChecks.delete(owner);
+  for (const w of permWaiters) if (matches(w.owner)) permWaiters.delete(w);
+  if (permPopup && matches(permPopup.owner)) {
+    const stale = permPopup;
+    permPopup = null;
+    stale.replaced = true;
+    if (stale.id != null) chrome.windows.remove(stale.id, () => void chrome.runtime.lastError);
+    openPermPopup();
+  }
+  watchPermOwners();
+}
+
+// An auto-open popup also owns a rule write, even when a ZIP needs the same origins.
+function samePrompt(a, b) {
+  const sameSet = (x = [], y = []) => x.length === y.length && x.every((v) => y.includes(v));
+  return a.reason === b.reason && a.host === b.host &&
+    sameSet(a.permissions, b.permissions) && sameSet(a.origins, b.origins);
+}
+
+// A grant can satisfy other requests (e.g. all sites), but a decline answers only
+// the prompt that was shown. Leave the queue in place during the permission reads
+// so a new request cannot start a second popup or jump ahead of an earlier one.
+async function resolveWaiters(shown = true) {
+  if (!permPopup) return;
+  permPopup = null;
+  resolvingPerms = true;
+  const batch = [...permWaiters];
+  const prompted = batch[0].need;
+  const held = await Promise.all(batch.map(({ need }) => new Promise((resolve) => {
+    try {
+      chrome.permissions.contains(permsOnly(need), (has) => resolve(chrome.runtime.lastError ? null : has));
+    } catch (e) { resolve(null); }
+  })));
+  resolvingPerms = false;
+  batch.forEach((w, i) => {
+    if (held[i] === false && !samePrompt(w.need, prompted)) return;
+    if (!permWaiters.delete(w)) return; // superseded during the reads
+    w.cb(held[i] === false && !shown ? null : held[i], prompted);
   });
-}
-
-// Resolve every waiter against the real post-prompt permission state. Safe to call
-// more than once (the result message and the window-close event can both arrive):
-// the first call drains the queue, later calls find it empty and no-op. We re-check
-// chrome.permissions.contains per waiter rather than trusting a single granted bit,
-// because waiters may need different permissions and the popup only asked for the
-// first one's. contains is authoritative here — permissions.request commits the grant
-// before its callback (and thus before either event) fires. Each callback also receives the
-// first popup's need: only that page can have committed an auto-open rule on Allow.
-function resolveWaiters() {
-  permWindowId = null;
-  const prompted = permWaiters[0] && permWaiters[0].need;
-  permWaiters.splice(0).forEach(({ need, cb }) =>
-    chrome.permissions.contains(permsOnly(need), (has) => cb(!!has, prompted))
-  );
+  watchPermOwners();
+  openPermPopup();
 }
 
 // If the user closes the popup window without answering, treat it as a decline. Only this
-// worker's own popup: a worker that started AFTER the popup opened has permWindowId === null
+// worker's own popup: a worker that started AFTER the popup opened has no window id
 // and cannot recognise it, and guessing from any window close would decline a prompt that is
 // still on screen. Such a page is retrying on its own timer and needs nothing from here.
 chrome.windows.onRemoved.addListener((id) => {
-  if (id === permWindowId) resolveWaiters();
+  if (permPopup && id === permPopup.id) resolveWaiters();
 });
 
 // site/read.html (where every "Share this article" link lands) is the only web page that can
@@ -1316,7 +1360,7 @@ chrome.windows.onRemoved.addListener((id) => {
 //   never be written without Chrome's prompt.
 //   Neither reply says whether access was granted, because the worker routinely dies while the
 //   prompt is up; the page re-pings until the grant shows. A second ask while the first one's
-//   window is up replaces that window when this worker opened it (requestSharePerm).
+//   window is up replaces that tab's earlier choice.
 // - obr-open-shared: the page is about to replace itself with the article; open the reader when
 //   the sender's own tab has loaded it. Only with a grant that already covers the article (this
 //   path never prompts) and only for http(s).
@@ -1328,21 +1372,29 @@ chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'obr-ping') {
     const target = sharedTarget(msg.url);
     chrome.permissions.contains({ origins: [target ? articleOrigin(target) : '<all_urls>'] },
-      (has) => { void chrome.runtime.lastError; sendResponse({ ok: true, autoRead: !!has }); });
+      (has) => {
+        void chrome.runtime.lastError;
+        const mine = (owner) => owner?.share && owner.tabId === sender.tab?.id;
+        const pending = [...permChecks].some(mine) || [...permWaiters].some((w) => mine(w.owner));
+        sendResponse({ ok: true, autoRead: !!has, pending });
+      });
     return true;
   }
-  if (msg.type === 'obr-allow-shared-links') {
-    requestSharePerm({ origins: ['<all_urls>'], reason: 'shared-links' }, () => {});
-    sendResponse({ ok: true });
-    return;
-  }
-  if (msg.type === 'obr-auto-open-site') {
-    const target = sharedTarget(msg.url);
-    if (!target) { sendResponse({ ok: false }); return; }
-    chrome.permissions.contains({ origins: [articleOrigin(target)] }, (covered) => {
-      void chrome.runtime.lastError;
+  if (msg.type === 'obr-allow-shared-links' || msg.type === 'obr-auto-open-site') {
+    const tabId = sender.tab && sender.tab.id;
+    const site = msg.type === 'obr-auto-open-site';
+    const target = site && sharedTarget(msg.url);
+    if (tabId == null || (site && !target)) { sendResponse({ ok: false }); return; }
+    cancelPerms(tabId, true);
+    const owner = { tabId, share: true };
+    if (!site) {
+      requestPerm({ origins: ['<all_urls>'], reason: 'shared-links' }, () => {}, owner);
+      sendResponse({ ok: true });
+      return;
+    }
+    checkPerm({ origins: [articleOrigin(target)] }, owner, (covered) => {
       // No tab: the share page gets no sentinel.
-      sendResponse({ ok: !covered && enableAutoOpen(OBR.normalizeHost(target.href), null, requestSharePerm) });
+      sendResponse({ ok: covered === false && enableAutoOpen(OBR.normalizeHost(target.href), null, owner) });
     });
     return true;
   }
@@ -1363,7 +1415,11 @@ const SHARED_OPEN_TTL = 60000;
 // A listener still armed when Chrome evicts this worker stays registered with Chrome, which
 // would then wake the worker on every navigation in every tab. Adding and removing one at
 // startup clears that registration, at the cost of at most one stray wake.
-{ const noop = () => {}; chrome.tabs.onUpdated.addListener(noop); chrome.tabs.onUpdated.removeListener(noop); }
+for (const event of [chrome.tabs.onUpdated, chrome.tabs.onRemoved]) {
+  const noop = () => {};
+  event.addListener(noop);
+  event.removeListener(noop);
+}
 // The shared article and the page that loaded: same host (www. aside) and path (a trailing
 // slash aside). The scheme may differ (http upgraded to https) and so may the query.
 function sameArticle(a, b) {
@@ -1411,12 +1467,16 @@ function openShared(url, tab, sendResponse) {
   });
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+function handleMessage(msg, _sender, sendResponse) {
   if (!msg || typeof msg.type !== 'string') return;
 
   // The permission page reports its result; re-evaluate everything waiting.
   // Respond so the page's close() is driven by a real reply, not a closed channel.
-  if (msg.type === 'obr-perms-result') { resolveWaiters(); sendResponse({ ok: true }); return true; }
+  if (msg.type === 'obr-perms-result') {
+    if (permPopup && _sender.url === permPopup.url) resolveWaiters();
+    sendResponse({ ok: true });
+    return true;
+  }
 
   // A content script's catalog for the uiLanguage setting (settings.js, OBR.loadUiCatalog). A
   // content script cannot read the package's files without web_accessible_resources, which
@@ -1429,37 +1489,34 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
-  // The auto-open sentinel passed its ladder. Don't trust page-side state: re-run the
-  // rule match on the SENDER's URL against fresh settings and require the winning rule
-  // to actually carry auto:true (a page can't talk itself into an open the user never
-  // configured); the mode must be one of the two concrete engines and must agree with
-  // the rule (an 'auto' rule resolves page-side, so either engine is legitimate there).
-  // The in-overlay chip's "Stop auto-opening on this site". A content script can't call
-  // permissions.remove, so it relays here instead of clearing the flag itself — otherwise the
-  // chip and the context menu would share a verb while only one of them released the grant.
-  // The sender's own URL decides which rule (never a URL from the message body).
-  if (msg.type === 'obr-stop-auto') {
-    const url = (_sender && _sender.url) || (_sender && _sender.tab && _sender.tab.url) || '';
-    if (!url) { sendResponse({ ok: false }); return true; }
-    stopAutoOpen(url, (ok) => sendResponse({ ok: !!ok }));
-    return true; // async response
-  }
-
-  if (msg.type === 'obr-auto-open') {
+  // On pushState and replaceState the sender can still name the original document URL.
+  // Only the top frame acts for a tab. Chrome's current tab URL selects the rule for
+  // both opening and stopping. The page's key can only veto a stale request.
+  if (msg.type === 'obr-auto-open' || msg.type === 'obr-stop-auto') {
     const tab = _sender && _sender.tab;
-    const url = (_sender && _sender.url) || (tab && tab.url) || '';
+    const url = tab && (tab.url || _sender.url);
+    if (!url || !tab.id || _sender.frameId !== 0) { sendResponse({ ok: false }); return true; }
+    if (_sender.url && new URL(_sender.url).origin !== new URL(url).origin) {
+      sendResponse({ ok: false });
+      return true;
+    }
+    if (msg.type === 'obr-stop-auto') {
+      stopAutoOpen(url, (ok) => sendResponse({ ok }));
+      return true;
+    }
     const mode = msg.mode === 'images' ? 'images' : msg.mode === 'text' ? 'text' : null;
-    if (!tab || !tab.id || !url || !mode) { sendResponse({ ok: false }); return true; }
+    if (!mode || msg.pageKey !== OBR._autoPageKey(new URL(url))) { sendResponse({ ok: false }); return true; }
+    // The worker authorizes the mode against fresh rules, even for a matching page key.
     chrome.storage.sync.get('obr_settings', (data) => {
-      void chrome.runtime.lastError;
-      const raw = (data && data.obr_settings) || {};
+      if (chrome.runtime.lastError || !data) { sendResponse({ ok: false }); return; }
+      const raw = data.obr_settings || {};
       OBR.migrateSiteRules(raw);
       const rule = OBR.matchSiteRuleEx(url, raw.siteRules);
       if (!rule || rule.auto !== true || (rule.mode !== 'auto' && rule.mode !== mode)) {
         sendResponse({ ok: false });
         return;
       }
-      invokeReader(tab.id, url, mode, { auto: true, incognito: tab.incognito });
+      invokeReader(tab.id, url, mode, { auto: true, incognito: tab.incognito, documentId: _sender.documentId });
       sendResponse({ ok: true });
     });
     return true; // async response
@@ -1508,17 +1565,23 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     const need = permsFor(msg, senderHost(_sender));
     // Nothing host-scoped to ask for (e.g. every image is a data:/blob: URL) — no prompt.
     if (!need) { runDownload(msg, sendResponse, _sender); return true; }
-    chrome.permissions.contains(need, (has) => {
+    const owner = { tabId: _sender?.tab?.id };
+    const checked = (has) => {
+      if (has === null) return sendResponse({ ok: false });
       if (has) return runDownload(msg, sendResponse, _sender);
       // A retry from a page whose first attempt outlived its worker (see the prompt note
       // above). The prompt it opened is still on screen, so answer from permission state
       // alone and never open a second one.
       if (msg.noPrompt) return sendResponse({ pending: true });
-      requestPerm(need, (granted) => (granted ? runDownload(msg, sendResponse, _sender) : sendResponse(denied)));
-    });
+      requestPerm(need, (granted) => (granted ? runDownload(msg, sendResponse, _sender)
+        : sendResponse(granted === false ? denied : { ok: false })), owner);
+    };
+    if (msg.noPrompt) chrome.permissions.contains(need, checked);
+    else checkPerm(need, owner, checked);
     return true; // async response
   }
-});
+}
+chrome.runtime.onMessage.addListener(handleMessage);
 
 /* Worker READY. Every listener above is now registered — this is the moment a queued trigger can
  * finally be handled, so this reading is the true cold-start cost the user waits out. Kept at the

@@ -31,7 +31,7 @@ test('auto-opens a forum topic page (prose + anchor block pass)', async ({ page 
   expect(s.outcome).toBe('opened');
   expect(s.mode).toBe('text');
   expect(s.probesDone).toBe(1); // the prose check saw the post, so no waiting for the last probe
-  expect(await autoOpenMessages(page)).toEqual([{ type: 'obr-auto-open', mode: 'text' }]);
+  expect(await autoOpenMessages(page)).toEqual([{ type: 'obr-auto-open', mode: 'text', pageKey: page.url() }]);
 });
 
 test('Smart pick never opens a forum index of long topic titles (the anchor-block gate)', async ({ page }) => {
@@ -84,7 +84,7 @@ test('an images rule opens a lazy manga chapter with nothing decoded yet', async
   expect(s.outcome).toBe('opened');
   expect(s.mode).toBe('images');
   expect(s.probesDone).toBe(1); // the image check saw the placeholders on the first probe
-  expect(await autoOpenMessages(page)).toEqual([{ type: 'obr-auto-open', mode: 'images' }]);
+  expect(await autoOpenMessages(page)).toEqual([{ type: 'obr-auto-open', mode: 'images', pageKey: page.url() }]);
 });
 
 test('an auto-mode rule resolves text-first (an article always wins)', async ({ page }) => {
@@ -119,7 +119,7 @@ test('a Reader rule opens a list page too, once the settle window ends', async (
   expect(s.outcome).toBe('opened');
   expect(s.mode).toBe('text');
   expect(s.probesDone).toBe(4);
-  expect(await autoOpenMessages(page)).toEqual([{ type: 'obr-auto-open', mode: 'text' }]);
+  expect(await autoOpenMessages(page)).toEqual([{ type: 'obr-auto-open', mode: 'text', pageKey: page.url() }]);
 });
 
 test('a Reader rule opens a picture page on the first probe', async ({ page }) => {
@@ -139,7 +139,7 @@ test('a Gallery rule opens a page that declares itself a list (no veto)', async 
   const s = await waitSentinelDone(page);
   expect(s.outcome).toBe('opened');
   expect(s.mode).toBe('images');
-  expect(await autoOpenMessages(page)).toEqual([{ type: 'obr-auto-open', mode: 'images' }]);
+  expect(await autoOpenMessages(page)).toEqual([{ type: 'obr-auto-open', mode: 'images', pageKey: page.url() }]);
 });
 
 test('a Reader rule opens a post kept in one <div> split by <br> on the first probe', async ({ page }) => {
@@ -344,6 +344,7 @@ test('suppression is per exact page (query included) and survives SPA navigation
   });
   expect((await waitSentinelDone(page, 2)).outcome).toBe('opened');
   expect(await autoOpenMessages(page)).toHaveLength(2);
+  expect((await autoOpenMessages(page))[1].pageKey).toBe(page.url());
 
   // SPA back to the DISMISSED page: suppressed for the rest of the page session.
   await page.evaluate(() => {
@@ -353,6 +354,25 @@ test('suppression is per exact page (query included) and survives SPA navigation
   const s = await waitSentinelDone(page, 3);
   expect(s.outcome).toBe('suppressed');
   expect(await autoOpenMessages(page)).toHaveLength(2); // no third open
+});
+
+test('the sentinel retries a stale open after a query-only replacement', async ({ page }) => {
+  await gotoFixture(page, 'illustrated-article.html?chapter=1');
+  await seedSettings(page, AUTO_TEXT);
+  const initial = page.url();
+  const replacement = new URL('?chapter=2', initial).href;
+  await page.evaluate((url) => {
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = (message, callback) => {
+      if (message.type !== 'obr-auto-open') return send(message, callback);
+      send(message, () => {});
+      if (location.href !== url) history.replaceState(null, '', url);
+      callback({ ok: false });
+    };
+  }, replacement);
+  await injectSentinel(page);
+  await expect.poll(async () => (await autoOpenMessages(page)).map(({ pageKey }) => pageKey))
+    .toEqual([initial, replacement]);
 });
 
 test('a page you closed stays closed while it rewrites its address as you scroll; a topic click still opens', async ({ page }) => {
@@ -642,6 +662,186 @@ test('the status pill Stop relays to the service worker (which owns clear + rele
   await page.evaluate(() => OBR.close());
   await expectNoAutoChip(page);
 });
+
+test('Stop reports a failed save and can retry when another control already stopped auto-open', async ({ page }) => {
+  await gotoFixture(page, 'forum-topic.html');
+  await seedSettings(page, AUTO_TEXT);
+  await injectAll(page);
+  await page.evaluate(async () => {
+    const send = chrome.runtime.sendMessage;
+    const responses = [{ ok: false }, { ok: null }];
+    chrome.runtime.sendMessage = (msg, cb) => {
+      if (msg.type === 'obr-stop-auto') return cb(responses.shift());
+      return send(msg, cb);
+    };
+    await OBR.open({ trigger: 'auto' });
+  });
+  await page.clock.install();
+  await clickStatusAction(page, 'stop-auto');
+  await expect.poll(() => readStatus(page).then((st) => st.label)).toBe("Couldn't save — try again");
+  await page.clock.fastForward(6000);
+  await expect.poll(() => readStatus(page).then((st) => st.acts)).toContain('stop-auto');
+  await clickStatusAction(page, 'stop-auto');
+  await expect.poll(() => readStatus(page).then((st) => st.acts)).not.toContain('stop-auto');
+  expect((await readStatus(page)).label).not.toBe("Couldn't save — try again");
+  await page.evaluate(() => OBR.close());
+  await expectNoAutoChip(page);
+});
+
+for (const [open, host] of [['open', '#obr-host'], ['openGallery', '#obr-gallery-host']]) {
+  test(`a route change during the settings read cancels a delayed auto ${open}, while a manual open works`, async ({ page }) => {
+    await gotoFixture(page, 'illustrated-article.html');
+    await injectAll(page);
+    await page.evaluate(async (method) => {
+      const load = OBR.loadSettings;
+      const settings = await load();
+      let finishRead;
+      OBR.loadSettings = () => new Promise((resolve) => { finishRead = resolve; });
+      try {
+        const pending = OBR[method]({ trigger: 'auto' });
+        history.pushState(null, '', '?chapter=2');
+        finishRead(settings);
+        await pending;
+      } finally {
+        OBR.loadSettings = load;
+      }
+    }, open);
+    const isShown = () => page.evaluate((id) => {
+      const overlay = document.querySelector(id);
+      return !!overlay && getComputedStyle(overlay).display !== 'none';
+    }, host);
+    expect(await isShown()).toBe(false);
+    await page.evaluate((method) => OBR[method](), open);
+    expect(await isShown()).toBe(true);
+  });
+
+  test(`manual ${open} on a new route can open while an earlier auto settings read is pending`, async ({ page }) => {
+    await gotoFixture(page, 'illustrated-article.html');
+    await injectAll(page);
+    const shown = await page.evaluate(async ({ open, host }) => {
+      const load = OBR.loadSettings;
+      const settings = await load();
+      let release;
+      const held = new Promise((resolve) => { release = () => resolve(settings); });
+      OBR.loadSettings = () => held;
+      const pending = OBR[open]({ trigger: 'auto' });
+      OBR.loadSettings = load;
+      const isShown = () => {
+        const overlay = document.querySelector(host);
+        return !!overlay && getComputedStyle(overlay).display !== 'none';
+      };
+      history.pushState(null, '', '?chapter=2');
+      let beforeRelease;
+      try {
+        await OBR[open]();
+        beforeRelease = isShown();
+      } finally {
+        release();
+        await pending;
+      }
+      return [beforeRelease, isShown()];
+    }, { open, host });
+    expect(shown).toEqual([true, true]);
+  });
+}
+
+test('the auto reader discards an attempt that leaves its route during the saved-pick read', async ({ page }) => {
+  await gotoFixture(page, 'illustrated-article.html');
+  await injectAll(page);
+  const positionReads = await page.evaluate(async () => {
+    const routeA = location.href;
+    const articleA = document.querySelector('article');
+    const articleB = articleA.cloneNode(true);
+    articleB.querySelector('p:not(.byline)').prepend('Other article marker. ');
+    let pickStarted, releasePick;
+    const started = new Promise((resolve) => { pickStarted = resolve; });
+    OBR.loadPick = () => new Promise((resolve) => {
+      releasePick = resolve;
+      pickStarted();
+    });
+    const keys = [];
+    OBR.loadPositionEntry = async (key) => {
+      keys.push(key);
+      // If the reader wrongly reads B, return to A before its final route check.
+      history.pushState(null, '', routeA);
+      articleB.replaceWith(articleA);
+      return null;
+    };
+    const pending = OBR.open({ trigger: 'auto' });
+    if (!(await Promise.race([started.then(() => true), pending.then(() => false)]))) {
+      throw new Error('Reader attempt completed before reading the saved pick');
+    }
+    history.pushState(null, '', '/other-article.html');
+    articleA.replaceWith(articleB);
+    releasePick(null);
+    await pending;
+    return keys;
+  });
+  expect(positionReads).toEqual([]);
+  await expect(page.locator('#obr-host')).toBeHidden();
+});
+
+for (const failure of ['empty reply', 'synchronous throw']) {
+  test(`Stop falls back to the original route after a messaging ${failure}`, async ({ page }) => {
+    await gotoFixture(page, 'forum-topic.html');
+    const ruleA = { match: 'localhost/forum-topic.html', mode: 'text', auto: true };
+    const ruleB = { match: 'localhost/forum-list.html', mode: 'images', auto: true };
+    await seedSettings(page, { siteRules: [ruleA, ruleB] });
+    await injectAll(page);
+    const result = await page.evaluate(async (failure) => {
+      chrome.runtime.sendMessage = (_message, callback) => {
+        if (failure === 'synchronous throw') {
+          history.pushState(null, '', '/forum-list.html');
+          throw new Error('Messaging unavailable');
+        }
+        queueMicrotask(() => {
+          history.pushState(null, '', '/forum-list.html');
+          callback();
+        });
+      };
+      const ok = await OBR._stopAutoHere();
+      return { ok, rules: (await OBR.loadSettings()).siteRules };
+    }, failure);
+    expect(result).toEqual({ ok: true, rules: [{ match: ruleA.match, mode: ruleA.mode }, ruleB] });
+  });
+}
+
+for (const outcome of ['failure', 'success', 'dismissed', 'replaced']) {
+  test(`a delayed Stop reply respects the chip state when ${outcome}`, async ({ page }) => {
+    await gotoFixture(page, 'forum-topic.html');
+    await injectAll(page);
+    const now = new Date('2026-01-01T10:00:00Z');
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(new Date(now.getTime() + 60_000));
+    await page.evaluate(() => {
+      chrome.runtime.sendMessage = (message, callback) => {
+        if (message.type === 'obr-stop-auto') window.finishStop = callback;
+      };
+      OBR._showAutoChip('closed', 'localhost');
+    });
+    await page.clock.fastForward(5500);
+    const chip = page.locator('#obr-auto-chip-host');
+    await expect(chip.locator('.stop')).toBeVisible();
+    await chip.locator('.stop').dispatchEvent('click');
+    if (outcome === 'dismissed') await chip.locator('.x').dispatchEvent('click');
+    if (outcome === 'replaced') {
+      await page.evaluate(() => OBR._showAutoChip('enabled', 'replacement.test'));
+      await expect(chip).toContainText('Auto-open is on for replacement.test');
+    }
+    await page.clock.fastForward(600);
+    await page.evaluate(async (outcome) => {
+      window.finishStop({ ok: outcome === 'success' || outcome === 'dismissed' });
+      await Promise.resolve();
+    }, outcome);
+    if (outcome === 'dismissed') await expect(chip).toHaveCount(0);
+    else if (outcome === 'replaced') await expect(chip).toContainText('Auto-open is on for replacement.test');
+    else if (outcome === 'success') await expect(chip).toContainText('Auto-open turned off for this site');
+    else {
+      await expect(chip).toContainText("Couldn't save — try again");
+      await expect(chip.locator('.stop')).toBeEnabled();
+    }
+  });
+}
 
 // Messaging absent (no SW at all) must still turn auto-open off rather than silently doing
 // nothing — the fallback keeps the flag clear locally, accepting that the grant stays.

@@ -160,11 +160,16 @@ test('syncSentinelRegistration tracks the auto rules: register, skip invalid glo
   const r = await serviceWorker.evaluate(async () => {
     const out = {};
     const realContains = chrome.permissions.contains;
+    const realGet = chrome.storage.sync.get;
     chrome.permissions.contains = (_need, cb) => cb(true); // pretend the origins are granted
     try {
       await new Promise((res) => chrome.storage.sync.set({ obr_settings: { siteRules: [
         { match: 'example.com', mode: 'text', auto: true },
         { match: 'ex*ample.com', mode: 'text', auto: true }, // originsForRule → [] — must not poison the batch
+        { match: 'ex＊ample.test', mode: 'text', auto: true },
+        { match: 'https://malformed.test/blog', mode: 'text', auto: true },
+        { match: 'malformed.test:abc/blog', mode: 'text', auto: true },
+        { match: '192.0.2.1/blog', mode: 'text', auto: true },
       ] } }, res));
       await syncSentinelRegistration();
       const regged = await chrome.scripting.getRegisteredContentScripts({ ids: ['obr-sentinel'] });
@@ -172,20 +177,39 @@ test('syncSentinelRegistration tracks the auto rules: register, skip invalid glo
       out.persist = regged[0] && regged[0].persistAcrossSessions;
       out.js = regged[0] && regged[0].js.map((p) => p.split('/').pop());
 
-      // Dropping the last auto flag must UNREGISTER (an empty matches array is invalid).
-      await new Promise((res) => chrome.storage.sync.set({ obr_settings: { siteRules: [
-        { match: 'example.com', mode: 'text' },
-      ] } }, res));
+      const currentMatches = async () => (await chrome.scripting.getRegisteredContentScripts(
+        { ids: ['obr-sentinel'] }))[0]?.matches.slice().sort();
+      chrome.storage.sync.get = () => { throw new Error('Settings unavailable'); };
+      await syncSentinelRegistration();
+      out.thrownRead = await currentMatches();
+      chrome.storage.sync.get = (_key, cb) => cb();
+      await syncSentinelRegistration();
+      out.emptyRead = await currentMatches();
+      chrome.storage.sync.get = realGet;
+
+      chrome.permissions.contains = () => { throw new Error('Grant check unavailable'); };
+      await syncSentinelRegistration();
+      out.thrownGrant = await currentMatches();
+      chrome.permissions.contains = (_need, cb) => cb();
+      await syncSentinelRegistration();
+      out.emptyGrant = await currentMatches();
+
+      // A valid empty settings read must unregister the sentinel.
+      await chrome.storage.sync.remove('obr_settings');
       await syncSentinelRegistration();
       out.after = (await chrome.scripting.getRegisteredContentScripts({ ids: ['obr-sentinel'] })).length;
     } finally {
+      chrome.storage.sync.get = realGet;
       chrome.permissions.contains = realContains;
     }
     return out;
   });
-  expect(r.matches).toEqual(['*://example.com/*', '*://www.example.com/*']);
+  expect(r.matches).toEqual(['*://192.0.2.1/*', '*://example.com/*', '*://www.example.com/*']);
   expect(r.persist).toBe(true); // survives browser restarts without re-registration
   expect(r.js).toEqual(['settings.js', 'sentinel.js']);
+  for (const fault of ['thrownRead', 'emptyRead', 'thrownGrant', 'emptyGrant']) {
+    expect(r[fault], fault).toEqual(r.matches);
+  }
   expect(r.after).toBe(0);
 });
 
@@ -543,36 +567,76 @@ test('a SOFT block (a normal URL that would not inject) offers Report; a real ch
   expect(decodeURIComponent(popups.soft.split('&u=')[1])).toBe('https://news.test/story/7');
 });
 
-// A shared link (handed over by site/read.html) opens the reader under its own trigger, never
-// as the auto-open sentinel's 'auto': the page would show the auto chip, whose "Stop auto-opening
-// on this site" has no rule to stop for a shared link. The dispatch function is captured from
-// the real invokeReader and run against a stand-in OBR, so what is pinned is the call the page
-// actually receives.
-test('a shared-link open dispatches open({ trigger: "shared" }), not the auto-open path', async ({ serviceWorker, page }) => {
-  const calls = await serviceWorker.evaluate(async () => {
+test('auto-open and Stop follow the live tab route when the sender still names the first page', async ({ serviceWorker }) => {
+  const out = await serviceWorker.evaluate(async () => {
+    const original = 'https://site.test/stories/one';
+    const current = 'https://site.test/photos/two?album=2';
+    const sender = { url: original, frameId: 0, documentId: 'doc', tab: { id: 1, url: current + '#photo' } };
+    const send = (msg) => new Promise((reply) => handleMessage(msg, sender, reply));
+    const open = (mode, pageKey) => send({ type: 'obr-auto-open', mode, pageKey });
+    const calls = [];
+    invokeReader = (id, url, mode, opts) => calls.push({ id, url, mode, documentId: opts.documentId });
+    await chrome.storage.sync.set({ obr_settings: { siteRules: [
+      { match: 'site.test/stories/*', mode: 'text', auto: true },
+      { match: 'site.test/photos/*', mode: 'images', auto: true },
+    ] } });
+    const stale = await open('text', original);
+    const wrongMode = await open('text', current);
+    const wrongQuery = await open('images', current + '0');
+    const fresh = await open('images', current);
+    const stop = await send({ type: 'obr-stop-auto' });
+    return { stale, wrongMode, wrongQuery, fresh, calls, stop, rules: (await OBR.loadSettings()).siteRules };
+  });
+  expect(out).toEqual({
+    stale: { ok: false }, wrongMode: { ok: false }, wrongQuery: { ok: false },
+    fresh: { ok: true }, stop: { ok: true },
+    calls: [{ id: 1, url: 'https://site.test/photos/two?album=2#photo', mode: 'images', documentId: 'doc' }],
+    rules: [
+      { match: 'site.test/stories/*', mode: 'text', auto: true },
+      { match: 'site.test/photos/*', mode: 'images' },
+    ],
+  });
+});
+
+test('sentinel dispatch stays on the original document and route; shared and manual opens stay independent', async ({ serviceWorker, page }) => {
+  await gotoArticle(page);
+  await injectReader(page);
+  const calls = await serviceWorker.evaluate(async (url) => {
     const real = chrome.scripting.executeScript;
     const seen = [];
     chrome.scripting.executeScript = async (inj) => {
-      seen.push({ args: inj.args || null, src: inj.func ? inj.func.toString() : null, files: inj.files || null });
-      if (!inj.args) return [{ result: { engine: true, ctxAlive: true } }]; // the probe: a live engine
+      seen.push({ target: inj.target, args: inj.args, src: inj.func?.toString() });
+      if (!inj.args) return [{ result: { engine: true, ctxAlive: true } }];
       return [{ result: { did: 'dispatched' } }];
     };
     try {
-      await invokeReader(1, 'https://news.test/story/7', 'text', { auto: true, trigger: 'shared' });
-      await invokeReader(1, 'https://news.test/story/7', 'text', { auto: true });
+      await invokeReader(1, url, 'text', { auto: true, documentId: 'sentinel-document' });
+      await invokeReader(1, url, 'text', { auto: true, trigger: 'shared' });
+      await invokeReader(1, url, 'text');
     } finally { chrome.scripting.executeScript = real; }
-    return seen.filter((c) => c.args); // the two dispatches
-  });
-  expect(calls.map((c) => c.args[4])).toEqual(['shared', null]);
-  const run = (c) => page.evaluate(({ src, args }) => {
+    return seen;
+  }, page.url());
+  expect(calls.slice(0, 2).map((call) => call.target)).toEqual([
+    { tabId: 1, documentIds: ['sentinel-document'] },
+    { tabId: 1, documentIds: ['sentinel-document'] },
+  ]);
+  const [sentinel, shared, manual] = calls.filter((call) => call.args);
+  const run = (call, route, suppress = false) => page.evaluate(({ src, args, route, suppress }) => {
+    history.replaceState(null, '', route);
+    if (suppress) OBR._autoSuppress();
     const opened = [];
-    globalThis.OBR = { open: (o) => opened.push(o), toggle: () => opened.push('toggle') };
-    // eslint-disable-next-line no-new-func
+    OBR.open = (opts) => opened.push(opts.trigger);
+    OBR.toggle = () => opened.push('toggle');
     new Function('return (' + src + ')')()(...args);
     return opened;
-  }, c);
-  expect(await run(calls[0])).toEqual([{ trigger: 'shared' }]);
-  expect(await run(calls[1])).toEqual([{ trigger: 'auto' }]); // the sentinel's path is unchanged
+  }, { ...call, route, suppress });
+  const { pathname } = new URL(page.url());
+  expect(await run(sentinel, pathname + '#section')).toEqual(['auto']);
+  expect(await run(sentinel, pathname + '?page=2')).toEqual([]);
+  expect(await run(sentinel, '/another-story.html')).toEqual([]);
+  expect(await run(sentinel, pathname, true)).toEqual([]);
+  expect(await run(shared, pathname)).toEqual(['shared']);
+  expect(await run(manual, pathname)).toEqual(['toggle']);
 });
 
 test('isHardBlock covers what blocked.html actually claims, not just the URL scheme', async ({ serviceWorker }) => {
@@ -984,7 +1048,7 @@ for (const action of ['cancel', 'close', 'retry']) {
     await serviceWorker.evaluate(() => { globalThis.__grantHeld = true; });
     await popup.locator('#allow').click();
     await expect(popup.locator('#why')).toHaveText(saveError);
-    expect(await serviceWorker.evaluate(() => permWaiters.length)).toBe(1);
+    expect(await serviceWorker.evaluate(() => permWaiters.size)).toBe(1);
 
     if (action === 'close') await popup.close();
     else {
@@ -992,7 +1056,7 @@ for (const action of ['cancel', 'close', 'retry']) {
       await popup.locator(action === 'retry' ? '#allow' : '#cancel').click();
       await expect.poll(() => popup.isClosed()).toBe(true);
     }
-    await expect.poll(() => serviceWorker.evaluate(() => permWaiters.length)).toBe(0);
+    await expect.poll(() => serviceWorker.evaluate(() => permWaiters.size)).toBe(0);
     const out = await serviceWorker.evaluate(async () => {
       await OBR._settingsWriteChain;
       await syncSentinelRegistration();
@@ -1034,12 +1098,12 @@ test('core settings: a ZIP popup’s broad grant completes a queued auto-open re
     return !!popup;
   }).toBe(true);
   await expect(popup.locator('#allowAll')).toBeVisible();
-  expect(await serviceWorker.evaluate(() => permWaiters.length)).toBe(2);
+  expect(await serviceWorker.evaluate(() => permWaiters.size)).toBe(2);
   await popup.evaluate(() => { chrome.permissions.request = (_need, callback) => callback(true); });
   await serviceWorker.evaluate(() => { globalThis.__grantHeld = true; });
   await popup.locator('#allowAll').click();
   await expect.poll(() => popup.isClosed()).toBe(true);
-  await expect.poll(() => serviceWorker.evaluate(() => permWaiters.length)).toBe(0);
+  await expect.poll(() => serviceWorker.evaluate(() => permWaiters.size)).toBe(0);
   const out = await serviceWorker.evaluate(async () => {
     await OBR._settingsWriteChain;
     await syncSentinelRegistration();
@@ -1050,4 +1114,100 @@ test('core settings: a ZIP popup’s broad grant completes a queued auto-open re
   });
   expect(out.rules).toEqual([{ match: 'queued.test', mode: 'auto', auto: true }]);
   expect(out.injections).toBeGreaterThan(0);
+});
+
+test('a permission answer settles only its prompt, even before the window id arrives', async ({ page, serviceWorker }) => {
+  const first = await serviceWorker.evaluate(() => {
+    self.prompts = [];
+    self.replies = [];
+    self.granted = false;
+    chrome.windows.create = ({ url }, created) => self.prompts.push({ url, created });
+    chrome.permissions.contains = (need, cb) => cb(self.granted && !!need.permissions);
+    const ask = (name, need) => requestPerm(need, (ok) => self.replies.push([name, ok]));
+    ask('zip', { origins: ['*://a.test/*', '*://b.test/*'] });
+    ask('one', { permissions: ['downloads'] });
+    ask('epub', { origins: ['*://b.test/*', '*://a.test/*'] });
+    ask('two', { permissions: ['downloads'] });
+    return self.prompts[0].url;
+  });
+  const answer = () => page.evaluate(() => chrome.runtime.sendMessage({ type: 'obr-perms-result' }));
+  await page.goto(first);
+  await answer();
+  const declined = [['zip', false], ['epub', false]];
+  await expect.poll(() => serviceWorker.evaluate(() => self.replies)).toEqual(declined);
+  const second = await serviceWorker.evaluate(() => {
+    self.prompts[1].created({ id: 222 });
+    self.prompts[0].created({ id: 111 }); // obsolete create callback
+    return self.prompts[1].url;
+  });
+  expect(new URL(second).searchParams.get('perms')).toBe('downloads');
+  await answer(); // duplicate from the first page must not decline the second ask
+  expect(await serviceWorker.evaluate(() => self.replies)).toEqual(declined);
+  await page.goto(second);
+  await serviceWorker.evaluate(() => { self.granted = true; });
+  await answer();
+  await expect.poll(() => serviceWorker.evaluate(() => self.replies))
+    .toEqual([...declined, ['one', true], ['two', true]]);
+  expect(await serviceWorker.evaluate(() => self.prompts.length)).toBe(2);
+});
+
+test('a later grant starts downloads only for tabs that are still waiting', async ({ context, page, extensionId, serviceWorker }) => {
+  const popup = context.waitForEvent('page', (p) => p.url().includes('/src/permission.html?'));
+  await serviceWorker.evaluate(() => {
+    self.started = [];
+    self.allowed = false;
+    chrome.permissions.contains = (_, cb) => cb(self.allowed);
+    chrome.downloads = { download: ({ url }, cb) => { self.started.push(url); cb(17); } };
+    requestPerm({ origins: ['*://cdn.test/*'] }, () => {});
+  });
+  const zip = await popup;
+  const other = await context.newPage();
+  for (const tab of [page, other]) {
+    await tab.goto(`chrome-extension://${extensionId}/manifest.json`);
+    await tab.evaluate((url) => {
+      chrome.runtime.sendMessage({ type: 'obr-download-one', url }, () => void chrome.runtime.lastError);
+    }, tab === page ? 'https://cdn.test/closed.jpg' : 'https://cdn.test/live.jpg');
+  }
+  await expect.poll(() => serviceWorker.evaluate(() => permWaiters.size)).toBe(3);
+  await page.close();
+  await expect.poll(() => serviceWorker.evaluate(() => permWaiters.size)).toBe(2);
+  await serviceWorker.evaluate(() => { self.allowed = true; });
+  await zip.locator('#cancel').click();
+  await expect.poll(() => serviceWorker.evaluate(() => self.started)).toEqual(['https://cdn.test/live.jpg']);
+});
+
+test('a permission window that fails to open returns download failure without denial', async ({ page, extensionId, serviceWorker }) => {
+  await serviceWorker.evaluate(() => {
+    chrome.permissions.contains = (_, callback) => callback(false);
+    chrome.windows.create = (_, callback) => callback();
+  });
+  await page.goto(`chrome-extension://${extensionId}/src/options/options.html`);
+  const result = await page.evaluate(() => chrome.runtime.sendMessage({
+    type: 'obr-fetch-bytes',
+    urls: ['https://cdn.test/photo.jpg'],
+    askOnly: true,
+  }));
+  expect(result).toEqual({ ok: false });
+});
+
+test('a closed permission page cannot answer a later request for identical access', async ({ context, serviceWorker }) => {
+  const ask = async () => {
+    const opened = context.waitForEvent('page', (p) => p.url().includes('/src/permission.html?'));
+    await serviceWorker.evaluate(() => {
+      chrome.permissions.contains = (_, cb) => cb(false);
+      requestPerm({ permissions: ['downloads'] }, () => {});
+    });
+    return opened;
+  };
+  const first = await ask();
+  const stale = first.url();
+  await first.close();
+  await expect.poll(() => serviceWorker.evaluate(() => permWaiters.size)).toBe(0);
+  const next = await ask();
+  const old = await context.newPage();
+  await old.goto(stale);
+  await old.evaluate(() => chrome.runtime.sendMessage({ type: 'obr-perms-result' }));
+  expect(await serviceWorker.evaluate(() => permWaiters.size)).toBe(1);
+  await next.locator('#cancel').click();
+  await expect.poll(() => serviceWorker.evaluate(() => permWaiters.size)).toBe(0);
 });

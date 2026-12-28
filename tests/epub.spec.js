@@ -295,6 +295,55 @@ test('access refused for every picture still saves the whole text', async ({ pag
   expect((await readStatus(page)).label).toMatch(/^EPUB saved · pictures missing: 11 of 12$/);
 });
 
+test('a blob picture stays in the page and counts toward the EPUB budget', async ({ page }, info) => {
+  await gotoMade(page, '<p>Photo: <img alt="the coast"></p>');
+  const size = await page.evaluate(async () => {
+    const blob = await (await fetch('/photo-400.png')).blob();
+    const img = document.querySelector('article img');
+    img.src = URL.createObjectURL(blob);
+    await img.decode();
+    return blob.size;
+  });
+  await openReader(page);
+  const full = await saveBook(page, info.outputPath());
+  expect(picturesIn(full)).toHaveLength(1);
+  await page.evaluate((limit) => { OBR.ZIP_MAX_BYTES = limit; }, size - 1);
+  const limited = await saveBook(page, info.outputPath());
+  expect(picturesIn(limited)).toHaveLength(0);
+  expect(limited.article).toContain('[the coast]');
+  expect((await readStatus(page)).label).toBe('EPUB saved · pictures missing: 1 of 1');
+  expect(await page.evaluate(() => window.__obrMsgs.filter((m) => m.type === 'obr-fetch-bytes'))).toEqual([]);
+});
+
+test('the picture budget cancels concurrent blob streams before a whole image is buffered', async ({ page }) => {
+  await gotoEpub(page);
+  const result = await page.evaluate(async () => {
+    OBR.ZIP_MAX_BYTES = 4096;
+    let started = 0, canceled = 0, chunks = 0;
+    window.fetch = async (url) => {
+      started++;
+      let left = 10;
+      const body = new ReadableStream({
+        pull(stream) {
+          if (!left--) return stream.close();
+          chunks++;
+          stream.enqueue(new Uint8Array(2048));
+        },
+        cancel() { canceled++; },
+      }, { highWaterMark: 0 });
+      return { url, ok: true, body, headers: new Headers({ 'content-type': 'image/png' }) };
+    };
+    const urls = Array.from({ length: 6 }, (_, i) => 'blob:' + location.origin + '/' + i);
+    const out = await OBR.fetchPictures(urls, (bytes) => bytes.length);
+    return { started, canceled, chunks, tooLarge: out.tooLarge, accepted: out.filter(Boolean).length };
+  });
+  expect(result.tooLarge).toBe(true);
+  expect(result.started).toBeGreaterThan(1);
+  expect(result.canceled).toBe(result.started);
+  expect(result.chunks).toBeLessThan(10);
+  expect(result.accepted).toBe(0);
+});
+
 test('a picked block is saved alone, with its pictures', async ({ page }, info) => {
   await gotoEpub(page);
   await openReader(page);

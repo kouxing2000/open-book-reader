@@ -482,6 +482,7 @@
   "optAccessWhyUnused": { "message": "沒有任何自動開啟規則在用它。" },
   "optAccessRemove": { "message": "移除" },
   "optAccessRevoke": { "message": "撤銷" },
+  "optSavedCheckAccess": { "message": "變更已儲存。請查看「網站存取權」區段。" },
   "optAccessRevoked": { "message": "已移除這個網站的存取權" },
   "optAccessStillGranted": { "message": "仍然有權限 — 被「所有網站」存取權涵蓋" },
   "optAutoPaused": { "message": "⚠ 沒有網站存取權 — 自動開啟已暫停。" },

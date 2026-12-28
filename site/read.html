@@ -292,8 +292,8 @@
 
         // Show the permission page; the answer arrives as permission state, not a message (the
         // worker routinely dies while the prompt is up). So ask again every 1.5s for up to two
-        // minutes, and once when this window gets focus back: by then the Open Book window has
-        // been answered or closed, so no grant means no. Each wait is its own: a second click
+        // minutes, and once when this window gets focus back. Another prompt can still be
+        // ahead of ours when focus returns. Each wait is its own: a second click
         // ends the first, and an answer still in flight for an ended wait is ignored.
         var endWait = function () {};
         function optIn(kind, onGranted, onDeclined) {
@@ -315,8 +315,11 @@
             if (Date.now() > until) { end(); onDeclined(); return; }
             detect(function (r) {
               if (over) return;
+              // Access can arrive through a ZIP before the worker processes our
+              // site choice. Leaving now would cancel the queued rule write.
+              if (r && r.pending && kind === 'obr-auto-open-site') return;
               if (r && r.autoRead) { end(); onGranted(); return; }
-              if (back) { end(); onDeclined(); }
+              if (back && !(r && r.pending)) { end(); onDeclined(); }
             });
           }
         }

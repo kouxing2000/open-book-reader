@@ -482,6 +482,7 @@
   "optAccessWhyUnused": { "message": "Utilisé par aucune règle d’ouverture auto." },
   "optAccessRemove": { "message": "Supprimer" },
   "optAccessRevoke": { "message": "Retirer" },
+  "optSavedCheckAccess": { "message": "Modification enregistrée. Vérifiez la section « Accès aux sites »." },
   "optAccessRevoked": { "message": "Accès au site supprimé" },
   "optAccessStillGranted": { "message": "Toujours accordé — couvert par l’accès à tous les sites" },
   "optAutoPaused": { "message": "⚠ Aucun accès au site — ouverture auto en pause." },

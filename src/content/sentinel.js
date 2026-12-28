@@ -195,7 +195,8 @@
     try { console.info('[OpenBookReader] auto-open → ' + mode + ' on ' + location.host + location.pathname); } catch (e) { /* */ }
     try {
       if (globalThis.chrome && chrome.runtime && chrome.runtime.sendMessage) {
-        chrome.runtime.sendMessage({ type: 'obr-auto-open', mode }, () => { void chrome.runtime.lastError; });
+        chrome.runtime.sendMessage({ type: 'obr-auto-open', mode, pageKey: OBR._autoPageKey() },
+          () => { void chrome.runtime.lastError; });
       }
     } catch (e) { /* messaging unavailable (harness) */ }
   }
@@ -282,25 +283,27 @@
   // A list that loads more as you scroll rewrites its address in place (replaceState, a
   // 'replace' navigation): it is still the page the user closed, so a closed address hands its
   // suppression to the new one at the moment of the rewrite. A click into a topic ('push', also
-  // right after Back) and back/forward ('traverse') are judged on their own. Only the carry runs
-  // here: re-arming at a push would probe the route before it renders.
+  // right after Back) and back/forward ('traverse') are judged on their own.
   if (globalThis.navigation) {
     navigation.addEventListener('currententrychange', (e) => {
       if (e.navigationType !== 'replace' || !e.from || !e.from.url) return;
       const from = new URL(e.from.url);
       if (OBR._autoSuppressed.has(from.origin + from.pathname + from.search)) {
         OBR._autoSuppressed.add(OBR._autoPageKey());
+      } else if (state.outcome === 'opened') {
+        // A URL-only rewrite can invalidate a dispatched open without any DOM mutation.
+        scheduleUrlCheck();
       }
     });
   }
-  // Re-arming waits for the route's render: the URL is compared on DOM mutations, throttled,
-  // since an SPA route change always mutates the document.
+  // A push still waits for the new route to render before probing its content.
   let moPending = false;
-  const mo = new MutationObserver(() => {
+  function scheduleUrlCheck() {
     if (moPending) return;
     moPending = true;
     setTimeout(() => { moPending = false; onUrlChange(); }, 200);
-  });
+  }
+  const mo = new MutationObserver(scheduleUrlCheck);
   try { mo.observe(document.documentElement, { childList: true, subtree: true }); } catch (e) { /* */ }
 
   arm(); // registered load (document_idle) or enable-time injection: start watching now

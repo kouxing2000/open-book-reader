@@ -484,6 +484,7 @@
   "optAccessWhyUnused": { "message": "Not used by any auto-open rule." },
   "optAccessRemove": { "message": "Remove" },
   "optAccessRevoke": { "message": "Revoke" },
+  "optSavedCheckAccess": { "message": "Change saved. Please check the Site access section." },
   "optAccessRevoked": { "message": "Site access removed" },
   "optAccessStillGranted": { "message": "Still granted — covered by all-sites access" },
   "optAutoPaused": { "message": "⚠ No site access — auto-open is paused." },

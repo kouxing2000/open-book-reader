@@ -482,6 +482,7 @@
   "optAccessWhyUnused": { "message": "Nieużywany przez żadną regułę automatycznego otwierania." },
   "optAccessRemove": { "message": "Usuń" },
   "optAccessRevoke": { "message": "Cofnij" },
+  "optSavedCheckAccess": { "message": "Zmiana zapisana. Sprawdź sekcję „Dostęp do witryn”." },
   "optAccessRevoked": { "message": "Dostęp do witryny usunięty" },
   "optAccessStillGranted": { "message": "Nadal przyznany — objęty dostępem do wszystkich witryn" },
   "optAutoPaused": { "message": "⚠ Brak dostępu do witryny — automatyczne otwieranie wstrzymane." },

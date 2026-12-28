@@ -133,14 +133,14 @@
   function renderSiteAccess() {
     const wrap = document.getElementById('siteAccess');
     if (!wrap) return;
-    permsGetAll().then((p) => {
+    return permsGetAll().then((p) => {
       let origins = ((p && p.origins) || []).slice();
       broadGrantHeld = origins.some(isBroadOrigin); // read the UNfiltered set — scoping must not hide it
       // Scope to the focused site like the lists above, but ALWAYS keep the broad grant: it's
       // what explains why a scoped site still counts as granted. A `*.host` wildcard grant
       // covers the focused host too, so it belongs in that site's view.
       if (filterSite) origins = origins.filter((o) => isBroadOrigin(o)
-        || originHost(o) === filterSite || originHost(o) === '*.' + filterSite);
+        || OBR.coversOrigin('*://' + originHost(o) + '/*', '*://' + filterSite + '/*'));
       // One row per SITE, not per origin: auto-open grants a host as a PAIR
       // (`*://site.com/*` + `*://www.site.com/*`) and getAll reports each half separately, so
       // rendering raw origins would list the same site twice. Group by host — that also makes
@@ -167,7 +167,7 @@
         empty.className = 'site-empty';
         empty.textContent = filterSite ? OBR.t('optAccessNoneForSite', [filterSite]) : OBR.t('optAccessNone');
         wrap.appendChild(empty);
-        return;
+        return p.origins;
       }
 
       // Only claim a reason we can actually attribute. A per-site origin normally comes from an
@@ -191,7 +191,7 @@
         // user to discover it by clicking Revoke and getting a contradictory result.
         why.textContent = g.broad ? OBR.t('optAccessWhyAll')
           : broadGrantHeld ? OBR.t('optAccessRedundant')
-            : OBR.t(g.targets.some((o) => usedByRules.indexOf(o) !== -1)
+            : OBR.t(g.targets.some((o) => usedByRules.some((n) => OBR.coversOrigin(o, n)))
               ? 'optAccessWhySite' : 'optAccessWhyUnused');
         org.appendChild(why);
 
@@ -202,14 +202,7 @@
           btn.disabled = true;
           OBR.revokeOrigins(g.targets).then((gone) => {
             btn.disabled = false;
-            // Removing a per-site entry under a broad grant DOES delete the entry (the row goes)
-            // but cannot remove access (the broad grant still covers the site). Reporting only
-            // "Still granted" while the row disappeared read as a contradiction — say both, and
-            // don't colour it as a failure, because the part the user asked for did happen.
-            const covered = !gone && !g.broad && broadGrantHeld;
-            flashNote(OBR.t(gone ? 'optAccessRevoked'
-              : covered ? 'optAccessRemovedStillCovered' : 'optAccessStillGranted'), !gone && !covered);
-            renderSiteAccess();
+            reportRelease(gone, g.targets, true);
             refreshPausedLines(); // a revoked site may now have paused auto-open rules
           });
         });
@@ -217,6 +210,7 @@
         row.append(org, btn);
         wrap.appendChild(row);
       });
+      return p.origins;
     });
   }
 
@@ -587,7 +581,8 @@
       if (ok) rules = after;
       renderSites(true); // restore controls on failure, retain drafts in other rows
       flashSaved(ok);
-      if (ok) OBR.releaseRuleChange(before, after).then(reportRelease);
+      if (ok) OBR.releaseRuleChange(before, after).then((gone) =>
+        reportRelease(gone, gone === false ? OBR.releasedOrigins(before, after) : []));
       return ok;
     });
   }
@@ -682,11 +677,21 @@
     return scope + ' · ' + act;
   }
 
-  // Report a release + refresh the card. `null` = we deliberately kept the grant for a sibling
-  // rule, which is not a failure and gets no toast at all.
-  function reportRelease(gone) {
-    if (gone !== null) flashNote(OBR.t(gone ? 'optAccessRevoked' : 'optAccessStillGranted'), !gone);
-    renderSiteAccess();
+  // A removed entry may still be covered. Use the refreshed card's unfiltered
+  // grants to distinguish a covering grant from an entry that failed to go away.
+  async function reportRelease(gone, targets, manual = false) {
+    const held = await renderSiteAccess() || [];
+    if (gone === null) return; // deliberately retained for a sibling rule
+    if (gone) return flashNote(OBR.t('optAccessRevoked'), false);
+    if (gone === false && !targets.some((o) => held.includes(o))) {
+      if (held.some(isBroadOrigin)) {
+        return flashNote(OBR.t(manual ? 'optAccessRemovedStillCovered' : 'optAccessStillGranted'), !manual);
+      }
+      if (targets.some((o) => held.some((grant) => OBR.coversOrigin(grant, o)))) return flashSaved(true);
+    }
+    // A rule edit has already landed. Only the separate release is uncertain.
+    if (manual) flashSaved(false);
+    else flashNote(OBR.t('optSavedCheckAccess'), true);
   }
 
   // Add the "auto-open is on but has no site permission" line to a rule row, with an inline

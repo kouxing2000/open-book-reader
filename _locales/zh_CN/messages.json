@@ -482,6 +482,7 @@
   "optAccessWhyUnused": { "message": "没有任何自动打开规则在使用。" },
   "optAccessRemove": { "message": "移除" },
   "optAccessRevoke": { "message": "撤销" },
+  "optSavedCheckAccess": { "message": "更改已保存。请查看“网站访问权限”部分。" },
   "optAccessRevoked": { "message": "已移除该网站的访问权限" },
   "optAccessStillGranted": { "message": "仍处于已授权状态 — 被“所有网站”权限覆盖" },
   "optAutoPaused": { "message": "⚠ 没有网站访问权限 —— 自动打开已暂停。" },

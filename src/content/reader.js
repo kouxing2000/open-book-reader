@@ -1171,7 +1171,6 @@
       const pics = OBR._epubPictures(doc.body);
       const urls = Array.from(new Set(pics.flatMap((p) => p.outside || p.url))).filter(Boolean);
       const alone = new Set(pics.map((p) => p.url)), layers = new Set(pics.flatMap((p) => p.outside || []));
-      const remote = urls.filter((u) => /^https?:/i.test(u)); // the rest (data:, blob:) are already here
       const files = new Map(), got = new Map();
       let tried = 0;
       const progress = () => say(OBR.t('readerEpubProgress', [String(tried), String(urls.length)]));
@@ -1181,13 +1180,10 @@
           if (alone.has(url)) files.set(url, await OBR._epubImage(bytes));
         } finally { tried++; progress(); }
       };
-      if (remote.length) {
+      if (urls.length) {
         progress();
-        await OBR.askForPictures(remote, () => say(OBR.t('galleryWaitingPermission')));
-        await OBR.fetchPictures(remote, use);
-      }
-      for (const u of urls.filter((v) => remote.indexOf(v) < 0)) {
-        try { await use(await OBR.readFromPage(u), u); } catch (e) { /* missing, below */ }
+        await OBR.askForPictures(urls, () => say(OBR.t('galleryWaitingPermission')));
+        await OBR.fetchPictures(urls, use);
       }
       const pictures = new Map(pics.map((p) => [p.el, files.get(p.url) || null]));
       for (const p of pics) {
@@ -3185,14 +3181,13 @@
   function handlePickHint(action) {
     closePop(); // an action ends the menu it came from; it must not hold the chrome up after
     if (action === 'stop-auto') {
-      // Relays to the worker, which clears the flag AND hands the site grant back. A false
-      // means no auto rule matched any more (stopped from the context menu meanwhile), so the
-      // label goes either way: a Stop that can do nothing must not stay on offer.
-      const stop = OBR._stopAutoHere ? OBR._stopAutoHere() : Promise.resolve(false);
-      return Promise.resolve(stop).then((ok) => {
+      const gen = openGen;
+      return OBR._stopAutoHere().then((ok) => {
+        if (!active || gen !== openGen) return;
+        if (ok === false) return flashStatus(OBR.t('optSaveFailed'));
         autoOpened = false;
         if (ok) flashStatus(OBR.t('autoChipStopped')); else renderStatus();
-      }, () => {});
+      });
     }
     if (action === 'start') return startPicker();
     if (action === 'cut-show') { showCut = !showCut; return showArticle(lastArticle, placeNow()); }
@@ -6027,22 +6022,24 @@
   // takes several tries" report; a debug-timing trace showed 4x "start" with a single completed
   // run. First trigger wins, extra triggers are ignored until it finishes. close() can still
   // cancel an in-flight open via openGen — that direction is deliberate and still works.
-  let opening = false;
+  let opening = null;
   async function open(opts) {
     // Door 0: never BUILD into a dead world. background.js dispatches even after its probe
     // detects the orphan (it only records the failure), so a trigger after the banner would
     // otherwise re-open an overlay that nothing in this world can drive — the state the
     // teardown then has to rescue. Refusing here means there is nothing to rescue.
     if (OBR._ctxDead()) return void OBR._ctxLost(hardTeardown);
-    if (active || opening) return;
-    opening = true;
+    // Only a pending auto-open for a different route can yield to a new trigger.
+    if (active || (opening && (!opening.autoKey || opening.autoKey === OBR._autoPageKey()))) return;
+    const attempt = { autoKey: opts && opts.trigger === 'auto' && OBR._autoPageKey() };
+    opening = attempt;
     try {
       if (OBR.closeGallery) OBR.closeGallery({ suppress: false });
-      await openInner(opts);
-    } finally { opening = false; }
+      await openInner(opts, attempt.autoKey);
+    } finally { if (opening === attempt) opening = null; }
   }
 
-  async function openInner(opts) {
+  async function openInner(opts, autoKey) {
     if (active) return;
     const trigger = opts && opts.trigger;
     autoOpened = trigger === 'auto';
@@ -6053,11 +6050,13 @@
     flipDesyncs = 0; lastFlipDesync = null;
     siteFontCache = null; // a new open may be a new page (an SPA keeps the same world)
     const gen = ++openGen; // claim this open; abort below if a newer open()/close() supersedes us
+    const stale = () => gen !== openGen || (autoKey && !OBR._autoOpenCurrent(autoKey));
     const t = OBR._timer ? OBR._timer('[OBR reader]') : null; // local debug timing (see settings.js)
-    settings = await OBR.loadSettings();
-    if (gen !== openGen) return;
+    const loaded = await OBR.loadSettings();
+    if (stale()) return;
+    settings = loaded;
     await OBR.uiLanguageOnce(settings); // the overlay is drawn once per page, in this language
-    if (gen !== openGen) return;
+    if (stale()) return;
     if (t) t.mark('settings');
     build();
     applyStylesheet();
@@ -6083,7 +6082,8 @@
     showCut = false;
     // A selection itself is literal, but a subsequent pick on the same open uses the site's rules.
     const [savedSel, rules] = await Promise.all([sel ? null : OBR.loadPick(siteHost()), OBR.loadRemoved(siteHost())]);
-    if (gen !== openGen) return;
+    // Validate before extracting: the URL could change back during the position read.
+    if (stale()) return;
     rulesStale = false;
     cuts = rules.map((rule) => ({ rule }));
     if (savedSel) savedArticle = readPage(() => extractFromSelector(savedSel));
@@ -6133,7 +6133,7 @@
       OBR.loadEngage ? OBR.loadEngage() : {},
       OBR.loadLifetime ? OBR.loadLifetime() : {},
     ]);
-    if (gen !== openGen) return;
+    if (stale()) return;
     // This page's own last close of the article is what close just stored, and the only record
     // incognito keeps, which writes none.
     const own = lastClose && lastClose.key === reading.key ? lastClose : null;
@@ -6414,7 +6414,7 @@
   // sometimes shows the wrong page" — with a number instead of a maybe (see noteFlipDesync).
   OBR._diagReader = function () {
     return {
-      active: active, opening: opening, gen: openGen, built: built,
+      active: active, opening: !!opening, gen: openGen, built: built,
       spread: currentSpread, cols: totalColumns, perSpread: pagesPerSpread, vertical: vertical,
       hostShown: !!(host && host.style.display !== 'none'),
       // Input modality and chrome visibility: the observables the touch tests assert on, and

@@ -482,6 +482,7 @@
   "optAccessWhyUnused": { "message": "Não usado por nenhuma regra de abertura automática." },
   "optAccessRemove": { "message": "Remover" },
   "optAccessRevoke": { "message": "Revogar" },
+  "optSavedCheckAccess": { "message": "Alteração salva. Confira a seção “Acesso a sites”." },
   "optAccessRevoked": { "message": "Acesso ao site removido" },
   "optAccessStillGranted": { "message": "Ainda concedido — coberto pelo acesso a todos os sites" },
   "optAutoPaused": { "message": "⚠ Sem acesso ao site — a abertura automática está pausada." },

@@ -482,6 +482,7 @@
   "optAccessWhyUnused": { "message": "Von keiner Auto-Öffnen-Regel verwendet." },
   "optAccessRemove": { "message": "Entfernen" },
   "optAccessRevoke": { "message": "Entziehen" },
+  "optSavedCheckAccess": { "message": "Änderung gespeichert. Bitte den Bereich „Website-Zugriff“ prüfen." },
   "optAccessRevoked": { "message": "Website-Zugriff entfernt" },
   "optAccessStillGranted": { "message": "Weiterhin erteilt — durch Zugriff auf alle Websites abgedeckt" },
   "optAutoPaused": { "message": "⚠ Kein Website-Zugriff — Auto-Öffnen pausiert." },

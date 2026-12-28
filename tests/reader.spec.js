@@ -4515,6 +4515,7 @@ test('an auto-open closed without a page turn saves no reading position', async 
     'obr_positions', (d) => res(Object.keys(d.obr_positions || {}).length))));
   const openAuto = async () => {
     await page.evaluate(() => OBR.open({ trigger: 'auto' }));
+    expect(await page.evaluate(() => OBR._diagReader().active)).toBe(true);
     // A reopen's indicator still holds the last session's text until layout runs.
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await expect.poll(() => readState(page).then((s) => s.indicator)).toContain('pages');
@@ -4527,9 +4528,13 @@ test('an auto-open closed without a page turn saves no reading position', async 
   await page.waitForTimeout(300);
   expect(await positions()).toBe(0);
 
-  // Control: one page turn in the same kind of open does record.
+  // A dismissal suppresses this route. A page turn on the next route does record.
+  await page.evaluate(() => OBR.open({ trigger: 'auto' }));
+  expect((await readState(page)).hostDisplay).toBe('none');
+  await page.evaluate(() => history.pushState(null, '', '?chapter=2'));
   await openAuto();
   await page.keyboard.press('ArrowRight');
+  expect(await page.evaluate(() => OBR._diagReader().spread)).toBe(1);
   await page.evaluate(() => OBR.close());
   await page.waitForTimeout(600);
   expect(await positions()).toBe(1);

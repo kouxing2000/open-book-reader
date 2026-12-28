@@ -545,6 +545,159 @@ test('a share-page ask never closes another tab\'s permission window', async ({ 
   expect(another).toBe(false);
 });
 
+async function zipPrompt(context, serviceWorker) {
+  const opened = context.waitForEvent('page', (p) => p.url().includes('/src/permission.html'));
+  await serviceWorker.evaluate(() => {
+    self.zipSettled = false;
+    self.broadGrant = false;
+    chrome.permissions.contains = (_, callback) => callback
+      ? callback(self.broadGrant) : Promise.resolve(self.broadGrant);
+    requestPerm({ origins: ['*://cdn.test/*'] }, () => { self.zipSettled = true; });
+  });
+  return opened;
+}
+
+async function askFromShareTab(page, extensionId, type, url = ARTICLE) {
+  expect(await page.evaluate(
+    ({ extensionId, type, url }) => chrome.runtime.sendMessage(extensionId, { type, url }),
+    { extensionId, type, url }
+  )).toEqual({ ok: true });
+}
+
+test('a queued share scope change keeps the latest choice and the other tab’s request', async ({ context, page, extensionId, serviceWorker }) => {
+  const zip = await zipPrompt(context, serviceWorker);
+  await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
+  const other = await context.newPage();
+  const otherArticle = 'https://other.test/story';
+  await page.goto(readLink(LIVE_READ, ARTICLE, 'Story'));
+  await other.goto(readLink(LIVE_READ, otherArticle, 'Other story'));
+  await askFromShareTab(page, extensionId, 'obr-allow-shared-links');
+  await askFromShareTab(page, extensionId, 'obr-auto-open-site');
+  await askFromShareTab(other, extensionId, 'obr-auto-open-site', otherArticle);
+
+  const nextPopup = () => context.waitForEvent('page', (p) => p.url().includes('/src/permission.html'));
+  const first = nextPopup();
+  await zip.locator('#cancel').click();
+  const site = await first;
+  const params = new URL(site.url()).searchParams;
+  expect(params.get('reason')).toBe('auto-open');
+  expect(params.get('host')).toBe('example.com');
+
+  const second = nextPopup();
+  await site.locator('#cancel').click();
+  const otherSite = await second;
+  expect(new URL(otherSite.url()).searchParams.get('host')).toBe('other.test');
+  await otherSite.locator('#cancel').click();
+});
+
+test('a queued share scope change to all sites leaves no superseded auto-open rule after a broad ZIP grant', async ({ context, page, extensionId, serviceWorker }) => {
+  const zip = await zipPrompt(context, serviceWorker);
+  await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
+  await page.goto(readLink(LIVE_READ, ARTICLE, 'Story'));
+  await askFromShareTab(page, extensionId, 'obr-auto-open-site');
+  await askFromShareTab(page, extensionId, 'obr-allow-shared-links');
+
+  await zip.evaluate(() => { chrome.permissions.request = (_, callback) => callback(true); });
+  await serviceWorker.evaluate(() => { self.broadGrant = true; });
+  await zip.locator('#allowAll').click();
+  await expect.poll(() => serviceWorker.evaluate(() => self.zipSettled)).toBe(true);
+  const settings = await serviceWorker.evaluate(async () => {
+    await OBR._settingsWriteChain;
+    return chrome.storage.sync.get('obr_settings');
+  });
+  expect(settings.obr_settings?.siteRules || []).toEqual([]);
+});
+
+async function clickQueuedShareChoice(page, serviceWorker, button, reason) {
+  await expect.poll(() => readState(page)).toBe('installed');
+  await page.locator(button).click();
+  await expect.poll(() => serviceWorker.evaluate(() =>
+    Array.from(permWaiters, ({ need }) => need.reason || 'zip'))).toEqual(['zip', reason]);
+}
+
+test('a closed share tab leaves the next live request first when the ZIP is canceled', async ({ context, page, extensionId, serviceWorker }) => {
+  const zip = await zipPrompt(context, serviceWorker);
+  await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
+  await page.goto(readLink(LIVE_READ, ARTICLE, 'Story'));
+  await clickQueuedShareChoice(page, serviceWorker, '#turn-on', 'shared-links');
+  await page.close();
+
+  // A live request behind the closed tab gives the queue a visible next step.
+  const other = await context.newPage();
+  const otherArticle = 'https://other.test/story';
+  await other.goto(readLink(LIVE_READ, otherArticle, 'Other story'));
+  await askFromShareTab(other, extensionId, 'obr-auto-open-site', otherArticle);
+  const next = context.waitForEvent('page', (p) => p.url().includes('/src/permission.html'));
+  await zip.locator('#cancel').click();
+  const site = await next;
+  expect(new URL(site.url()).searchParams.get('host')).toBe('other.test');
+  await site.locator('#cancel').click();
+});
+
+test('leaving a share page prevents a queued site rule from being saved by a later broad grant', async ({ context, page, extensionId, serviceWorker }) => {
+  const zip = await zipPrompt(context, serviceWorker);
+  await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
+  await page.goto(readLink(LIVE_READ, ARTICLE, 'Story'));
+  await clickQueuedShareChoice(page, serviceWorker, '#site-on', 'auto-open');
+  await page.goto(ARTICLE);
+  await expect(page).toHaveTitle('The article');
+
+  await serviceWorker.evaluate(() => { self.broadGrant = true; });
+  await zip.locator('#cancel').click();
+  await expect.poll(() => serviceWorker.evaluate(() => self.zipSettled && permWaiters.size === 0)).toBe(true);
+  const settings = await serviceWorker.evaluate(async () => {
+    await OBR._settingsWriteChain;
+    return chrome.storage.sync.get('obr_settings');
+  });
+  expect(settings.obr_settings?.siteRules || []).toEqual([]);
+});
+
+// Wait for the real focus ping and inspect whether its callback started the hand-off.
+function focusSharePage(page) {
+  return page.evaluate(() => new Promise((resolve) => {
+    const runtime = chrome.runtime;
+    const send = runtime.sendMessage;
+    runtime.sendMessage = (id, message, callback) => {
+      runtime.sendMessage = send;
+      send.call(runtime, id, message, (reply) => {
+        callback(reply);
+        resolve(!document.getElementById('auto-hint').hidden);
+      });
+    };
+    window.dispatchEvent(new FocusEvent('focus'));
+  }));
+}
+
+test('focusing a share page while its choice is queued still lets a later grant open the article', async ({ context, page, extensionId, serviceWorker }) => {
+  const zip = await zipPrompt(context, serviceWorker);
+  await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
+  await page.goto(readLink(LIVE_READ, ARTICLE, 'Story'));
+  await clickQueuedShareChoice(page, serviceWorker, '#turn-on', 'shared-links');
+  const status = page.locator('#ask-status');
+  await expect(status).toContainText('Waiting for your answer');
+  expect(await focusSharePage(page)).toBe(false);
+  expect(zip.isClosed()).toBe(false);
+  await expect(status).toContainText('Waiting for your answer');
+  await serviceWorker.evaluate(() => { self.broadGrant = true; });
+  // Keep the ZIP open so a focus event from dismissing it cannot deliver the grant.
+  await expect(page).toHaveURL(ARTICLE);
+  await expect(page).toHaveTitle('The article');
+  await zip.locator('#cancel').click();
+});
+
+test('a queued site choice waits for its rule even if ZIP access is visible first', async ({ context, page, extensionId, serviceWorker }) => {
+  const zip = await zipPrompt(context, serviceWorker);
+  await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
+  await page.goto(readLink(LIVE_READ, ARTICLE, 'Story'));
+  await clickQueuedShareChoice(page, serviceWorker, '#site-on', 'auto-open');
+  await serviceWorker.evaluate(() => { self.broadGrant = true; });
+  expect(await focusSharePage(page)).toBe(false);
+  await zip.locator('#cancel').click();
+  await expect(page).toHaveURL(ARTICLE);
+  const rules = await serviceWorker.evaluate(async () => (await OBR.loadSettings()).siteRules);
+  expect(rules).toEqual([{ match: 'example.com', mode: 'auto', auto: true }]);
+});
+
 // The page can be out of date: a grant landed in another share tab after this one pinged. The
 // worker refuses the ask, and the page goes on from what Open Book holds now, not "Not turned on".
 test('an ask refused because the article is already covered goes straight into reading mode', async ({ context, page, extensionId, serviceWorker }) => {

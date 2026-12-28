@@ -1113,6 +1113,64 @@ test.describe('gallery downloads', () => {
     expect((await galleryState(page)).cols).toBe(cols);
   });
 
+  test('every image of a Save-selected batch survives, not just one', async ({ page }) => {
+    // The per-image path fires N requests in parallel, and it is the one that meets the prompt
+    // first — `downloads` is the permission not held at install. Each retry must carry its own
+    // URL; keying the wait per TAB is what silently dropped N-1 of them.
+    await page.evaluate(() => { window.__obrDeadChannel = true; });
+    await clickInGallery(page, '.selall-cb');
+    await clickInGallery(page, '.dl-sel');
+    await expect.poll(() => galleryState(page).then((s) => s.status)).toContain('Waiting');
+
+    await page.evaluate(() => { window.__obrDeadChannel = false; });
+    await expect.poll(() => galleryState(page).then((s) => s.status), { timeout: 15000 }).toMatch(/Sent \d/);
+
+    const tiles = (await galleryState(page)).tiles;
+    const retried = await page.evaluate(
+      () => window.__obrMsgs.filter((m) => m.type === 'obr-download-one' && m.noPrompt).map((m) => m.url)
+    );
+    expect(new Set(retried).size).toBe(tiles);
+  });
+
+  test('lightbox download button asks the SW to download the shown image', async ({ page }) => {
+    await clickInGallery(page, '.tile >> nth=0');
+    await clickInGallery(page, '.lb-dl');
+    const msgs = await sentMessages(page);
+    expect(msgs.some((m) => m.type === 'obr-download-one')).toBe(true);
+  });
+
+  test('a failed download is readable above the open lightbox and stays visible on return', async ({ page }) => {
+    await page.evaluate(() => { OBR.sendSW = async () => ({ ok: false }); });
+    await clickInGallery(page, '.tile >> nth=0');
+    await clickInGallery(page, '.lb-dl');
+    const status = page.locator('#obr-gallery-host .status');
+    await expect(status).toHaveText('Download failed');
+    // Text and layout boxes exist even behind the nearly opaque lightbox.
+    expect(await status.evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      el.style.pointerEvents = 'auto';
+      const hit = el.getRootNode().elementFromPoint(x + width / 2, y + height / 2);
+      el.style.removeProperty('pointer-events');
+      return hit === el;
+    })).toBe(true);
+    await clickInGallery(page, '.lb-close');
+    await expect(status).toBeVisible();
+    await expect(status).toHaveText('Download failed');
+  });
+});
+
+test.describe('gallery ZIP worker requests', () => {
+  test.beforeEach(async ({ page }) => {
+    await gotoImages(page);
+    await page.evaluate(() => {
+      document.body.replaceChildren(...Array.from({ length: 6 }, (_, i) =>
+        Object.assign(document.createElement('img'), { src: `/photo-400.png?i=${i}` })));
+    });
+    await page.waitForFunction(() => [...document.images].every((image) => image.naturalWidth > 0));
+    await injectGallery(page);
+    await openGallery(page);
+  });
+
   test('Select all + ZIP fetches every image and builds the archive', async ({ page }) => {
     await clickInGallery(page, '.selall-cb');
     expect((await galleryState(page)).selCount).toBe('6 / 6 selected');
@@ -1329,31 +1387,6 @@ test.describe('gallery downloads', () => {
     expect(fetches.length).toBeLessThan(6);
   });
 
-  test('every image of a Save-selected batch survives, not just one', async ({ page }) => {
-    // The per-image path fires N requests in parallel, and it is the one that meets the prompt
-    // first — `downloads` is the permission not held at install. Each retry must carry its own
-    // URL; keying the wait per TAB is what silently dropped N-1 of them.
-    await page.evaluate(() => { window.__obrDeadChannel = true; });
-    await clickInGallery(page, '.selall-cb');
-    await clickInGallery(page, '.dl-sel');
-    await expect.poll(() => galleryState(page).then((s) => s.status)).toContain('Waiting');
-
-    await page.evaluate(() => { window.__obrDeadChannel = false; });
-    await expect.poll(() => galleryState(page).then((s) => s.status), { timeout: 15000 }).toMatch(/Sent \d/);
-
-    const tiles = (await galleryState(page)).tiles;
-    const retried = await page.evaluate(
-      () => window.__obrMsgs.filter((m) => m.type === 'obr-download-one' && m.noPrompt).map((m) => m.url)
-    );
-    expect(new Set(retried).size).toBe(tiles);
-  });
-
-  test('lightbox download button asks the SW to download the shown image', async ({ page }) => {
-    await clickInGallery(page, '.tile >> nth=0');
-    await clickInGallery(page, '.lb-dl');
-    const msgs = await sentMessages(page);
-    expect(msgs.some((m) => m.type === 'obr-download-one')).toBe(true);
-  });
 });
 
 test.describe('mode switching', () => {
@@ -3958,6 +3991,154 @@ test.describe('the worker half of the permission retry (R1)', () => {
   });
 });
 
+async function loadGalleryOnExtensionPage(page, extensionId) {
+  await page.goto(`chrome-extension://${extensionId}/src/options/options.html`);
+  // The options page already loads settings.js. Its CSP requires evaluating the other scripts.
+  for (const file of GALLERY_FILES.slice(1)) await page.evaluate(fs.readFileSync(file, 'utf8'));
+}
+
+test.describe('gallery exports through the real worker', () => {
+  const imagePath = new URL('./fixtures/photo-400.png', import.meta.url);
+  const image = fs.readFileSync(imagePath);
+  const remoteURL = 'https://img.example.test/pic.png';
+  // Trailing bytes distinguish the fixtures while leaving the PNGs decodable by the browser.
+  const picture = (i) => Buffer.concat([image, Buffer.from([i])]);
+
+  test.beforeEach(async ({ page, context, extensionId, serviceWorker }) => {
+    await context.route('https://img.example.test/**', (route) =>
+      route.fulfill({ path: imagePath.pathname, contentType: 'image/png' }));
+    await serviceWorker.evaluate(({ url, bytes }) => {
+      self.permissionChecks = [];
+      chrome.permissions.contains = (need, cb) => {
+        self.permissionChecks.push(need);
+        cb(true);
+      };
+      self.pictureFetches = [];
+      self.fetch = async (request) => {
+        self.pictureFetches.push(request);
+        if (request !== url) throw new Error('Unexpected worker fetch');
+        return new Response(Uint8Array.from(bytes), { headers: { 'content-type': 'image/png' } });
+      };
+    }, { url: remoteURL, bytes: [...picture(2)] });
+    await loadGalleryOnExtensionPage(page, extensionId);
+  });
+
+  for (const variant of ['all data', 'mixed', 'over combined ZIP budget']) {
+    test(`${variant} picture selection uses the appropriate ZIP fetch paths`, async ({ page, serviceWorker }, testInfo) => {
+      const mixed = variant !== 'all data';
+      const budget = variant === 'over combined ZIP budget' ? 2 * picture(1).length : null;
+      await page.evaluate(({ base64, mixed, remoteURL, budget }) => {
+        const data = (i) => 'data:image/png;base64,' + base64[i];
+        const blob = (i) => URL.createObjectURL(new Blob(
+          [Uint8Array.from(atob(base64[i]), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+        const urls = mixed ? [data(1), remoteURL, blob(3), blob(4)] : [data(1), data(3)];
+        document.body.replaceChildren(...urls.map((src) => Object.assign(document.createElement('img'), { src })));
+        window.expiringBlob = mixed ? urls.at(-1) : null;
+        const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+        window.exportMessages = [];
+        chrome.runtime.sendMessage = (msg, cb) => {
+          if (msg.type === 'obr-fetch-bytes') window.exportMessages.push(msg);
+          return send(msg, cb);
+        };
+        OBR.saveBlob = (blob) => { window.archive = blob; };
+        if (budget !== null) OBR.ZIP_MAX_BYTES = budget;
+      }, { base64: [0, 1, 2, 3, 4].map((i) => picture(i).toString('base64')), mixed, remoteURL, budget });
+      await page.waitForFunction(() => [...document.images].every((img) => img.naturalWidth > 0));
+      await openGallery(page);
+      expect((await galleryState(page)).tiles).toBe(mixed ? 4 : 2);
+      await page.evaluate(() => { if (window.expiringBlob) URL.revokeObjectURL(window.expiringBlob); });
+      await clickInGallery(page, '.selall-cb');
+      await clickInGallery(page, '.dl-zip');
+
+      await expect(page.locator('#obr-gallery-host .dl-zip')).toBeEnabled();
+      const { status } = await galleryState(page);
+      if (budget !== null) {
+        expect(status).toContain('Selection too large to ZIP');
+        expect(await page.evaluate(() => !!window.archive)).toBe(false);
+        return;
+      }
+
+      expect(status).toBe(mixed ? 'Done — 3 saved, 1 failed' : 'Done — 2 saved');
+      const zipPath = testInfo.outputPath('images.zip');
+      fs.writeFileSync(zipPath, Buffer.from(await page.evaluate(async () =>
+        [...new Uint8Array(await window.archive.arrayBuffer())])));
+      const entries = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' }).trim().split('\n');
+      const expected = mixed ? [1, 2, 3] : [1, 3];
+      expect(entries).toEqual(mixed ? ['image-001.png', 'pic.png', 'image-003.png'] : ['image-001.png', 'image-002.png']);
+      entries.forEach((name, i) => expect(execFileSync('unzip', ['-p', zipPath, name])).toEqual(picture(expected[i])));
+      const messages = await page.evaluate(() => window.exportMessages.map((msg) => msg.urls));
+      const worker = await serviceWorker.evaluate(() => ({ checks: self.permissionChecks, fetches: self.pictureFetches }));
+      expect(messages).toEqual(mixed ? [[remoteURL], [remoteURL]] : []);
+      expect(worker).toEqual(mixed
+        ? { checks: Array(2).fill({ origins: ['*://img.example.test/*'] }), fetches: [remoteURL] }
+        : { checks: [], fetches: [] });
+    });
+  }
+
+  test('Save selected counts only accepted downloads and distinguishes failure from denial', async ({ page, context, serviceWorker }) => {
+    await serviceWorker.evaluate(() => {
+      // Simulate the Downloads API and the user's grant. The final prompt is cancelled.
+      self.downloadGrant = true;
+      self.acceptFirst = true;
+      self.downloadTries = [];
+      chrome.permissions.contains = (_need, cb) => cb(self.downloadGrant);
+      chrome.downloads = {
+        download: ({ url }, cb) => {
+          self.downloadTries.push(url);
+          if (url.endsWith('/throw.png')) throw new Error('Download service failed');
+          if (url.endsWith('/error.png')) {
+            Object.defineProperty(chrome.runtime, 'lastError', { configurable: true, value: { message: 'Rejected' } });
+            try { cb(17); } finally { delete chrome.runtime.lastError; }
+          } else {
+            cb(self.acceptFirst && url.endsWith('/accept.png') ? 17 : undefined);
+          }
+        },
+      };
+    });
+    const urls = ['accept', 'reject', 'throw', 'error'].map((name) => `https://img.example.test/${name}.png`);
+    await page.evaluate((urls) => {
+      document.body.replaceChildren(...urls.map((src) => Object.assign(document.createElement('img'), { src })));
+    }, urls);
+    await page.waitForFunction(() => [...document.images].every((img) => img.naturalWidth > 0));
+    await openGallery(page);
+
+    // The worker throws on one URL. A structured failure reply allows the caller to distinguish
+    // it from a dead message channel during a permission prompt.
+    const send = (url) => page.evaluate((url) => new Promise((resolve) => chrome.runtime.sendMessage(
+      { type: 'obr-download-one', url }, (reply) => { void chrome.runtime.lastError; resolve(reply ?? null); })), url);
+    const replies = await Promise.all(urls.map(send));
+    expect.soft(replies[0]).toMatchObject({ ok: true });
+    expect.soft(replies[1]).toMatchObject({ ok: false });
+    expect.soft(replies[2]).toMatchObject({ ok: false });
+    expect.soft(replies[3]).toMatchObject({ ok: false });
+
+    const batch = async () => {
+      await clickInGallery(page, '.dl-sel');
+      await expect(page.locator('#obr-gallery-host .dl-sel')).toBeEnabled();
+    };
+    const status = () => galleryState(page).then((state) => state.status);
+    await clickInGallery(page, '.tile >> nth=1 >> .tile-dl');
+    await expect.soft.poll(status, { timeout: 2000 }).toBe('Download failed');
+    await clickInGallery(page, '.tile >> nth=0 >> .check');
+    await clickInGallery(page, '.tile >> nth=1 >> .check');
+    await batch();
+    expect.soft(await status()).toBe('Sent 1');
+
+    await serviceWorker.evaluate(() => { self.acceptFirst = false; });
+    await batch();
+    expect.soft(await status()).toBe('Download failed');
+
+    await serviceWorker.evaluate(() => { self.downloadGrant = false; });
+    const popup = context.waitForEvent('page', (p) => p.url().includes('/src/permission.html?'));
+    await clickInGallery(page, '.dl-sel');
+    await expect.poll(() => serviceWorker.evaluate(() => permWaiters.size)).toBe(2);
+    await (await popup).locator('#cancel').click();
+    await expect.poll(status).toBe('Downloads permission needed');
+    expect(await serviceWorker.evaluate(() => self.downloadTries.sort())).toEqual(
+      [...urls, urls[1], urls[0], urls[1], urls[0], urls[1]].sort());
+  });
+});
+
 /* A ZIP bigger than one extension message.
  *
  * Chrome refuses an extension message over 64 MiB, and the worker hands the pictures back as
@@ -3985,10 +4166,7 @@ test.describe('a ZIP larger than one extension message', () => {
           { status: 200, headers: { 'content-type': 'image/jpeg' } }));
       };
     }, PIC_BYTES);
-    await page.goto(`chrome-extension://${extensionId}/src/options/options.html`);
-    // An extension page's CSP refuses inline script tags, so the engine files are evaluated. The
-    // page already carries settings.js.
-    for (const file of GALLERY_FILES.slice(1)) await page.evaluate(fs.readFileSync(file, 'utf8'));
+    await loadGalleryOnExtensionPage(page, extensionId);
     await page.evaluate((n) => {
       document.body.replaceChildren(...Array.from({ length: n }, (_, i) =>
         Object.assign(document.createElement('img'), { src: `https://img.example.test/pic-${i + 1}.png` })));

@@ -477,32 +477,32 @@ test('a storage.local site change re-scopes an already-open options tab (so ⚙ 
   await expect(page.locator('#picks .pick-host')).toHaveText(['example.com']);
 });
 
-test('savePick bounds the map by bytes (not just count) and reports success', async ({ page, extensionId }) => {
-  await page.goto(optionsUrl(extensionId));
-  const r = await page.evaluate(async () => {
-    // A ~200-char selector so 50 entries serialize to ~12.5KB — over BOTH the 7500-byte
-    // budget AND the 8192 sync per-item quota. Count-pruning alone would leave 50 entries
-    // (~12.5KB, which would actually fail the quota and resolve false); byte-pruning must
-    // drop the count BELOW PICKS_MAX to fit. Monotonic `now` makes LRU deterministic
-    // (site0 oldest → dropped; site59 newest → kept).
-    const long = 'body ' + '> div:nth-of-type(7) '.repeat(9) + '> article';
-    let lastOk;
-    for (let i = 0; i < 60; i++) lastOk = await OBR.savePick('site' + i + '.example.com', long + ' /*' + i + '*/', 1000 + i);
-    const map = await new Promise((res) => chrome.storage.sync.get('obr_picks', (d) => res(d.obr_picks || {})));
-    return {
-      lastOk,
-      count: Object.keys(map).length,
-      bytes: JSON.stringify(map).length,
-      keptNewest: !!map['site59.example.com'],
-      droppedOldest: !map['site0.example.com'],
-    };
+for (const [label, prefix] of [['ASCII', 'x'], ['CJK', '文']]) {
+  test(`savePick bounds the map by bytes and reads back the newest ${label} selector`, async ({ page, extensionId }) => {
+    await page.goto(optionsUrl(extensionId));
+    const result = await page.evaluate(async (prefix) => {
+      // 190 characters including the # and the two-digit suffix, and valid CSS identifiers.
+      const selector = (i) => '#' + prefix.repeat(187) + String(i).padStart(2, '0');
+      const statuses = [];
+      for (let i = 0; i < 60; i++) {
+        statuses.push(await OBR.savePick('site' + i + '.example', selector(i), 1000 + i));
+      }
+      return {
+        allSaved: statuses.every(Boolean),
+        bytes: await chrome.storage.sync.getBytesInUse('obr_picks'),
+        count: Object.keys(await OBR.loadPicks()).length,
+        newest: await OBR.loadPick('site59.example'),
+        oldest: await OBR.loadPick('site0.example'),
+      };
+    }, prefix);
+
+    expect(result.allSaved).toBe(true);
+    expect(result.bytes).toBeLessThanOrEqual(7500);
+    expect(result.count).toBeLessThan(50);
+    expect(result.newest).toBe('#' + prefix.repeat(187) + '59');
+    expect(result.oldest).toBeNull();
   });
-  expect(r.lastOk).toBe(true);               // a confirmed write resolves true (byte-prune kept it under quota)
-  expect(r.bytes).toBeLessThanOrEqual(7500); // PICKS_MAX_BYTES
-  expect(r.count).toBeLessThan(50);          // byte-pruning dropped BELOW PICKS_MAX — proves it fired
-  expect(r.keptNewest).toBe(true);
-  expect(r.droppedOldest).toBe(true);        // LRU dropped the oldest
-});
+}
 
 test('Columns per view is a 2/3/4 group: a press saves it, a reload shows it, Reset restores 2', async ({ page, extensionId }) => {
   await page.goto(optionsUrl(extensionId));
@@ -1033,6 +1033,120 @@ test('Site access groups a granted origin pair into one row and revokes both hal
   await expect.poll(() => page.evaluate(() => window.__granted)).toEqual([]);  // both halves
   await expect(page.locator('#siteAccess')).toContainText('No site access granted');
 });
+
+for (const apiError of [false, true]) {
+  test(`Site access reports failure when revocation ${apiError ? 'returns an API error' : 'leaves half the pair'}`, async ({ page, extensionId }) => {
+    await page.goto(optionsUrl(extensionId));
+    await stubGrants(page, ['*://forum.test/*', '*://www.forum.test/*']);
+    await page.reload();
+    await openSections(page);
+    const rows = page.locator('.acc-row');
+    await expect(rows).toHaveCount(1);
+    await page.evaluate((fail) => {
+      chrome.permissions.remove = (_need, cb) => {
+        if (fail) {
+          Object.defineProperty(chrome.runtime, 'lastError', {
+            configurable: true, value: { message: 'Removal unavailable' },
+          });
+          try { cb(); } finally { delete chrome.runtime.lastError; }
+        } else {
+          window.__granted.shift();
+          cb(true);
+        }
+      };
+    }, apiError);
+    await rows.locator('.acc-revoke').click();
+    await expect(page.locator('#saved.error')).toHaveText("Couldn't save — try again");
+    await expect(rows).toHaveCount(1);
+    expect(await page.evaluate(() => window.__granted)).toEqual(apiError
+      ? ['*://forum.test/*', '*://www.forum.test/*'] : ['*://www.forum.test/*']);
+  });
+}
+
+test('a saved rule and an unsuccessful access release are reported separately', async ({ page, extensionId }) => {
+  const rule = { match: 'forum.test', mode: 'text' };
+  const grants = ['*://forum.test/*', '*://www.forum.test/*'];
+  await page.goto(optionsUrl(extensionId));
+  await page.evaluate((rule) => chrome.storage.sync.set({
+    obr_settings: { siteRules: [{ ...rule, auto: true }] },
+  }), rule);
+  await stubGrants(page, grants);
+  await page.reload();
+  await openSections(page);
+  await page.evaluate(() => { chrome.permissions.remove = () => { throw new Error('Unavailable'); }; });
+  await page.locator('.site-row .site-auto input').uncheck();
+  await expect(page.locator('#saved.error')).toHaveText('Change saved. Please check the Site access section.');
+  await expect(page.locator('#saved.error')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.acc-why')).toHaveText('Not used by any auto-open rule.');
+  expect(await page.evaluate(() => window.__granted)).toEqual(grants);
+  expect(await page.evaluate(async () => (await chrome.storage.sync.get('obr_settings')).obr_settings.siteRules))
+    .toEqual([rule]);
+});
+
+test('Site access reports failure when verification of a removed grant returns an API error', async ({ page, extensionId }) => {
+  await page.goto(optionsUrl(extensionId));
+  await stubGrants(page, ['*://forum.test/*']);
+  await page.reload();
+  await openSections(page);
+  await expect(page.locator('.acc-row')).toHaveCount(1);
+  await page.evaluate(() => {
+    chrome.permissions.contains = (_need, cb) => {
+      Object.defineProperty(chrome.runtime, 'lastError', {
+        configurable: true, value: { message: 'Verification unavailable' },
+      });
+      try { cb(); } finally { delete chrome.runtime.lastError; }
+    };
+  });
+  await page.locator('.acc-revoke').click();
+  await expect(page.locator('.acc-row')).toHaveCount(0);
+  await expect(page.locator('#saved.error')).toHaveText("Couldn't save — try again");
+});
+
+test('Site access includes a parent wildcard used by a scoped subdomain rule', async ({ page, extensionId }) => {
+  await page.goto(optionsUrl(extensionId) + '?site=forum.example.test');
+  await page.evaluate(() => chrome.storage.sync.set({
+    obr_settings: { siteRules: [{ match: 'forum.example.test', mode: 'auto', auto: true }] },
+  }));
+  await stubGrants(page, ['*://*.example.test/*', '*://other.test/*']);
+  await page.reload();
+  await openSections(page);
+  const rows = page.locator('.acc-row');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('*.example.test');
+  await expect(rows.locator('.acc-why')).toHaveText('Granted for auto-open.');
+});
+
+for (const action of ['uncheck the last auto rule', 'revoke the redundant grant']) {
+  test(`Site access keeps the parent wildcard and shows Saved when you ${action}`, async ({ page, extensionId }) => {
+    const parent = '*://*.example.test/*';
+    const explicit = '*://forum.example.test/*';
+    const uncheck = action === 'uncheck the last auto rule';
+    await page.goto(optionsUrl(extensionId));
+    if (uncheck) {
+      await page.evaluate(() => chrome.storage.sync.set({
+        obr_settings: { siteRules: [{ match: 'forum.example.test', mode: 'auto', auto: true }] },
+      }));
+    }
+    await stubGrants(page, uncheck ? [parent] : [parent, explicit]);
+    await page.reload();
+    await openSections(page);
+    await expect(page.locator('.acc-row')).toHaveCount(uncheck ? 1 : 2);
+    await page.evaluate(() => {
+      chrome.permissions.contains = ({ origins }, cb) => cb(origins.every((origin) =>
+        window.__granted.includes(origin) || (window.__granted.includes('*://*.example.test/*')
+          && /^\*:\/\/(?:.+\.)?example\.test\/\*$/.test(origin))));
+    });
+    if (uncheck) {
+      await page.locator('.site-row .site-auto input').uncheck();
+      await expect(page.locator('.acc-why')).toHaveText('Not used by any auto-open rule.');
+    } else {
+      await page.locator('.acc-row', { hasText: 'forum.example.test' }).locator('.acc-revoke').click();
+      await expect(page.locator('.acc-row')).toHaveCount(1);
+    }
+    await expect(page.locator('#saved.show')).toHaveText('Saved ✓');
+    expect(await page.evaluate(() => window.__granted)).toEqual([parent]);
+  });
+}
 
 // The broad grant subsumes every row under it, so its explanation has to read first.
 test('Site access lists the broad grant first, labelled as covering everything', async ({ page, extensionId }) => {

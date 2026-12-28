@@ -482,6 +482,7 @@
   "optAccessWhyUnused": { "message": "Hiçbir otomatik açma kuralı bunu kullanmıyor." },
   "optAccessRemove": { "message": "Kaldır" },
   "optAccessRevoke": { "message": "Geri çek" },
+  "optSavedCheckAccess": { "message": "Değişiklik kaydedildi. “Site erişimi” bölümünü kontrol edin." },
   "optAccessRevoked": { "message": "Site erişimi kaldırıldı" },
   "optAccessStillGranted": { "message": "Hâlâ verili — tüm sitelere erişim bunu kapsıyor" },
   "optAutoPaused": { "message": "⚠ Site erişimi yok — otomatik açma duraklatıldı." },

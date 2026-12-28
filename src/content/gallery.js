@@ -87,15 +87,17 @@
   }
 
   // Derive a safe download filename from an image (or, with `video`, a video) URL.
-  function filenameFromUrl(url, index = 0, video = false) {
+  function filenameFromUrl(url, index = 0, video = false, type = '') {
     const ordinal = String(index + 1).padStart(3, '0');
     let name = '';
     try {
       const u = new URL(url);
-      if (u.protocol === 'data:') {
-        const m = /^data:image\/([a-z0-9.+-]+)/i.exec(url);
-        const ext = m ? m[1].toLowerCase().replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '') : 'png';
-        return `image-${ordinal}.${ext || 'png'}`;
+      if (u.protocol === 'data:' || u.protocol === 'blob:') {
+        // A blob URL ends in an opaque id. Only the response names the image format.
+        const mime = u.protocol === 'data:' ? url.slice(5) : type;
+        const format = TYPES_SHOWN.exec(mime);
+        const ext = format ? format[1].toLowerCase().replace('jpeg', 'jpg').replace('svg+xml', 'svg').replace('x-icon', 'ico') : 'png';
+        return `image-${ordinal}.${ext}`;
       }
       name = decodeURIComponent(u.pathname.split('/').pop() || '');
     } catch (e) {
@@ -539,8 +541,9 @@
     // A count must agree with the open grid. open() loads before it sets `active`.
     if (active) return Promise.resolve();
     const h = OBR.normalizeHost ? OBR.normalizeHost(location.href) : '';
+    const gen = openGen;
     return (OBR.loadHidden ? OBR.loadHidden(h) : Promise.resolve([]))
-      .catch(() => []).then((p) => { hiddenPatterns = p; });
+      .catch(() => []).then((p) => { if (gen === openGen && !active) hiddenPatterns = p; });
   }
   OBR._loadImageFilter = loadImageFilter;
 
@@ -738,6 +741,7 @@
     .lb { position: fixed; inset: 0; z-index: 2147483647; background: rgba(8,8,10,.94);
       display: none; align-items: center; justify-content: center; }
     .lb.open { display: flex; }
+    .lb .status { position: fixed; top: 64px; z-index: 5; }
     .lb-img, .lb-video { max-width: 92vw; max-height: 88vh; object-fit: contain; border-radius: 6px;
       box-shadow: 0 12px 60px rgba(0,0,0,.6); }
     /* The big view shows one of the two: the picture, or a video with its native controls. The
@@ -800,7 +804,10 @@
        moving the mouse must not land on the backdrop, which closes the view. */
     .lb-slideshow.is-hidden:not(:hover) { pointer-events: none; }
     /* Too narrow for the pill beside the corner buttons (Fit width, Download, close): it goes under them. */
-    @media (max-width: 860px) { .lb-slideshow { top: 64px; } }
+    @media (max-width: 860px) {
+      .lb-slideshow { top: 64px; }
+      .lb .status { top: 120px; }
+    }
     .lb-play, .lb-skip { flex: 0 0 auto; width: 30px; height: 30px; cursor: pointer; color: #fff; background: transparent;
       border: none; border-radius: 50%; opacity: .9; display: flex; align-items: center; justify-content: center; }
     .lb-play:hover, .lb-skip:hover { opacity: 1; background: #7c6cff; }
@@ -870,7 +877,7 @@
         <button class="btn next-row icon-only" hidden title="${OBR.t('galleryNextRowTitle')}" aria-label="${OBR.t('galleryNextRowTitle')}">${NEXT_ROW_ICON}</button>
         <button class="btn hidden-toggle" aria-pressed="false" style="display:none" title="${OBR.t('galleryShowFilteredTitle')}"><span class="icon">${EYE_ICON}</span><span class="lbl"></span></button>
         <button class="btn undo-hide" style="display:none" title="${OBR.t('galleryUndoHideTitle')}">${OBR.t('galleryUndo')}</button>
-        <span class="status"></span>
+        <span class="status" role="status"></span>
         <!-- One group, so a wrap moves Report / Settings / Close together and Close (Esc) never
              lands alone at the start of a new row. margin-left:auto keeps it at the right end. -->
         <span class="end">
@@ -1158,7 +1165,10 @@
         if (resp && !resp.denied) setStatus(''); // answered: the wait message is done
         else if (!resp) clearStatusIn(6000);     // gave up waiting: let the message go
       }
-      if (resp && resp.denied) { setStatus(OBR.t('galleryDownloadsPermissionNeeded')); clearStatusIn(6000); }
+      if (!resp || !resp.ok) {
+        setStatus(OBR.t(resp && resp.denied ? 'galleryDownloadsPermissionNeeded' : 'galleryDownloadFailed'));
+        clearStatusIn(6000);
+      }
       return resp;
     });
   }
@@ -1188,13 +1198,15 @@
         // prompt covers the whole batch (later requests queue behind the first).
         const sent = await Promise.all(items.map((im) => downloadOne(im.full || im.url, images.indexOf(im), im.video)));
         const ok = sent.filter((r) => r && r.ok).length;
-        setStatus(ok ? OBR.t('gallerySentCount', [String(ok)]) : OBR.t('galleryDownloadsPermissionNeeded'));
+        const denied = sent.every((r) => r && r.denied);
+        setStatus(ok ? OBR.t('gallerySentCount', [String(ok)])
+          : OBR.t(denied ? 'galleryDownloadsPermissionNeeded' : 'galleryDownloadFailed'));
       } else {
-        // The SW fetches the bytes (its host permission gets past CORS) and returns base64.
+        // Only remote pictures need the worker's host access.
         const resp = await OBR.askForPictures(urls, () => setStatus(OBR.t('galleryWaitingPermission')));
         if (resp && !resp.denied) setStatus(OBR.t('galleryZipping'));
         if (resp && resp.denied) { setStatus(withSkipped(OBR.t('galleryImageFetchPermissionNeeded'))); return; }
-        const got = resp ? await OBR.fetchPictures(urls, (bytes, url) => ({ url, bytes })) : [];
+        const got = resp ? await OBR.fetchPictures(urls, (bytes, url, type) => ({ url, bytes, type })) : [];
         if (got.tooLarge) {
           const mb = String(Math.round(OBR.ZIP_MAX_BYTES / 1048576));
           setStatus(withSkipped(OBR.t('galleryZipTooLarge', [mb])));
@@ -1204,7 +1216,7 @@
         if (!ok.length) {
           setStatus(withSkipped(OBR.t('galleryDownloadFailed')));
         } else {
-          const names = uniquifyNames(ok.map((r, k) => filenameFromUrl(r.url, k)));
+          const names = uniquifyNames(ok.map((r, k) => filenameFromUrl(r.url, k, false, r.type)));
           const files = ok.map((r, k) => ({ name: names[k], bytes: r.bytes }));
           const zip = OBR._buildZip(files);
           OBR.saveBlob(new Blob([zip], { type: 'application/zip' }), 'images.zip');
@@ -2798,6 +2810,7 @@
     pauseTiles();
     showLbMedia(images[i], i, from);
     lbCounter.textContent = OBR.t('galleryLightboxCounter', [String(i + 1), String(images.length)]);
+    if (!lbEl.classList.contains('open')) lbEl.append(wrap.querySelector('.status'));
     lbEl.classList.add('open');
     if (!lbEl.contains(root.activeElement)) lbEl.focus({ preventScroll: true });
     const multi = images.length > 1;                          // a slideshow needs >1 image
@@ -2865,6 +2878,7 @@
   }
   function closeLightbox() {
     const lastIdx = lightboxIndex; // remember where paging through the big view left off
+    if (lastIdx >= 0) wrap.querySelector('.bar').append(lbEl.querySelector('.status'));
     lbEl.classList.remove('open');
     stopLbVideo();
     lightboxIndex = -1;
@@ -2886,7 +2900,7 @@
   // transient "Auto-opened" chip with its escape hatch.
   // First trigger wins within one mode. A close or a switch to the reader invalidates the
   // generation, so a delayed storage read cannot finish an open the user has left behind.
-  let opening = false;
+  let opening = null;
   let openGen = 0;
   async function open(opts) {
     // Door 0: never BUILD into a dead world. background.js dispatches even after its probe
@@ -2894,21 +2908,23 @@
     // otherwise re-open an overlay that nothing in this world can drive — the state the
     // teardown then has to rescue. Refusing here means there is nothing to rescue.
     if (OBR._ctxDead()) return void OBR._ctxLost(hardTeardown);
-    if (active || opening) return;
-    opening = true;
+    if (active || (opening && (!opening.autoKey || opening.autoKey === OBR._autoPageKey()))) return;
+    const attempt = { autoKey: opts && opts.trigger === 'auto' && OBR._autoPageKey() };
+    opening = attempt;
     try {
       if (OBR.close) OBR.close({ suppress: false });
-      await openInner(opts);
-    } finally { opening = false; }
+      await openInner(opts, attempt.autoKey);
+    } finally { if (opening === attempt) opening = null; }
   }
 
-  async function openInner(opts) {
+  async function openInner(opts, autoKey) {
     if (active) return;
     const gen = ++openGen;
     const trigger = opts && opts.trigger;
     const t = OBR._timer ? OBR._timer('[OBR gallery]') : null; // local debug timing (see settings.js)
-    settings = await OBR.loadSettings();
-    if (gen !== openGen) return;
+    const loaded = await OBR.loadSettings();
+    if (gen !== openGen || (autoKey && !OBR._autoOpenCurrent(autoKey))) return;
+    settings = loaded;
     await OBR.uiLanguageOnce(settings); // the overlay is drawn once per page, in this language
     if (gen !== openGen) return;
     // Per-site layout memory: a host reopens in the layout (+ column count) you left it in. Wall
@@ -2924,7 +2940,7 @@
     revealHidden = false; lastHide = null;
     kind = 'all';
     await loadImageFilter();
-    if (gen !== openGen) return;
+    if (gen !== openGen || (autoKey && !OBR._autoOpenCurrent(autoKey))) return;
     if (t) t.mark('settings'); // settings + per-site layout/filter storage reads
     build();
     applyStylesheet();
@@ -3071,7 +3087,7 @@
 
   // Debug-mode state snapshot — the gallery half of OBR._diagReader (see reader.js).
   OBR._diagGallery = function () {
-    return { active: active, opening: opening, built: built, openAt: openWhy, closeAt: closeWhy };
+    return { active: active, opening: !!opening, built: built, openAt: openWhy, closeAt: closeWhy };
   };
   OBR.closeGallery = close;
   OBR.toggleGallery = toggle;
