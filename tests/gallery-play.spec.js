@@ -579,10 +579,11 @@ test('the toolbar icon counts videos with the pictures; the picture count does n
   await injectAll(page);
   const pictures = await page.evaluate(() => globalThis.OBR._imageCount());
   expect(pictures).toBe(27); // 0, 2, 5-28, 30
-  await page.evaluate(() => globalThis.OBR.saveSettings({ autoGalleryMin: 32 }));
-  expect(await page.evaluate(() => globalThis.OBR._autoToggle())).toBe('text'); // 27 + 4 = 31
-  await page.evaluate(() => globalThis.OBR._autoToggle()); // close it
+  await page.waitForFunction(() => [...document.querySelectorAll('video')].filter((v) => v.error).length === 1); // the missing file
   await page.evaluate(() => globalThis.OBR.saveSettings({ autoGalleryMin: 31 }));
+  expect(await page.evaluate(() => globalThis.OBR._autoToggle())).toBe('text'); // 27 + the 3 that play = 30
+  await page.evaluate(() => globalThis.OBR._autoToggle()); // close it
+  await page.evaluate(() => globalThis.OBR.saveSettings({ autoGalleryMin: 30 }));
   expect(await page.evaluate(() => globalThis.OBR._autoToggle())).toBe('images');
   await expect.poll(() => galleryState(page).then((s) => s.hostDisplay)).not.toBe('none');
 });

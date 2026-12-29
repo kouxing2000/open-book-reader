@@ -446,7 +446,7 @@
     const hideAv = settings.galleryHideAvatars;
     const sels = cssHiddenSelectors();
     document.querySelectorAll(onVideo ? 'img, video' : 'img').forEach((img) => {
-      if (img.tagName === 'VIDEO') { const v = galleryVideoEntry(img); if (v) onVideo(v); return; }
+      if (img.tagName === 'VIDEO') { const v = galleryVideoEntry(img); if (v) onVideo(v, img); return; }
       const e = galleryImgEntry(img);
       if (!e) return;
       // Avatar auto-filter: TAG, never silently vanish — tagged entries ride the same
@@ -461,7 +461,7 @@
     });
   }
 
-  // <picture><source srcset> URLs, calling fn(url) for each — but SKIPPING sources whose
+  // <picture><source srcset> URLs, calling fn(url, img) for each — but SKIPPING sources whose
   // <picture> has an <img> that eachGalleryImg already collects (galleryImgEntry != null,
   // via its real src or a rescued lazy URL). That <img> represents the picture; its
   // <source> siblings are the SAME photo at other formats/widths, so counting them too
@@ -474,7 +474,7 @@
       const pic = s.closest('picture');
       const img = pic && pic.querySelector('img');
       if (img && galleryImgEntry(img)) return;
-      fn(bestFromSrcset(s.srcset));
+      fn(bestFromSrcset(s.srcset), img);
     });
   }
 
@@ -525,7 +525,7 @@
       if (alias) return void out.push({ aliasOf: alias, full: resolveUrl(e.full, location.href) || url, w: e.w, h: e.h });
       push(e.url, e.w, e.h, e.full, imgTagged(e, img), e.autoHidden, null, e.ask, known && known.has(url) ? null : choiceOf(img, e.lazy && e.url));
     }, (v) => push(v.url, v.w, v.h, null, false, false, v));
-    eachPictureSource(push); // <picture> fallback sources: full === url
+    eachPictureSource((u) => push(u)); // <picture> fallback sources: full === url
     if (withBackgrounds) eachBackgroundImage(push);
 
     return out;
@@ -561,22 +561,39 @@
   // of collect()) — a slight undercount on CSS-image galleries is fine for a hint;
   // full fidelity only matters once the gallery actually opens. Computed fresh each
   // call so it stays accurate across SPA navigations. Honors hides only once
-  // loadImageFilter() has run. `withVideos` (the auto-pick) counts the videos the gallery shows too;
-  // the badge names pictures, so it does not.
-  function imageCount(withVideos) {
-    const seen = new Set();
-    let n = 0;
-    const tally = (rawUrl, tagged) => {
+  // loadImageFilter() has run.
+  // `forPick` (the auto-pick) counts the videos the gallery shows too, where the badge names
+  // pictures, and leaves out what the page itself failed to load: a blocked or missing file would
+  // vote for a gallery it cannot fill. A lazy loader that ran leaves its attribute beside the src it
+  // filled, so what counts as tried is the entry's own file: a failed placeholder says nothing about the
+  // picture behind it. In a <picture>, the browser tried the one source it chose. `loading` is how many of the `n` are still on their way with no
+  // size yet, and may turn out to be icons. A native lazy picture is not one of them: it loads only
+  // once scrolled to, so nothing would come of waiting for it. `sure` is how many of the `n` the page
+  // shows already, and `rest` the others, for picturesLoad to try. A blob: picture is one to try even
+  // when it shows: the page may have revoked its address, and then no one else can load it.
+  function countMedia(forPick) {
+    const seen = new Set(), rest = [];
+    let n = 0, loading = 0, sure = 0;
+    const tally = (rawUrl, tagged, unsized, shown, e, img) => {
       if (!rawUrl || isSkippableDataUri(rawUrl)) return;
       const url = resolveUrl(rawUrl, location.href);
       if (!url || seen.has(url)) return;
       seen.add(url);
-      if (!tagged && !urlHidden(url)) n++;
+      if (tagged || urlHidden(url)) return;
+      n++;
+      if (unsized) loading++;
+      if (shown) sure++; else rest.push({ url, e, img });
     };
-    eachGalleryMedia((e, img) => tally(e.url, e.autoHidden || imgTagged(e, img)), withVideos ? (v) => tally(v.url) : null);
-    eachPictureSource((u) => tally(u));
-    return n;
+    const failed = (img) => forPick && !!img && img.complete && !img.naturalWidth && !!img.currentSrc;
+    eachGalleryMedia((e, img) => {
+      if (failed(img) && [img.currentSrc, ...loadedAs(img)].includes(resolveUrl(e.url, location.href))) return;
+      tally(e.url, e.autoHidden || imgTagged(e, img), !e.lazy && !img.complete && img.loading !== 'lazy' && !(e.w && e.h),
+        !e.lazy && img.naturalWidth > 0 && !/^blob:/i.test(e.url), e, img);
+    }, forPick ? (v, el) => { if (!el.error && el.networkState !== el.NETWORK_NO_SOURCE) tally(v.url, false, false, true); } : null);
+    eachPictureSource((u, img) => { if (!failed(img)) tally(u); });
+    return { n, loading, sure, rest };
   }
+  const imageCount = () => countMedia(false).n;
   // The reader's badge passes its settings: until the gallery has opened, this module holds the
   // defaults, and would leave avatars out of the count for a user who switched that filter off.
   OBR._imageCount = (s) => {
@@ -1295,10 +1312,11 @@
   // narrower than before: a wider file may be on its way, and a smaller one would be a second.
   function sizePick(pick) {
     const need = pick.need = Math.max(pick.need || 0, Math.ceil((scrollerEl.clientWidth - 24) / columnCount() / window.devicePixelRatio));
-    // Each width in the list: a function (its brackets one level deep), or a plain length.
-    const sizes = pick.sizes.replace(/([\w-]+\((?:[^()]|\([^()]*\))*\)|[^\s,()]+)\s*(?=,|$)/g, `max($1, ${need}px)`);
+    const sizes = atLeast(pick.sizes, need);
     for (const el of pick.imgs) if (el.sizes !== sizes) el.sizes = sizes;
   }
+  // Each width in the list: a function (its brackets one level deep), or a plain length.
+  const atLeast = (sizes, px) => sizes.replace(/([\w-]+\((?:[^()]|\([^()]*\))*\)|[^\s,()]+)\s*(?=,|$)/g, `max($1, ${px}px)`);
   // The browser has picked: name that file alone, in the tile and the thumb both. Beside a srcset an
   // <img> picks again when the window widens, and measures as its slot, not its file (capWidthOf). All
   // three attributes go before the src comes back: left in place, the old measure sticks. The file is
@@ -1366,8 +1384,14 @@
       const row = tile.parentElement && tile.parentElement.classList.contains('row') ? tile.parentElement : null;
       selected.delete(im.url);
       tiles.delete(im); // a relayout tries the picture again
+      const wasUp = tile.isConnected; // a tile a hide or a relayout took away has no say in what the grid shows
       tile.remove();
       if (row) { if (row.children.length) justifyRow(row); else row.remove(); }
+      if (wasUp && !gridEl.querySelector('.tile')) { // none is left: say so, or the grid is just black
+        gridEl.innerHTML = '';
+        renderEmpty('galleryNothingLoaded');
+        scheduleProgress();
+      }
       updateSelUI();
       if (img === tileVideo) playNextTile(tile, true); // a file that will not play: the run goes on
     });
@@ -1630,10 +1654,10 @@
     return v && !v.ended ? v.currentTime : 0;
   }
 
-  function renderEmpty() {
+  function renderEmpty(key) {
     const e = document.createElement('div');
     e.className = 'empty';
-    e.textContent = OBR.t('galleryEmpty');
+    e.textContent = OBR.t(key || 'galleryEmpty');
     gridEl.appendChild(e);
   }
 
@@ -1648,7 +1672,7 @@
   const ORD_FALLBACK_ASPECT = 0.72; // w/h for unknown-dimension (lazy) images — portrait-ish
   const TILE_BORDER = 2;          // px — a tile's 1px border on each side (box-sizing: border-box)
   function maxCols() {
-    const inner = (scrollerEl ? scrollerEl.clientWidth : 0) - 24; // .scroll padding
+    const inner = ((scrollerEl && scrollerEl.clientWidth) || window.innerWidth) - 24; // .scroll padding; no width until it shows
     return Math.max(2, Math.min(MAX_COLS, Math.floor((inner + 12) / (MIN_TILE + 12))));
   }
   // Active-layout column setting + its slider floor. Wall spans 2..maxCols (a 2-up grid is the
@@ -2284,7 +2308,7 @@
     if (collected.length > before) syncKind();
     if (added) {
       pageGrew = true;
-      if (!renderedCols) relayoutActive(false);       // was empty-state — first real render
+      if (!renderedCols || !gridEl.querySelector('.tile')) relayoutActive(false); // was an empty state: a first real render
       else if (ordered) appendOrderedTiles(startIdx); // append rows; re-justify only touched rows
       else { if (!cols.length) buildColumns(); for (let i = startIdx; i < images.length; i++) placeTile(images[i], i); }
       updateSelUI();
@@ -2629,7 +2653,7 @@
   }
   function updateProgress() {
     if (!active || !posEl) return;
-    const n = images.length;
+    const n = gridEl.querySelector('.tile') ? images.length : 0; // no tile left: every file failed
     posEl.hidden = !n;
     if (!n) { progEl.hidden = true; return; }
     const bottom = scrollerEl.getBoundingClientRect().bottom;
@@ -3051,7 +3075,8 @@
   /* -------------------------------------------------- open / close */
   // opts.trigger === 'auto': opened by the auto-open sentinel (no gesture) — show the
   // transient "Auto-opened" chip with its escape hatch.
-  // First trigger wins within one mode. A close or a switch to the reader invalidates the
+  // First trigger wins within one mode, except over a Smart pick (`unsure`), which may yet open nothing:
+  // there a trigger of the user's wins. A close or a switch to the reader invalidates the
   // generation, so a delayed storage read cannot finish an open the user has left behind.
   let opening = null;
   let openGen = 0;
@@ -3061,17 +3086,57 @@
     // otherwise re-open an overlay that nothing in this world can drive — the state the
     // teardown then has to rescue. Refusing here means there is nothing to rescue.
     if (OBR._ctxDead()) return void OBR._ctxLost(hardTeardown);
-    if (active || (opening && (!opening.autoKey || opening.autoKey === OBR._autoPageKey()))) return;
-    const attempt = { autoKey: opts && opts.trigger === 'auto' && OBR._autoPageKey() };
+    const auto = !!opts && opts.trigger === 'auto';
+    if (active || (auto && picking)) return; // the user has just clicked the icon: that pick decides
+    if (opening && !(opening.unsure && !auto) && (!opening.autoKey || opening.autoKey === OBR._autoPageKey())) return;
+    const attempt = { autoKey: auto && OBR._autoPageKey(), unsure: auto || !!(opts && opts.orText) };
     opening = attempt;
     try {
-      if (OBR.close) OBR.close({ suppress: false });
-      await openInner(opts, attempt.autoKey);
+      if (OBR.close && !attempt.unsure) OBR.close({ suppress: false });
+      return await openInner(opts, attempt);
     } finally { if (opening === attempt) opening = null; }
   }
 
-  async function openInner(opts, autoKey) {
+  // Do the page's pictures really load? A blocked or missing file promises as much as a good one, so
+  // where Smart pick chose image mode, three must have loaded (half, on a page of fewer): more than the
+  // logos a page of blocked pictures still shows. Those the page shows count, and for the rest it asks
+  // for a few, spread over the page, each the file its tile would ask for. Slow is not blocked, so `ms`
+  // without a verdict is a yes, and so is an address the page's own script has yet to fill in. Fewer
+  // than `min` without the known failures is a no: the sentinel counted before those had failed.
+  const LOAD_SAMPLE = 8;
+  function picturesLoad(ms, min) {
+    const { n, sure, rest } = countMedia(true);
+    if (n < min) return Promise.resolve(false);
+    const need = Math.min(3, Math.ceil(n / 2));
+    const list = rest.filter((r) => !/[{}]|%7B/i.test(r.url));
+    const k = Math.min(LOAD_SAMPLE, list.length);
+    let came = sure, left = k;
+    return new Promise((done) => {
+      const tell = () => {
+        if (came >= need) done(true);
+        else if (came + left + rest.length - list.length < need) done(false);
+        else if (!left) done(true);
+      };
+      tell();
+      if (came >= need) return;
+      const px = Math.ceil((window.innerWidth - 24) / columnCount() / window.devicePixelRatio);
+      for (let i = 0; i < k; i++) {
+        const { url, e, img } = list[Math.round(i * (list.length - 1) / Math.max(1, k - 1))];
+        const el = new Image();
+        askAs(el, e || {});
+        el.addEventListener('load', () => { came++; left--; tell(); });
+        el.addEventListener('error', () => { left--; tell(); });
+        const pick = img && choiceOf(img, e.lazy && e.url);
+        if (pick) { el.sizes = atLeast(pick.sizes, px); el.srcset = pick.srcset; }
+        if (!pick || pick.src) el.src = pick ? pick.src : url;
+      }
+      setTimeout(() => done(true), ms);
+    });
+  }
+
+  async function openInner(opts, attempt) {
     if (active) return;
+    const autoKey = attempt.autoKey;
     const gen = ++openGen;
     const trigger = opts && opts.trigger;
     const t = OBR._timer ? OBR._timer('[OBR gallery]') : null; // local debug timing (see settings.js)
@@ -3095,6 +3160,24 @@
     await loadImageFilter();
     if (gen !== openGen || (autoKey && !OBR._autoOpenCurrent(autoKey))) return;
     if (t) t.mark('settings'); // settings + per-site layout/filter storage reads
+    if (attempt.unsure) {
+      // Smart pick chose image mode: the icon's (`orText`, how long it may still take), or auto-open's.
+      const orText = opts.orText;
+      const good = !(orText || OBR.matchSiteRule(location.href, settings.siteRules) === 'auto')
+        || (await picturesLoad(orText || PICK_WAIT_MS, orText ? 1 : settings.autoGalleryMin || OBR.DEFAULTS.autoGalleryMin)
+          && countMedia(true).n > 0); // a page can drop them meanwhile
+      if (gen !== openGen || (autoKey && (!OBR._autoOpenCurrent(autoKey) || shown('obr-host')))) return; // left, or the user is reading
+      if (opts.from && opts.from !== OBR._autoPageKey()) return 'moved';
+      attempt.unsure = false;
+      if (t) t.mark('check');
+      if (!good) {
+        try { console.info(`[OpenBookReader] image mode not opened: the pictures here do not load${orText ? ' → text' : ''}`); } catch (e) { /* */ }
+        if (orText) OBR.open();
+        else if (OBR._sentinelState && OBR._sentinelState.byEnable) OBR._showAutoChip('enabled', OBR.normalizeHost(location.href)); // just switched on here
+        return;
+      }
+      if (OBR.close) OBR.close({ suppress: false });
+    }
     build();
     applyStylesheet();
     updateLayoutToggle();  // reflect the resolved layout on the Wall/Ordered switch
@@ -3126,10 +3209,10 @@
     restoreFocus = OBR.focusOverlay(wrap);
     OBR.refreshWindowFs(syncFs); // the reader, or the browser, may have changed it while this was closed
     openedByAuto = trigger === 'auto';
-    if (OBR.bumpUsage) OBR.bumpUsage(); // engagement counters: opens + distinct days (local)
     if (t) t.mark('build');
     measureBar(); // the host shows again, so there is a layout; render's own fitBar measures the rest
     render();        // collect() scans the DOM for images, then lays out the grid
+    if (OBR.bumpUsage) OBR.bumpUsage(); // engagement counters: opens + distinct days (local)
     let placed = '';
     try { placed = placeOpenGrid(pageUrls, back); } catch (e) { placed = 'placement threw: ' + e.message; } // the grid's top
     let cue = 'none';
@@ -3247,7 +3330,7 @@
 
   // Debug-mode state snapshot — the gallery half of OBR._diagReader (see reader.js).
   OBR._diagGallery = function () {
-    return { active: active, opening: !!opening, built: built, openAt: openWhy, closeAt: closeWhy };
+    return { active: active, opening: !!opening, unsure: !!opening && opening.unsure, built: built, openAt: openWhy, closeAt: closeWhy };
   };
   OBR.closeGallery = close;
   OBR.toggleGallery = toggle;
@@ -3261,33 +3344,64 @@
   // to read), so a figure-rich long read opens in the reader, not the gallery. Image
   // count alone is unreliable; the text signal is what disambiguates a photo board
   // from an illustrated essay. The keyboard commands bypass this entirely.
-  // Returns a Promise<'closed-text'|'closed-images'|'images'|'text'> for tests.
-  OBR._autoToggle = function () {
-    const shown = (id) => {
-      const h = document.getElementById(id);
-      return !!h && getComputedStyle(h).display !== 'none';
-    };
+  // A page still loading can be all icons whose sizes nobody knows yet. Where those would decide, the
+  // pick waits for them, PICK_WAIT_MS at most. A second click meanwhile joins the first, unless a
+  // shortcut has opened a mode by then: that click closes it, like any other.
+  // Returns a Promise<'closed-text'|'closed-images'|'images'|'text'|'overtaken'> for tests.
+  const PICK_WAIT_MS = 1500;
+  let picking = null;
+  const shown = (id) => {
+    const h = document.getElementById(id);
+    return !!h && getComputedStyle(h).display !== 'none';
+  };
+  OBR._autoToggle = () => {
+    if (picking && !shown('obr-host') && !shown('obr-gallery-host')) return picking;
+    const mine = autoToggle().finally(() => { if (picking === mine) picking = null; });
+    return (picking = mine);
+  };
+  function autoToggle(again) {
+    const gen = openGen; // either mode opening moves it on
+    const from = OBR._autoPageKey();
     if (shown('obr-host')) { if (OBR.close) OBR.close(); return Promise.resolve('closed-text'); }
     if (shown('obr-gallery-host')) { close(); return Promise.resolve('closed-images'); }
     const load = OBR.loadSettings ? OBR.loadSettings() : Promise.resolve(OBR.DEFAULTS);
-    return Promise.all([load, loadImageFilter()]).then(([s]) => {
+    return Promise.all([load, loadImageFilter()]).then(async ([s]) => {
       // Sync the module-local settings (imageCount()'s avatar filter reads them) so a
       // pre-open auto-mode decision honors the user's galleryHideAvatars, not DEFAULTS;
       // loadImageFilter() above does the same for the site's hidden images.
       if (s) settings = Object.assign({}, settings, s);
       // Per-site rule wins over the auto-pick ladder (toolbar icon only; keyboard commands
       // and context-menu submodes bypass _autoToggle entirely). Most-specific rule wins.
-      const override = OBR.matchSiteRule ? OBR.matchSiteRule(location.href, s && s.siteRules) : null;
-      if (override === 'images' || override === 'text') {
+      const ruled = () => {
+        const m = OBR.matchSiteRule ? OBR.matchSiteRule(location.href, s && s.siteRules) : null;
+        return m === 'images' || m === 'text' ? m : null;
+      };
+      const min = (s && s.autoGalleryMin) || 0;
+      const minWords = (s && s.autoTextMinWords) || 0;
+      let n = 0, loading = 0, waited = 0;
+      const count = () => { try { ({ n, loading } = countMedia(true)); } catch (e) { n = loading = 0; } };
+      const undecided = () => min > 0 && n >= min && n - loading < min;
+      if (!ruled()) {
+        count();
+        if (undecided() && !(minWords > 0 && safeWordCount() >= minWords)) {
+          const from = performance.now();
+          while (undecided() && waited < PICK_WAIT_MS) {
+            await new Promise((r) => setTimeout(r, 100));
+            // A shortcut wins, closed again by now or not. One pressed just before the click has moved
+            // openGen already, and shows here once its mode is up.
+            if (gen !== openGen || shown('obr-host') || shown('obr-gallery-host')) return 'overtaken';
+            count();
+            waited = Math.round(performance.now() - from);
+          }
+        }
+      }
+      const override = ruled(); // read after the wait: an app-style page may have moved to another address
+      if (override) {
         try { console.info(`[OpenBookReader] auto-mode → ${override}: per-site rule matched ${location.host}${location.pathname}`); } catch (e) { /* */ }
         if (override === 'images') { open(); return 'images'; }
         if (OBR.open) OBR.open();
         return 'text';
       }
-      const min = (s && s.autoGalleryMin) || 0;
-      const minWords = (s && s.autoTextMinWords) || 0;
-      let n = 0;
-      try { n = imageCount(true); } catch (e) { n = 0; }
       // Only scan the page's prose when image count alone would send us to the gallery.
       let words = -1; // -1 = not computed; else = words in substantial prose paragraphs
       let mode, reason;
@@ -3306,13 +3420,17 @@
       // Why this mode was picked — open the page's DevTools console to see it.
       try {
         console.info(`[OpenBookReader] auto-mode → ${mode}: ${reason}  ` +
-          `{media:${n}, proseWords:${words < 0 ? 'n/a' : words}, autoGalleryMin:${min}, autoTextMinWords:${minWords}}`);
+          `{media:${n}, proseWords:${words < 0 ? 'n/a' : words}, autoGalleryMin:${min}, autoTextMinWords:${minWords}, waitedMs:${waited}}`);
       } catch (e) { /* console may be unavailable */ }
-      if (mode === 'images') { open(); return 'images'; }
+      if (mode === 'images') {
+        // An app-style page that moved to another address meanwhile is judged afresh, once.
+        const how = await open({ orText: Math.max(300, PICK_WAIT_MS - waited), from: again ? '' : from });
+        return how === 'moved' ? autoToggle(true) : active ? 'images' : 'text';
+      }
       if (OBR.open) OBR.open();
       return 'text';
     });
-  };
+  }
   function safeWordCount() {
     try { return OBR._articleWordCount ? OBR._articleWordCount() : 0; } catch (e) { return 0; }
   }

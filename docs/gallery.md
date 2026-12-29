@@ -142,6 +142,39 @@ scroll down. A scroll up brings it back.
 Headless Chromium refuses real full screen, so `the bar gets out of the way` in `gallery.spec.js`
 stands in for the API; how the bar and macOS's own menu bar share the top edge is checked by hand.
 
+## The auto-pick must not land on nothing
+
+The toolbar icon counts pictures before anything is on screen (`countMedia(true)`), and a count can
+promise what the grid cannot show. The first two rules below are the icon's. The third is also
+auto-open's under Smart pick, whose sentinel decides before a page's pictures have come. None applies
+where the mode was named, by a shortcut or a site's Reader or Gallery rule. The last covers every way in.
+
+- **What the page itself failed to load does not count**: an `<img>` that is complete with no pixels, a
+  `<video>` with an error or no usable source. An ad blocker leaves a page full of them. That holds with
+  the lazy attribute still beside the `src` it filled, and inside a `<picture>`, where the browser tried
+  the source it chose. A failed placeholder in front of another address still counts. The gallery
+  collects them all, since its retries can succeed where the page's one try failed.
+- **Pictures still loading with no size are waited for, only where they decide** (`PICK_WAIT_MS`): they
+  may all turn out to be icons. Native lazy ones are not, because they load only once scrolled to. A
+  second click joins the wait, and a shortcut pressed meanwhile wins. The site's rule is read again after
+  it, as an app-style page may have moved on.
+- **Three pictures must have loaded before image mode shows** (`picturesLoad`; half, on a page of fewer):
+  more than the logos a page of blocked pictures still shows. Those the page shows count, so most clicks
+  ask for nothing. Otherwise up to eight of the rest are asked for, spread over the page, each the file its
+  tile would ask for. A lazy address with a `{width}` left for the page's script to fill in cannot be asked
+  for, and is not held against the page.
+  - No verdict in time is a yes, since slow is not blocked: `PICK_WAIT_MS`, less what the icon has already
+    waited, but 300 ms at least.
+  - A no, or a page that has dropped its pictures, leads the icon to the reader and leaves an auto-opened
+    page as it is. If auto-open was switched on just then, its "Auto-open is on" chip still shows.
+  - Until the verdict the attempt is `unsure`: a shortcut or the icon wins over it, and an auto-open gives
+    way to a click on the icon and to an open reader. An app-style page that moves to another address
+    meanwhile is picked for afresh.
+- **A gallery whose every file failed says so** (`galleryNothingLoaded`), however it was opened. That is
+  only known after the retries, about 12 seconds in. A picture that turns up later lays the grid out again.
+
+Icons waiting in a lazy attribute still count, as nothing on the page tells them from pictures.
+
 ## Two layouts — Wall (masonry) + Ordered (row-major)
 
 **Two gallery layouts — Wall (masonry) + Ordered (row-major), toggled in the toolbar** (runtime
@@ -295,7 +328,7 @@ embeds, which the overlays keep out.
   merge keeps an entry of the other kind without counting it as found, so auto-load under "Videos
   only" on an endless feed of pictures still stops at `END_SWEEP_MAX`. To keep the bar on one row
   they can cost the Wall/Ordered switch its words (`fitBar`).
-- **Counted by the toolbar's auto-pick only** (`imageCount(true)`): a page of videos opens in the
+- **Counted by the toolbar's auto-pick only** (`countMedia(true)`): a page of videos opens in the
   gallery from the icon. The reader's "Images · N" badge (kept current while the reader is open: `watchImages` in
   `reader.js`) names pictures, so it counts pictures,
   and so does the auto-open sentinel's own image gate. The gallery's total (the N in
@@ -404,7 +437,7 @@ visible before choosing. Everything is stored **per-site** in the `obr_hidden` s
 host count AND serialized bytes (`HIDDEN_MAX_BYTES`, mirrors `obr_picks`; plus a per-pattern length
 cap); entry prefixes: none = URL glob (matched by the shared `globToRegExp` over `host+pathname`),
 `css:` = element selector, `+` = per-image allow — `urlMatchesHidden` skips the prefixed kinds.
-`collect()` drops matches (tagging them `hidden` while peeking), and `imageCount()` — the toolbar
+`collect()` drops matches (tagging them `hidden` while peeking), and `countMedia()` — the toolbar
 auto-pick and the reader's badge — drops the same ones through the shared `urlHidden`/`imgTagged`.
 The patterns live in storage and the gallery loads them on open, so each count caller runs
 `loadImageFilter()` first; a count taken without it ignores the site's Hide rules and Unhide allows. A **"N hidden · Show"** toolbar

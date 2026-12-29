@@ -159,6 +159,7 @@
   "galleryZipTooLarge": { "message": "Слишком много для ZIP (больше $LIMIT$ МБ) — выберите меньше изображений", "placeholders": { "limit": { "content": "$1" } } },
   "gallerySelectTile": { "message": "Выбрать" },
   "galleryEmpty": { "message": "Изображения пока не найдены. Прокрутите галерею, чтобы загрузить больше, или нажмите ⟳ Загрузить все." },
+  "galleryNothingLoaded": { "message": "Здесь ничего не удалось загрузить. Возможно, файлы заблокированы или удалены с сайта." },
   "galleryImageCount": { "message": "Изображений: $COUNT$", "placeholders": { "count": { "content": "$1" } } },
   "galleryLightboxCounter": { "message": "$CURRENT$ / $TOTAL$", "placeholders": { "current": { "content": "$1" }, "total": { "content": "$2" } } },
   "galleryLoadingAll": { "message": "Загрузка всех…" },

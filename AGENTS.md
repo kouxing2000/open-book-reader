@@ -222,13 +222,14 @@ sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js ne
   file name. It does not run EPUBCheck, which needs Java; do that by hand on a saved file
   after changing `epub.js` (`docs/reader.md`, "Save as EPUB").
 - `gallery.spec.js` — image engine: collection + tiny-image filter, masonry, lightbox, download/ZIP
-  (stubbed SW), plain-source videos (still tiles, the in-grid player and what starting one does to the others, big-view playback, Space, slideshow, ZIP skip), mode switching, full screen across both modes (the Fullscreen API stood in for — headless refuses it), the bar that gets out of the way in a window and in full screen, page-scroll sync on open/close and the open cue, the shipped auto-mode defaults, and `_buildZip`'s bytes read back
+  (stubbed SW), plain-source videos (still tiles, the in-grid player and what starting one does to the others, big-view playback, Space, slideshow, ZIP skip), mode switching, full screen across both modes (the Fullscreen API stood in for — headless refuses it), the bar that gets out of the way in a window and in full screen, page-scroll sync on open/close and the open cue, the shipped auto-mode defaults, the auto-pick never landing on an empty image mode, and `_buildZip`'s bytes read back
   by real archive parsers.
 - `gallery-play.spec.js` — videos one after another: the grid's "Play N videos" run (order, a missing
   file, the scroll into view, what ends it, a relayout under it), the big view's Auto-next and its
   next / previous video buttons, the grid's Pictures only / Videos only buttons, looping clips, the one
   speed / volume / mute for every video, and the toolbar icon's count.
 - `auto-open.spec.js` — the sentinel's decision ladder end-to-end (content gates, metadata veto,
+  image mode under Smart pick only with pictures that load,
   suppression + SPA re-arm, enable-time chip, the reader status pill's auto-open state and Stop, the Stop chip after a close, suppress integration) plus the pure rule
   helpers; the SW-side registration sync is covered in `extension-load.spec.js` with a stubbed
   grant check, and the remaining SW slices (permission prompt, `obr-auto-open` handler) are

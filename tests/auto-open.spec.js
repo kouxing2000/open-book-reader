@@ -107,6 +107,155 @@ test('an auto-mode rule resolves text-first (an article always wins)', async ({ 
   expect(s.mode).toBe('text'); // prose wins over a passing image gate
 });
 
+/* ------------------------------------------- Smart pick: image mode only with pictures in it */
+// The sentinel decides before a page's pictures have come, so the engine asks for a few before it shows.
+test.describe('an auto-open of image mode', () => {
+  const PICTURE = { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="480"/>' };
+  const BOX = 'loading="lazy" width="360" height="480"';
+  const list = (n, html) => Array.from({ length: n }, (_, i) => html(i)).join('');
+  const far = '<p style="height: 20000px"></p>';
+  // /files/blocked/ is cut off, as by an ad blocker, and /files/late/ after a moment; /files/slow/ never
+  // answers; the rest are pictures.
+  async function pageOf(page, rule, html) {
+    await page.route('**/files/**', (r) => {
+      const url = r.request().url();
+      if (url.includes('/blocked/')) return r.abort('blockedbyclient');
+      if (url.includes('/late/')) return new Promise((next) => setTimeout(next, 400)).then(() => r.abort('blockedbyclient'));
+      if (!url.includes('/slow/')) return r.fulfill(PICTURE);
+    });
+    await gotoFixture(page, 'manga-lazy.html');
+    await page.evaluate((h) => { document.querySelector('main').innerHTML = h; }, html);
+    await seedSettings(page, rule);
+    await injectAll(page);
+  }
+  const shown = (page) => page.evaluate(() => globalThis.OBR._diagGallery().active);
+  const auto = (page) => page.evaluate(() => globalThis.OBR.openGallery({ trigger: 'auto' }));
+
+  for (const [what, html] of [
+    ['native lazy', list(12, (i) => `<img ${BOX} src="/files/blocked/${i}.png">`)],
+    ['in a lazy attribute', list(12, (i) => `<img ${BOX} data-src="/files/blocked/${i}.png">`)],
+    ['in a <picture>', list(12, (i) => `<picture><source srcset="/files/blocked/${i}.webp"><img ${BOX} src="/files/blocked/${i}.png"></picture>`)],
+    ['under three logos that load', list(3, (i) => `<img width="360" height="480" src="/files/logo${i}.png">`) + list(12, (i) => `<img ${BOX} src="/files/blocked/${i}.png">`)],
+    ['under a logo, before the page has tried them', '<img width="360" height="480" src="/files/logo.png">' + list(12, (i) => `<img ${BOX} data-src="/files/blocked/${i}.png">`)],
+  ]) {
+    test(`under Smart pick leaves a page of blocked pictures as it is: ${what}`, async ({ page }) => {
+      await pageOf(page, AUTO_AUTO, html);
+      await auto(page);
+      expect(await shown(page)).toBe(false);
+      expect((await readState(page)).present).toBe(false);
+      await page.evaluate(() => globalThis.OBR.openGallery()); // by name it opens all the same
+      expect(await shown(page)).toBe(true);
+    });
+  }
+
+  test('under Smart pick stays away when your Hide rules take every picture', async ({ page }) => {
+    await pageOf(page, AUTO_AUTO, list(12, (i) => `<img ${BOX} src="/files/ad/${i}.png">`));
+    await page.evaluate(() => globalThis.OBR.saveHidden(globalThis.OBR.normalizeHost(location.href), ['localhost/files/ad/*']));
+    await auto(page);
+    expect(await shown(page)).toBe(false);
+  });
+
+  for (const [what, html] of [
+    ['further down, under a row of blocked ads', list(10, (i) => `<img ${BOX} data-src="/files/blocked/ad${i}.png">`) + far + list(12, (i) => `<img ${BOX} src="/files/${i}.png">`)],
+    // the size a tile would show, never the largest: here that one would fail
+    ['offered in several sizes', list(12, (i) => `<img ${BOX} data-sizes="360px" data-srcset="/files/s${i}.png 400w, /files/blocked/l${i}.png 3000w">`)],
+    ['whose sharper version is missing', far + list(12, (i) => `<img ${BOX} src="/files/${i}.png" srcset="/files/blocked/${i}.png 2x">`)],
+    ['before a longer list of blocked ones', list(12, (i) => `<img width="360" height="480" src="/files/${i}.png">`) + list(20, (i) => `<img width="300" height="250" src="/files/blocked/${i}.png">`)],
+    ['whose addresses the page has yet to fill in', list(12, (i) => `<img ${BOX} data-src="/files/blocked/${i}_{width}x.png">`)],
+  ]) {
+    test(`under Smart pick opens on good pictures ${what}`, async ({ page }) => {
+      await pageOf(page, AUTO_AUTO, html);
+      await auto(page);
+      expect(await shown(page)).toBe(true);
+    });
+  }
+
+  test('under Smart pick stays away when the page drops its pictures during the check', async ({ page }) => {
+    await pageOf(page, AUTO_AUTO, list(12, (i) => `<img ${BOX} data-src="/files/slow/${i}.png">`));
+    const asked = page.waitForRequest('**/files/slow/**'); // the check is under way
+    await page.evaluate(() => { window.__auto = globalThis.OBR.openGallery({ trigger: 'auto' }); });
+    await asked;
+    await page.evaluate(() => { document.querySelector('main').textContent = ''; return window.__auto; });
+    expect(await shown(page)).toBe(false);
+  });
+
+  test('under Smart pick opens on pictures that are only slow', async ({ page }) => {
+    await pageOf(page, AUTO_AUTO, list(12, (i) => `<img ${BOX} src="/files/slow/${i}.png">`));
+    await auto(page);
+    expect(await shown(page)).toBe(true);
+  });
+
+  test('under a Gallery rule opens whatever the pictures do', async ({ page }) => {
+    await pageOf(page, AUTO_IMAGES, list(12, (i) => `<img ${BOX} src="/files/blocked/${i}.png">`));
+    await auto(page);
+    expect(await shown(page)).toBe(true);
+  });
+
+  for (const [what, act, mode] of [['the image shortcut', () => globalThis.OBR.toggleGallery(), 'images'], ['the text shortcut', () => globalThis.OBR.toggle(), 'text']]) {
+    test(`gives way to ${what} while it checks`, async ({ page }) => {
+      await pageOf(page, AUTO_AUTO, list(12, (i) => `<img ${BOX} data-src="/files/slow/${i}.png">`));
+      const asked = page.waitForRequest('**/files/slow/**');
+      await page.evaluate(() => { window.__auto = globalThis.OBR.openGallery({ trigger: 'auto' }); });
+      await asked;
+      await page.evaluate(act);
+      if (mode === 'text') await expect.poll(() => readState(page).then((s) => s.present && s.hostDisplay !== 'none')).toBe(true);
+      else await expect.poll(() => shown(page), { timeout: 1000 }).toBe(true); // sooner than the check would end
+      await page.evaluate(() => window.__auto);
+      expect(await shown(page)).toBe(mode === 'images');
+    });
+  }
+
+  // Before the check has begun, while the settings are still being read.
+  for (const [what, first, then, want] of [
+    ['auto-open, then the image shortcut', () => globalThis.OBR.openGallery({ trigger: 'auto' }), () => globalThis.OBR.toggleGallery(), 'images'],
+    ['auto-open, then the icon', () => globalThis.OBR.openGallery({ trigger: 'auto' }), () => globalThis.OBR._autoToggle(), 'text'],
+    ['the icon, then the image shortcut', () => globalThis.OBR._autoToggle(), () => globalThis.OBR.toggleGallery(), 'images'],
+  ]) {
+    test(`on a page of blocked pictures, the later trigger gets its answer: ${what}`, async ({ page }) => {
+      await pageOf(page, AUTO_AUTO, list(12, (i) => `<img ${BOX} data-src="/files/blocked/${i}.png">`));
+      await page.evaluate(([a, b]) => { (0, eval)(`(${a})()`); (0, eval)(`(${b})()`); }, [String(first), String(then)]);
+      const up = () => page.evaluate(() => (globalThis.OBR._diagGallery().active ? 'images' : globalThis.OBR._diagReader().active ? 'text' : ''));
+      await expect.poll(up).toBe(want);
+      await page.waitForTimeout(400); // and nothing replaces it
+      expect(await up()).toBe(want);
+    });
+  }
+
+  test('never takes the page from a reader you opened', async ({ page }) => {
+    await pageOf(page, AUTO_AUTO, list(12, (i) => `<img ${BOX} src="/files/${i}.png">`));
+    await page.evaluate(() => globalThis.OBR.open());
+    await auto(page);
+    expect(await page.evaluate(() => [globalThis.OBR._diagReader().active, globalThis.OBR._diagGallery().active])).toEqual([true, false]);
+  });
+
+  test('that finds no pictures still confirms the switch you just flipped', async ({ page }) => {
+    await pageOf(page, AUTO_AUTO, list(12, (i) => `<img ${BOX} data-src="/files/blocked/${i}.png">`));
+    await page.evaluate(() => { globalThis.OBR._justEnabled = true; });
+    await injectSentinel(page);
+    expect(await waitSentinelDone(page)).toMatchObject({ outcome: 'opened', mode: 'images' });
+    await auto(page);
+    expect(await page.evaluate(() => document.getElementById('obr-auto-chip-host')?.shadowRoot.textContent)).toContain('Auto-open is on for localhost');
+    await page.evaluate(() => { history.pushState({}, '', '?next'); document.body.append('x'); }); // the next page here was not where you flipped it
+    await waitSentinelDone(page, 2);
+    await page.evaluate(() => globalThis.OBR._hideAutoChip());
+    await auto(page);
+    expect(await page.evaluate(() => !!document.getElementById('obr-auto-chip-host'))).toBe(false);
+  });
+
+  test('leaves the choice to a click on the icon that came first', async ({ page }) => {
+    await pageOf(page, AUTO_AUTO, '');
+    const html = list(12, (i) => `<img src="/files/late/${i}.png">`); // sizes unknown: the click waits for them
+    const got = await page.evaluate(async (h) => {
+      document.querySelector('main').innerHTML = h;
+      const pick = globalThis.OBR._autoToggle();
+      await globalThis.OBR.openGallery({ trigger: 'auto' });
+      return pick;
+    }, html);
+    expect(got).toBe('text'); // the click still gets its answer: the reader
+    await expect.poll(() => readState(page).then((s) => s.present && s.hostDisplay !== 'none')).toBe(true);
+  });
+});
+
 /* ------------------------------------------- Reader / Gallery: the user's pick */
 
 test('a Reader rule opens a list page too, once the settle window ends', async ({ page }) => {

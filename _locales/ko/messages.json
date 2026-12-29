@@ -159,6 +159,7 @@
   "galleryZipTooLarge": { "message": "선택한 이미지가 너무 커서 ZIP으로 만들 수 없습니다($LIMIT$MB 초과) — 이미지를 줄여 주세요", "placeholders": { "limit": { "content": "$1" } } },
   "gallerySelectTile": { "message": "선택" },
   "galleryEmpty": { "message": "아직 이미지를 찾지 못했습니다. 갤러리를 스크롤해 더 불러오거나 ⟳ 모두 불러오기를 사용하세요." },
+  "galleryNothingLoaded": { "message": "여기에서 아무것도 불러오지 못했습니다. 파일이 차단되었거나 사이트에서 삭제되었을 수 있습니다." },
   "galleryImageCount": { "message": "이미지 $COUNT$장", "placeholders": { "count": { "content": "$1" } } },
   "galleryLightboxCounter": { "message": "$CURRENT$ / $TOTAL$", "placeholders": { "current": { "content": "$1" }, "total": { "content": "$2" } } },
   "galleryLoadingAll": { "message": "모두 불러오는 중…" },

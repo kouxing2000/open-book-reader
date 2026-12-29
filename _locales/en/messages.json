@@ -161,6 +161,7 @@
   "galleryZipTooLarge": { "message": "Selection too large to ZIP (over $LIMIT$ MB) — select fewer pictures", "placeholders": { "limit": { "content": "$1" } } },
   "gallerySelectTile": { "message": "Select" },
   "galleryEmpty": { "message": "No images found yet. Scroll the gallery to load more, or use ⟳ Load all." },
+  "galleryNothingLoaded": { "message": "Nothing here could be loaded. The files may be blocked, or no longer on the site." },
   "galleryImageCount": { "message": "$COUNT$ images", "placeholders": { "count": { "content": "$1" } } },
   "galleryLightboxCounter": { "message": "$CURRENT$ / $TOTAL$", "placeholders": { "current": { "content": "$1" }, "total": { "content": "$2" } } },
   "galleryLoadingAll": { "message": "Loading all…" },

@@ -159,6 +159,7 @@
   "galleryZipTooLarge": { "message": "所選圖片太大，無法打包成 ZIP（超過 $LIMIT$ MB）— 請少選一些圖片", "placeholders": { "limit": { "content": "$1" } } },
   "gallerySelectTile": { "message": "選取" },
   "galleryEmpty": { "message": "還沒找到圖片。捲動圖庫載入更多，或使用 ⟳ 全部載入。" },
+  "galleryNothingLoaded": { "message": "這裡的內容都沒能載入。檔案可能被封鎖，或網站上已經沒有了。" },
   "galleryImageCount": { "message": "$COUNT$ 張圖片", "placeholders": { "count": { "content": "$1" } } },
   "galleryLightboxCounter": { "message": "$CURRENT$ / $TOTAL$", "placeholders": { "current": { "content": "$1" }, "total": { "content": "$2" } } },
   "galleryLoadingAll": { "message": "正在全部載入…" },

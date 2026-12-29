@@ -159,6 +159,7 @@
   "galleryZipTooLarge": { "message": "選択が大きすぎて ZIP にできません（$LIMIT$ MB 超）— 画像を減らしてください", "placeholders": { "limit": { "content": "$1" } } },
   "gallerySelectTile": { "message": "選択" },
   "galleryEmpty": { "message": "まだ画像が見つかりません。ギャラリーをスクロールして読み込むか、⟳ すべて読み込む を使ってください。" },
+  "galleryNothingLoaded": { "message": "ここには何も読み込めませんでした。ファイルがブロックされているか、サイトから削除された可能性があります。" },
   "galleryImageCount": { "message": "$COUNT$枚の画像", "placeholders": { "count": { "content": "$1" } } },
   "galleryLightboxCounter": { "message": "$CURRENT$ / $TOTAL$", "placeholders": { "current": { "content": "$1" }, "total": { "content": "$2" } } },
   "galleryLoadingAll": { "message": "すべて読み込み中…" },

@@ -2244,6 +2244,241 @@ test.describe('toolbar auto-mode', () => {
   });
 });
 
+// The auto-pick counts before anything is on screen, so it must not count what image mode cannot show.
+// Every page here has 12 candidates and no prose: over the shipped threshold of 10.
+test.describe('the auto-pick never lands on an empty image mode', () => {
+  const svg = (w, h) => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="teal"/></svg>`;
+  const twelve = (html) => Array.from({ length: 12 }, (_, i) => html(i)).join('');
+  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+  let release; // the /slow/ files answer once this is called
+  // /icon/ and /big/ are drawn; /slow/icon/, /slow/big/ too, but later; /blocked/ is cut off, as by an ad blocker.
+  async function pageOf(page, html) {
+    const held = new Promise((r) => { release = r; });
+    await page.route('**/files/**', async (r) => {
+      const url = r.request().url();
+      if (url.includes('/blocked/')) return r.abort('blockedbyclient');
+      if (url.includes('/slow/')) await held;
+      await r.fulfill({ contentType: 'image/svg+xml', body: url.includes('/icon/') ? svg(24, 24) : svg(400, 300) }).catch(() => {});
+    });
+    await gotoImages(page);
+    await injectAll(page);
+    await page.evaluate((h) => { document.body.innerHTML = h; }, html);
+  }
+  const pick = (page) => page.evaluate(() => globalThis.OBR._autoToggle());
+  const loaded = (page) => page.waitForFunction(() => [...document.images].every((i) => i.complete));
+  const readerIsUp = (page) => expect.poll(() => readState(page).then((s) => s.present && s.hostDisplay !== 'none')).toBe(true);
+
+  test('pictures an ad blocker cut off and hid do not count', async ({ page }) => {
+    await pageOf(page, twelve((i) => `<img style="display:none" src="/files/blocked/${i}.png">`));
+    await loaded(page);
+    expect(await page.evaluate(() => globalThis.OBR._imageCount())).toBe(12); // the case under test: the walk does see them
+    expect(await pick(page)).toBe('text');
+    await readerIsUp(page);
+  });
+
+  for (const [what, html] of [
+    ['whose lazy attribute is still there', (i) => `<img src="/files/blocked/${i}.png" data-src="/files/blocked/${i}.png">`],
+    ['in a <picture>', (i) => `<picture><source srcset="/files/blocked/${i}.webp"><img alt="A photo" src="/files/blocked/${i}.png"></picture>`],
+  ]) {
+    test(`blocked pictures ${what} do not count`, async ({ page }) => {
+      await pageOf(page, twelve(html));
+      await page.waitForFunction(() => [...document.images].every((i) => i.complete && i.currentSrc));
+      expect(await page.evaluate(() => globalThis.OBR._imageCount())).toBe(12); // the case under test: the walk does see them
+      expect(await pick(page)).toBe('text');
+      await readerIsUp(page);
+    });
+  }
+
+  test('a placeholder that failed says nothing about the picture behind it', async ({ page }) => {
+    await pageOf(page, twelve((i) => `<img src="/files/blocked/wait.gif?${i}" data-src="/files/big/${i}.svg">`));
+    await loaded(page);
+    expect(await pick(page)).toBe('images');
+    await expect.poll(() => galleryState(page).then((s) => s.tiles)).toBe(12);
+  });
+
+  test('videos whose files fail do not count', async ({ page }) => {
+    await pageOf(page, twelve((i) => (i % 2 ? `<video width="320" height="180" src="/files/blocked/${i}.mp4"></video>`
+      : `<video width="320" height="180"><source src="/files/blocked/${i}.mp4"></video>`)));
+    await page.waitForFunction(() => [...document.querySelectorAll('video')].every((v) => v.networkState === 3));
+    expect(await pick(page)).toBe('text');
+  });
+
+  for (const [what, folder, mode] of [['icons', 'icon', 'text'], ['pictures', 'big', 'images']]) {
+    test(`${what} still loading at the click are waited for, then open ${mode === 'text' ? 'the reader' : 'image mode'}`, async ({ page }) => {
+      await pageOf(page, twelve((i) => `<img src="/files/slow/${folder}/${i}.svg">`));
+      await page.evaluate(() => { window.__picks = [globalThis.OBR._autoToggle(), globalThis.OBR._autoToggle()]; }); // an impatient second click
+      await page.waitForTimeout(300);
+      expect(await page.evaluate(() => [...document.images].some((i) => i.complete))).toBe(false); // the case under test
+      release();
+      expect(await page.evaluate(() => Promise.all(window.__picks))).toEqual([mode, mode]);
+      if (mode === 'text') await readerIsUp(page);
+      else await expect.poll(() => galleryState(page).then((s) => s.tiles)).toBe(12);
+    });
+  }
+
+  test('files that never answer hold the click for a moment only, and a shortcut meanwhile wins', async ({ page }) => {
+    await pageOf(page, twelve((i) => `<img src="/files/slow/big/${i}.svg">`));
+    expect(await pick(page)).toBe('images'); // as far as anyone can tell, they are pictures
+    await page.evaluate(() => globalThis.OBR.closeGallery());
+    await page.evaluate(() => { window.__pick = globalThis.OBR._autoToggle(); });
+    await page.evaluate(() => globalThis.OBR.toggle());
+    await readerIsUp(page);
+    expect(await page.evaluate(() => window.__pick)).toBe('overtaken');
+    await readerIsUp(page);
+  });
+
+  for (const first of ['click', 'shortcut']) {
+    test(`a ${first} first, then the ${first === 'click' ? 'shortcut' : 'click'}: the shortcut wins, and a click closes it for good`, async ({ page }) => {
+      await pageOf(page, twelve((i) => `<img src="/files/slow/big/${i}.svg">`));
+      await page.evaluate((shortcutFirst) => {
+        if (shortcutFirst) globalThis.OBR.toggle(); // its mode is not up yet when the click comes
+        window.__pick = globalThis.OBR._autoToggle();
+        if (!shortcutFirst) globalThis.OBR.toggle();
+      }, first === 'shortcut');
+      expect(await page.evaluate(() => window.__pick)).toBe('overtaken');
+      await readerIsUp(page);
+      expect(await pick(page)).toBe('closed-text');
+      expect((await readState(page)).hostDisplay).toBe('none');
+      expect(await page.evaluate(() => globalThis.OBR._diagGallery().active)).toBe(false);
+    });
+  }
+
+  test('a click that closes the reader during the wait leaves nothing to open after it', async ({ page }) => {
+    await pageOf(page, twelve((i) => `<img src="/files/slow/big/${i}.svg">`));
+    const got = await page.evaluate(async () => {
+      const first = globalThis.OBR._autoToggle();
+      await globalThis.OBR.open();
+      return [await globalThis.OBR._autoToggle(), await first];
+    });
+    expect(got).toEqual(['closed-text', 'overtaken']);
+    expect((await readState(page)).hostDisplay).toBe('none');
+    expect(await page.evaluate(() => globalThis.OBR._diagGallery().active)).toBe(false);
+  });
+
+  test('a page that moves to another address during the wait is judged by the rule there', async ({ page }) => {
+    await pageOf(page, twelve((i) => `<img src="/files/slow/big/${i}.svg">`));
+    await page.evaluate(() => globalThis.OBR.saveSettings({ siteRules: [{ match: location.hostname + '/story/*', mode: 'text' }] }));
+    await page.evaluate(() => { window.__pick = globalThis.OBR._autoToggle(); setTimeout(() => history.pushState({}, '', '/story/1'), 300); });
+    expect(await page.evaluate(() => window.__pick)).toBe('text');
+    await readerIsUp(page);
+  });
+
+  test('native lazy pictures further down open image mode at once', async ({ page }) => {
+    await pageOf(page, '<p style="height: 20000px"></p>' + twelve((i) => `<img loading="lazy" src="/files/big/${i}.svg">`));
+    const took = await page.evaluate(async () => { const t = performance.now(); return [await globalThis.OBR._autoToggle(), performance.now() - t]; });
+    expect(took[0]).toBe('images');
+    const why = await page.evaluate(() => [...document.images].filter((i) => i.complete).length);
+    expect(why).toBe(0); // never loaded, so nothing to wait for
+    expect(took[1]).toBeLessThan(1400); // under PICK_WAIT_MS: it did not wait
+  });
+
+  for (const revoked of [true, false]) {
+    test(`blob: pictures ${revoked ? 'the page has revoked lead to the reader' : 'that can still be loaded open image mode'}`, async ({ page }) => {
+      await pageOf(page, twelve(() => '<img>'));
+      await page.evaluate(async ([svg, revoke]) => {
+        for (const img of document.images) {
+          const u = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+          img.src = u;
+          await img.decode();
+          if (revoke) URL.revokeObjectURL(u);
+        }
+      }, [svg(400, 300), revoked]);
+      expect(await page.evaluate(() => [...document.images].every((i) => i.naturalWidth === 400))).toBe(true); // the page shows them either way
+      expect(await pick(page)).toBe(revoked ? 'text' : 'images');
+    });
+  }
+
+  test('blocked pictures do not outvote the ones the page shows', async ({ page }) => {
+    await pageOf(page, twelve((i) => `<img src="/files/big/${i}.svg">`) + twelve((i) => `<img src="/files/blocked/${i}.png">`) + twelve((i) => `<img src="${BLANK}" data-src="/files/blocked/x${i}.png">`));
+    await loaded(page);
+    expect(await pick(page)).toBe('images');
+  });
+
+  test('the check asks for the file a tile will show, not a smaller or a larger one', async ({ page }) => {
+    const asked = new Set();
+    page.on('request', (r) => { const m = /big\/(\w)\d+\.svg/.exec(r.url()); if (m) asked.add(m[1]); });
+    await pageOf(page, '<p style="height: 20000px"></p>' + twelve((i) => `<img loading="lazy" width="150" height="112" sizes="150px" src="/files/big/s${i}.svg" srcset="/files/big/s${i}.svg 150w, /files/big/m${i}.svg 600w, /files/big/l${i}.svg 3000w">`));
+    expect(await pick(page)).toBe('images');
+    await expect.poll(() => page.evaluate(() => [...document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.tile > img')].filter((i) => i.naturalWidth).length)).toBeGreaterThan(3);
+    expect([...asked]).toEqual(['m']);
+  });
+
+  test('a page that moves to an article during the check opens the reader there', async ({ page }) => {
+    await pageOf(page, twelve((i) => `<img src="${BLANK}" data-src="/files/slow/big/${i}.svg">`));
+    const asked = page.waitForRequest('**/files/slow/**');
+    await page.evaluate(() => { window.__pick = globalThis.OBR._autoToggle(); });
+    await asked;
+    await page.evaluate(() => { history.pushState({}, '', '/story/1'); document.body.innerHTML = '<h1>Story</h1>' + `<p>${'word '.repeat(120)}</p>`.repeat(4)
+      + Array.from({ length: 12 }, (_, i) => `<img src="/files/big/s${i}.svg" width="400" height="300">`).join(''); });
+    expect(await page.evaluate(() => window.__pick)).toBe('text');
+    await readerIsUp(page);
+  });
+
+  for (const [what, html] of [
+    ['native lazy pictures the page has yet to try', (i) => (i ? '' : '<p style="height: 20000px"></p>') + `<img loading="lazy" src="/files/blocked/${i}.png">`],
+    ['pictures in a lazy attribute', (i) => `<img src="${BLANK}" data-src="/files/blocked/${i}.png">`],
+    ['all but a logo', (i) => (i ? '' : '<img src="/files/big/logo.svg">') + `<img src="${BLANK}" data-src="/files/blocked/${i}.png">`],
+  ]) {
+    test(`blocked files nobody could know of lead to the reader: ${what}`, async ({ page }) => {
+      await pageOf(page, twelve(html));
+      const was = await page.evaluate(() => { // image mode must not show, not even for a moment
+        window.__seen = false;
+        const look = () => { const h = document.getElementById('obr-gallery-host'); if (h && getComputedStyle(h).display !== 'none') window.__seen = true; else requestAnimationFrame(look); };
+        look();
+        return globalThis.OBR._autoToggle();
+      });
+      expect(was).toBe('text');
+      await readerIsUp(page);
+      expect(await page.evaluate(() => window.__seen)).toBe(false);
+    });
+  }
+
+  test('pictures gone between the count and the open lead to the reader; image mode by name stays', async ({ page }) => {
+    await pageOf(page, twelve((i) => `<img src="/files/big/${i}.svg">`));
+    await loaded(page);
+    await page.evaluate(() => { // the last wait before image mode collects
+      const load = globalThis.OBR.loadGalleryPref;
+      globalThis.OBR.loadGalleryPref = (...a) => { document.body.innerHTML = '<p>gone</p>'; return load(...a); };
+    });
+    await page.evaluate(() => { window.__opens = 0; const b = globalThis.OBR.bumpUsage; globalThis.OBR.bumpUsage = () => { window.__opens++; return b(); }; });
+    expect(await pick(page)).toBe('text');
+    await readerIsUp(page);
+    expect(await page.evaluate(() => globalThis.OBR._diagGallery().active)).toBe(false);
+    expect(await page.evaluate(() => window.__opens)).toBe(1); // one click, one open
+    await page.evaluate(() => { globalThis.OBR.close(); return globalThis.OBR.openGallery(); });
+    expect((await galleryState(page)).hostDisplay).not.toBe('none');
+  });
+
+  test('a gallery whose every file fails says so, and shows what comes later', async ({ page }) => {
+    test.setTimeout(60_000); // in real time, the three retries take 12 seconds
+    await pageOf(page, twelve((i) => `<img src="${BLANK}" data-src="/files/blocked/${i}.png">`)); // nobody can know yet
+    await page.evaluate(() => globalThis.OBR.saveSettings({ galleryAutoLoad: false }));
+    await page.evaluate(() => globalThis.OBR.openGallery());
+    const state = () => page.evaluate(() => {
+      const r = document.getElementById('obr-gallery-host').shadowRoot, e = r.querySelector('.empty');
+      return { tiles: r.querySelectorAll('.tile').length, said: e ? e.textContent : '', pill: !r.querySelector('.pos').hidden };
+    });
+    await expect.poll(state).toEqual({ tiles: 12, said: '', pill: true }); // still trying
+    await expect.poll(state, { timeout: 40_000 }).toEqual({ tiles: 0, said: expect.stringContaining('could be loaded'), pill: false });
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<img src="/files/big/late.svg" width="400" height="300">'));
+    await expect.poll(state).toMatchObject({ said: '', pill: true });
+    expect((await state()).tiles).toBeGreaterThan(0);
+  });
+
+  test('a picture that fails after it was hidden does not change what the empty grid says', async ({ page }) => {
+    await pageOf(page, '<img src="/files/big/0.svg">');
+    await loaded(page);
+    await page.evaluate(() => globalThis.OBR.openGallery());
+    await page.evaluate(() => { window.__im = document.getElementById('obr-gallery-host').shadowRoot.querySelector('.tile > img'); });
+    await clickInGallery(page, '.tile[data-idx="0"] >> .tile-hide');
+    await page.locator('#obr-gallery-host >> .hide-menu .hm-opt').first().click();
+    const said = () => page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelector('.empty')?.textContent || '');
+    await expect.poll(said).toContain('No images found yet');
+    await page.evaluate(() => { for (let i = 0; i < 4; i++) window.__im.dispatchEvent(new Event('error')); }); // past its last retry
+    expect(await said()).toContain('No images found yet');
+  });
+});
+
 // A per-site rule overrides the auto-pick ladder for the toolbar icon (only).
 test.describe('per-site rules', () => {
   // Store a rule whose glob matches the host:path the fixtures are served under.

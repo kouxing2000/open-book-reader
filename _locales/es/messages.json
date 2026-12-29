@@ -159,6 +159,7 @@
   "galleryZipTooLarge": { "message": "Selección demasiado grande para un ZIP (más de $LIMIT$ MB) — elige menos imágenes", "placeholders": { "limit": { "content": "$1" } } },
   "gallerySelectTile": { "message": "Seleccionar" },
   "galleryEmpty": { "message": "Aún no se encontraron imágenes. Desplázate por la galería para cargar más, o usa ⟳ Cargar todo." },
+  "galleryNothingLoaded": { "message": "No se pudo cargar nada aquí. Es posible que los archivos estén bloqueados o ya no estén en el sitio." },
   "galleryImageCount": { "message": "$COUNT$ imágenes", "placeholders": { "count": { "content": "$1" } } },
   "galleryLightboxCounter": { "message": "$CURRENT$ / $TOTAL$", "placeholders": { "current": { "content": "$1" }, "total": { "content": "$2" } } },
   "galleryLoadingAll": { "message": "Cargando todo…" },

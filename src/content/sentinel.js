@@ -115,7 +115,7 @@
   /* ------------------------------------------------------------- the ladder */
   // Observable state for tests (poll `done`) and for the SW console when debugging.
   const state = (OBR._sentinelState = {
-    armedUrl: '', armedKey: '', armCount: 0, probesDone: 0, done: false, outcome: '', mode: '',
+    armedUrl: '', armedKey: '', armCount: 0, probesDone: 0, done: false, outcome: '', mode: '', byEnable: false,
   });
 
   let armToken = 0;       // bumping it cancels the in-flight schedule (SPA re-arm)
@@ -210,6 +210,7 @@
       // under Smart pick, or a text box in focus at the last probe): confirm the switch
       // flipped instead of silently doing nothing — but never by wrongly opening.
       justEnabled = false;
+      state.byEnable = outcome === 'opened'; // the gallery says so if it finds no pictures that load
       if (outcome !== 'opened') {
         try { OBR._showAutoChip('enabled', OBR.normalizeHost(location.href)); } catch (e) { /* */ }
       }
@@ -263,6 +264,7 @@
     state.done = false;
     state.outcome = '';
     state.mode = '';
+    state.byEnable = false;
     runSchedule(armToken);
   }
   // The enable flow calls this after injecting the files: on a RE-enable the load-time

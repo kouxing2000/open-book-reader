@@ -159,6 +159,7 @@
   "galleryZipTooLarge": { "message": "Seçim ZIP için çok büyük ($LIMIT$ MB üzeri) — daha az resim seçin", "placeholders": { "limit": { "content": "$1" } } },
   "gallerySelectTile": { "message": "Seç" },
   "galleryEmpty": { "message": "Henüz resim bulunamadı. Daha fazlasını yüklemek için galeriyi kaydırın ya da ⟳ Tümünü yükle düğmesini kullanın." },
+  "galleryNothingLoaded": { "message": "Burada hiçbir şey yüklenemedi. Dosyalar engellenmiş veya siteden kaldırılmış olabilir." },
   "galleryImageCount": { "message": "$COUNT$ resim", "placeholders": { "count": { "content": "$1" } } },
   "galleryLightboxCounter": { "message": "$CURRENT$ / $TOTAL$", "placeholders": { "current": { "content": "$1" }, "total": { "content": "$2" } } },
   "galleryLoadingAll": { "message": "Tümü yükleniyor…" },

@@ -33,7 +33,8 @@ article-ish top-level type alongside suspends the veto but NEVER lowers threshol
 no role) → (3) content gate (text: `_proseStats().words >= autoTextMinWords` AND one block `>=
 autoAnchorWords` — the anchor is what rejects an index of long topic titles; images: ≥
 `autoGalleryMin` `<img>`s with decoded size OR lazy-evidence + layout box ≥ 120px — lazy manga
-pages have decoded nothing at probe time). Pass → `obr-auto-open` message → the SW **re-validates
+pages have decoded nothing at probe time, so for images the gallery then checks that some really load,
+and stays away if not: `docs/gallery.md`, "The auto-pick must not land on nothing"). Pass → `obr-auto-open` message → the SW **re-validates
 against fresh settings** (never trusts page state) → `invokeReader(…, {auto:true})` →
 `OBR.open({trigger:'auto'})`, which says so in the reader's status pill (the gallery: the
 "Auto-opened" chip, `OBR._showAutoChip`, its own shadow host); their Stop clears only the `auto`
@@ -49,7 +50,8 @@ ungranted patterns register fine and silently never inject). The enable flow (co
 `executeScript`s the sentinel into the CURRENT tab — registration only affects future document
 loads, the SPA gap — and re-arms with a one-shot flag: a page that opens (any page under a Reader or
 Gallery rule, a qualifying one under Smart pick) opens through the normal path; one that does not
-(a list page under Smart pick, or a text box in focus) shows an "Auto-open is on" confirmation chip.
+(a list page or one whose pictures do not load, under Smart pick, or a text box in focus) shows an
+"Auto-open is on" confirmation chip.
 
 ## 1. Problem
 

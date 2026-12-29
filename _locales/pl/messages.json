@@ -159,6 +159,7 @@
   "galleryZipTooLarge": { "message": "Zaznaczenie za duże na ZIP (ponad $LIMIT$ MB) — zaznacz mniej obrazów", "placeholders": { "limit": { "content": "$1" } } },
   "gallerySelectTile": { "message": "Zaznacz" },
   "galleryEmpty": { "message": "Nie znaleziono jeszcze obrazów. Przewiń galerię, aby wczytać więcej, albo użyj ⟳ Wczytaj wszystko." },
+  "galleryNothingLoaded": { "message": "Nie udało się tu niczego wczytać. Pliki mogą być zablokowane lub usunięte z witryny." },
   "galleryImageCount": { "message": "Obrazów: $COUNT$", "placeholders": { "count": { "content": "$1" } } },
   "galleryLightboxCounter": { "message": "$CURRENT$ / $TOTAL$", "placeholders": { "current": { "content": "$1" }, "total": { "content": "$2" } } },
   "galleryLoadingAll": { "message": "Wczytywanie wszystkich…" },
