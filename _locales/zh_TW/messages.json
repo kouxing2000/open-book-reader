@@ -204,6 +204,8 @@
   "autoChipStop": { "message": "停止在這個網站自動開啟" },
   "autoChipStopped": { "message": "已關閉這個網站的自動開啟" },
   "autoChipEnabled": { "message": "已在 $HOST$ 啟用自動開啟 — 內容頁面會自己進入閱讀模式", "placeholders": { "host": { "content": "$1" } } },
+  "autoChipSkipped": { "message": "沒有自動開啟：這個頁面不像文章，也不像圖片頁。" },
+  "autoChipOpenAnyway": { "message": "仍然開啟" },
   "autoChipDismiss": { "message": "關閉" },
 
   "colophonTheEnd": { "message": "— 全文完 —" },
@@ -241,6 +243,7 @@
 
   "actionTitle": { "message": "Open Book — 閱讀模式 (Alt+B)" },
   "actionCannotRunHere": { "message": "Open Book Reader 無法在這個頁面執行 — 瀏覽器在這裡封鎖了所有擴充功能。請在文章頁面上試試。" },
+  "actionSkipped": { "message": "沒有自動開啟：不像文章，也不像圖片頁。點圖示可以開啟。" },
   "actionReloadNeeded": { "message": "請重新載入這個頁面才能使用 Open Book Reader — 這個分頁開著的時候擴充功能更新了。" },
   "noticeReload": { "message": "Open Book Reader 已更新。請重新載入這個頁面才能在這裡使用。" },
   "noticeReloadBtn": { "message": "重新載入頁面" },

@@ -80,7 +80,9 @@ Constructable Stylesheets inside a Shadow DOM, so strict-CSP sites can't block o
 **Per-site auto-open (opt-in):** right-click → *Auto-open on this site*, and pages there open
 in reading mode with zero clicks. On Smart pick (what a site with no default view gets), only
 content pages — forum topics, manga chapters, articles — open, and list and search pages stay
-untouched: the decision ladder is deliberately strict, and when unsure it does nothing. A site
+closed: the decision ladder is deliberately strict. A page it leaves closed gets a grey mark on the
+toolbar icon, and the first one on a site after the browser starts, a short note with
+*Open anyway*. A site
 set to Reader or Gallery opens every matching page in that mode. `Esc` always closes (and remembers that page for
 the session), and the reader's status pill (in the gallery, a chip) offers Stop auto-opening on this site (design + rationale in
 `docs/auto-open-spec.md`). Enabling asks once for a permission scoped to that site only.

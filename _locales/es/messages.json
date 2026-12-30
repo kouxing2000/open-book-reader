@@ -204,6 +204,8 @@
   "autoChipStop": { "message": "Dejar de abrir automáticamente en este sitio" },
   "autoChipStopped": { "message": "Apertura automática desactivada para este sitio" },
   "autoChipEnabled": { "message": "La apertura automática está activada en $HOST$ — las páginas de contenido se abrirán solas", "placeholders": { "host": { "content": "$1" } } },
+  "autoChipSkipped": { "message": "No se abrió automáticamente: no parece un artículo ni una página de imágenes." },
+  "autoChipOpenAnyway": { "message": "Abrir de todos modos" },
   "autoChipDismiss": { "message": "Cerrar" },
 
   "colophonTheEnd": { "message": "— Fin —" },
@@ -241,6 +243,7 @@
 
   "actionTitle": { "message": "Open Book — Modo Lectura (Alt+B)" },
   "actionCannotRunHere": { "message": "Open Book Reader no puede funcionar en esta página: el navegador bloquea las extensiones aquí. Pruébalo en una página de artículo." },
+  "actionSkipped": { "message": "No se abrió automáticamente: no parece un artículo ni una página de imágenes. Haz clic para abrirla de todos modos." },
   "actionReloadNeeded": { "message": "Recarga esta página para usar Open Book Reader: la extensión se actualizó mientras esta pestaña estaba abierta." },
   "noticeReload": { "message": "Open Book Reader se actualizó. Recarga esta página para usarlo aquí." },
   "noticeReloadBtn": { "message": "Recargar página" },

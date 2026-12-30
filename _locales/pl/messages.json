@@ -204,6 +204,8 @@
   "autoChipStop": { "message": "Przestań otwierać automatycznie w tej witrynie" },
   "autoChipStopped": { "message": "Automatyczne otwieranie wyłączone dla tej witryny" },
   "autoChipEnabled": { "message": "Automatyczne otwieranie włączone dla $HOST$ — strony z treścią będą otwierać się same", "placeholders": { "host": { "content": "$1" } } },
+  "autoChipSkipped": { "message": "Nie otwarto automatycznie: to nie wygląda na artykuł ani na stronę z obrazami." },
+  "autoChipOpenAnyway": { "message": "Otwórz mimo to" },
   "autoChipDismiss": { "message": "Zamknij" },
 
   "colophonTheEnd": { "message": "— Koniec —" },
@@ -241,6 +243,7 @@
 
   "actionTitle": { "message": "Open Book — Tryb czytania (Alt+B)" },
   "actionCannotRunHere": { "message": "Open Book Reader nie działa na tej stronie — przeglądarka blokuje tu rozszerzenia. Spróbuj na stronie z artykułem." },
+  "actionSkipped": { "message": "Nie otwarto automatycznie: to nie wygląda na artykuł ani na stronę z obrazami. Kliknij, aby mimo to otworzyć." },
   "actionReloadNeeded": { "message": "Odśwież tę stronę, aby użyć Open Book Reader — rozszerzenie zostało zaktualizowane, gdy ta karta była otwarta." },
   "noticeReload": { "message": "Open Book Reader został zaktualizowany. Odśwież tę stronę, aby go tutaj użyć." },
   "noticeReloadBtn": { "message": "Odśwież stronę" },

@@ -30,17 +30,15 @@ TOP-LEVEL nodes only — types nested under `itemListElement`/`item` never count
 carousel markup on category pages would neuter the veto; exact `@type` equality only, else
 `BreadcrumbList` — schema.org's ItemList subtype on every news article — vetoes the web; an
 article-ish top-level type alongside suspends the veto but NEVER lowers thresholds; `og:type` has
-no role) → (3) content gate (text: `_proseStats().words >= autoTextMinWords` AND one block `>=
-autoAnchorWords` — the anchor is what rejects an index of long topic titles; images: ≥
-`autoGalleryMin` `<img>`s with decoded size OR lazy-evidence + layout box ≥ 120px — lazy manga
-pages have decoded nothing at probe time, so for images the gallery then checks that some really load,
-and stays away if not: `docs/gallery.md`, "The auto-pick must not land on nothing"). Pass → `obr-auto-open` message → the SW **re-validates
+no role) → (3) content gate (§4 step 3: an article, by one long paragraph or one long stretch of text;
+else, on a page without much prose, at least `autoGalleryMin` pictures by the toolbar icon's own count,
+where the gallery has the last word: `docs/gallery.md`, "The auto-pick must not land on nothing"). Pass → `obr-auto-open` message → the SW **re-validates
 against fresh settings** (never trusts page state) → `invokeReader(…, {auto:true})` →
 `OBR.open({trigger:'auto'})`, which says so in the reader's status pill (the gallery: the
 "Auto-opened" chip, `OBR._showAutoChip`, its own shadow host); their Stop clears only the `auto`
 flag. A **user-initiated** `close()` (Esc/✕/
-toolbar) records `origin+pathname+search` (query matters: phpBB routes every topic through one
-pathname) into the shared in-page `OBR._autoSuppressed` set, and an in-place address rewrite
+toolbar) records `OBR._autoPageKey()`, `origin+pathname+search` (query matters: phpBB routes every topic through one
+pathname) plus a hash that is a path (`#/post/7`), into the shared in-page `OBR._autoSuppressed` set, and an in-place address rewrite
 (`replaceState`) carries it to the new address (§3.2); internal closes (mode switch, cross-close) pass
 `{suppress:false}`. **Permissions: zero manifest delta** — per-origin
 `permissions.request` subsets of the already-optional `<all_urls>`; `originsForRule` → `[]` means
@@ -68,15 +66,15 @@ Goals
 - Per-site **opt-in** auto-open. A **Reader or Gallery** rule opens that mode on every page
   it matches: the user picked the view, and the extension never overrides it (product decision).
   A **Smart pick** rule opens only pages that pass a readability gate; pages that don't (forum
-  indexes, search results) do nothing.
+  indexes, search results) stay closed, and say so without covering anything (§3.3).
 - **Strict bias (product decision), for Smart pick**: a missed auto-open (false negative) is
   always preferable to a wrong one (false positive) — a miss costs one manual click; a wrong
   open costs trust in the feature. Every ambiguity in the gate resolves toward NOT opening,
   and no signal may ever *lower* the content thresholds.
 - Zero config for the common case: under Smart pick the content heuristic discriminates list
   vs topic; path globs remain the power-user override (already supported by `siteRules`).
-- Instant, obvious escape: Esc closes; the reader's status pill, then the page chip after a
-  close (the gallery: its chip), offer "stop auto-opening here"; a closed page is never
+- Instant, obvious escape: Esc closes; the reader's status pill (the gallery: its chip) offers
+  "stop auto-opening here"; a closed page is never
   re-opened in the same page session.
 - No install-time permission changes; no new data collection (story stays "fully local").
 
@@ -118,7 +116,7 @@ Non-goals (explicitly rejected or deferred)
      path; one that does not (a list page under Smart pick; under a Reader or Gallery rule, a
      text box in focus at the last probe; under any rule, a suppressed page, an open overlay)
      shows a transient confirmation chip — `Auto-open enabled for <host>` — once the probes
-     exhaust. Under Smart pick,
+     exhaust (instead of §3.3's note). Under Smart pick,
      unconditionally opening here would be the exact false positive the ladder exists to
      prevent, while a silent no-op would read as breakage. (The enable flow sets a one-shot `OBR._justEnabled` flag ahead of
      `sentinel.js`, so ordinary registered loads never show the chip. Other already-open
@@ -149,16 +147,15 @@ Non-goals (explicitly rejected or deferred)
   about 5s in.
 - On auto-open, the reader's **status pill** reads `Opened automatically — Esc closes` for the
   whole open, with `[Stop auto-opening on this site]` in its menu. It sits in the blank band
-  under the text, so it covers nothing (`docs/reader.md`, status pill). Closing that reader
-  untouched (Esc, ✕, toolbar, with no page turned and no content chosen) and without Stop puts
-  a page **chip** up for ~6s, `Auto-open is on for <host>` with the same Stop, while the rule
-  still has auto on; a reopen takes it down. A reader that was read closes with no chip, so a
-  site read daily does not get one after every article. The gallery shows the chip (~6s,
-  dismissible) on open instead.
+  under the text, so it covers nothing (`docs/reader.md`, status pill). The gallery shows a
+  **chip** (~6s, dismissible) on open instead. **Closing either mode takes the auto-open chip down
+  with it, and shows none of its own (product decision): the page is the user's again.** Stop is
+  then in the right-click menu and in Options. Nor does closing an untouched auto-open bring the
+  rating ask.
   Stop removes only the `auto` flag (the mode rule survives — "stop automating"
   must not also forget "this site is a gallery site").
-- **Suppression**: a user-initiated dismissal (§5.4) records that page's
-  `origin+pathname+search` in an in-page set; the sentinel never auto-opens a recorded page
+- **Suppression**: a user-initiated dismissal (§5.4) records that page's key
+  (`OBR._autoPageKey`: `origin+pathname+search`, plus the hash where it is a path, §4) in an in-page set; the sentinel never auto-opens a recorded page
   again for the lifetime of that page session (covers SPA back/forward). The query string
   is part of the key — phpBB-style forums route every topic through one pathname
   (`viewtopic.php?t=123`), so an Esc keyed on pathname alone would suppress the whole
@@ -184,19 +181,44 @@ Non-goals (explicitly rejected or deferred)
 - Nothing changes on sites without an auto rule: not a byte of extension JS runs there
   before a gesture, exactly as today.
 
+### 3.3 A page that stays closed says so
+A page with one video or one picture is right to stay closed, but in silence it reads as a broken
+extension. So when the last look leaves a page closed under Smart pick (`tellClosed` in `sentinel.js`):
+- **Every time: a grey `–` on the toolbar icon**, with the reason in its tooltip. The icon is also where the
+  page still opens. It goes with the page (Chrome drops it on navigation), when an app-style page changes
+  address, and once the user opens a mode; a page Back brings from memory gets it again.
+- **The first time on a site: a note at the bottom of the page** (the auto-open chip's skin, ~5s) with
+  **Open anyway**, which does what a click on the icon does. The first time counts until the browser
+  restarts (or the extension reloads): the worker keeps the hosts in `chrome.storage.session`, which is
+  memory only. Incognito hosts are kept apart and dropped when the last incognito window closes.
+- **No note** on a page that declares itself a list (the mark alone), or beside the confirmation chip
+  (§3.1).
+- **Neither** where the user knows why: a page they closed here before, a text box in use.
+
+Why not a note on every closed page: on a survey of public pages, 11 of the 18 that would have shown one
+were lists, which people pass through all the time. Why not only on pages with one big picture or video:
+that test found 4 of 10 such pages, and fired on 3 of 19 lists.
+
 ## 4. Trigger decision (the ladder)
 
 The **settle scheduler** wraps the whole ladder: forum posts and SPA content render late,
 so the sentinel probes at `document_idle`, then ~1s / 2.5s / 5s, and **each probe runs the
 full ladder below in order** — under Smart pick an open can only happen at the end of a
 fully-passed probe, so the veto always runs before any open (a Reader or Gallery rule has no
-veto, step 1). Stop probing early on open or on URL change; give
-up quietly after the last probe (no badge, no toast). The schedule re-arms on SPA URL
+veto, step 1). Stop probing early on open or on URL change; after
+the last probe the page stays closed and says so (§3.3). The schedule re-arms on SPA URL
 change (popstate + hashchange listeners, plus a `location.href` compare piggybacked on a
 lightweight MutationObserver — the isolated world cannot see the page's `pushState` calls
-directly).
+directly), 200ms after it, so the site has drawn the new page before the first look. A look already
+due in between gives the re-arm that long too, or it would judge the page being left under the new
+address; with no re-arm by then only the address changed, and the look goes on.
 
-0. **Suppression & state check** — skip if the page's `origin+pathname+search` is in the
+**The hash.** `#/post/7` or `#!/post/7` is a path: the site routes by it, so it is a page of its own,
+for re-arming, for suppression and for the worker's re-check. Any other hash is a place on the page,
+which a scroll-spy rewrites all the time, and never re-arms. A site that writes its in-page anchors as
+paths too (a slide deck's `#/3`, a docs page's `#/guide?id=install`) is judged afresh at each one.
+
+0. **Suppression & state check** — skip if the page's key (`OBR._autoPageKey`, §3.2) is in the
    suppression set (§3.2), if the document is hidden (defer until first visible, §3.2), or
    if either overlay host is already visible (the user is reading — never yank or switch a
    live overlay under them; same visibility check as `_autoToggle`). After a user closes an
@@ -252,24 +274,37 @@ directly).
    Note metadata cannot *accelerate* opening either: Readability needs the rendered DOM, so
    the settle window is bounded by content readiness regardless of what `<head>` declares.
 3. **Content gate** (the list-vs-topic discriminator):
-   - *prose gate*: `proseWords >= autoTextMinWords` (default 200, existing setting)
-     **AND** at least one single prose block `>= autoAnchorWords` (new, default 80).
-     The anchor-block requirement is what rejects forum indexes whose long topic titles can
-     accumulate 200 words of >=20-word `<li>` rows without containing one real paragraph.
-   - *image gate*: count of `<img>` that either has a **loaded natural size**
-     `>= 120px` on both sides, OR carries **lazy-load evidence** (a `data-*` lazy URL or
-     `loading="lazy"`) AND a rendered layout box `>= 120px` on both sides; compared against
-     `autoGalleryMin` (default 10, existing setting). The lazy+layout-box arm matters:
-     manga/webtoon pages have decoded almost nothing at probe time, but their placeholder
-     boxes are laid out — a natural-size-only count would fail the exact sites `images`
-     rules target — while requiring lazy evidence keeps decorative/broken `<img>`es from
-     counting. Still deliberately more conservative than the gallery's own 80px,
-     avatar-filtered collection — divergence fails toward NOT opening, and the fallback is
-     the user's normal click.
-   - Smart pick resolves prose gate first (an article always wins, mirroring `_autoToggle`),
-     else image gate → gallery, else nothing. (An earlier draft let article-ish metadata break
-     a text-vs-gallery "tie" — dropped: prose-first already resolves every case
-     deterministically, so metadata keeps exactly one job, the veto.)
+   - *article*: `words >= autoTextMinWords` (default 200, the icon's bar) **AND** a single prose block
+     `>= autoAnchorWords` (default 80). That rejects a forum index, whose long topic titles add up to 200
+     words of `<li>` rows with no real paragraph.
+   - *article, whatever its tags*: one stretch of running text of 400 words (`OBR._textRun`,
+     `RUN_WORDS`): what a single element holds directly, bare or as the paragraphs and plain `<div>`s right
+     inside it, links, `<pre>`, footers and hidden text left out. The count above sees nothing of a novel of
+     one-line paragraphs, text split by `<br>`, or a `<div>` or table cell for a paragraph, and turns away
+     writing that never runs to 80 words at a time; this takes them where one element holds enough. The
+     limit is `autoTextMinWords` where that is set higher, as it is for the icon. A list keeps each item's text in a
+     box of its own, so no element holds much. Of 221 public pages, 114 of them lists, the most on a list
+     that stays closed is 222; the articles it adds start at 439. Two things would break that. Hidden
+     pieces: three picture categories held 700 to 1,030 words of them. And counting paragraphs over the
+     whole page instead of in one element: a blog's front page of excerpts then passes. The toolbar icon
+     reads it too (`safeWordCount` in `gallery.js`), so both still agree.
+   - *picture page*, only where `words < autoTextMinWords`: at least `autoGalleryMin` (default 10)
+     pictures **by the toolbar icon's own count** (`countMedia` in `gallery.js`: 80px, videos too, lazy
+     pictures that take no room yet, no avatars, hidden ones or duplicates). That count needs the
+     engine, so the sentinel counts what might pass (`maybe` in `countImages`, never fewer), asks for
+     image mode past the bar, and the gallery has the last word (`picturesLoad`). When it stays away it
+     calls `OBR._sentinelAgain`: the looks that are left go on, and image mode is asked again only once
+     the number of candidates has changed.
+     While the page has text and it still grows, the pictures wait for the next look: an article's
+     pictures are often there before its text is.
+   - *prose, no clear article, and `autoGalleryMin` pictures of 120px or more* (loaded, or lazy and laid
+     out: `large` in `countImages`): opens in **reading mode** (product decision: where both views fit,
+     reading mode is the default and the user switches). The reader's "Images · N" follows the page as
+     more pictures come (`watchImages` in `reader.js`), so what image mode holds is on its button. The
+     stricter count keeps out a list page with some prose and a column of thumbnails.
+   - Else nothing. So between the two views Smart pick lands where a click on the icon would, unless
+     **Auto-open gallery** or **Keep reader for articles** is Off: that takes the limit away for the icon,
+     while here it falls back to its default.
 
 Heuristic source of truth: the prose stats move from `reader.js` into `settings.js`
 (`OBR._proseStats()` → `{ words, maxBlock }`) so the sentinel, `_autoToggle`, and the
@@ -281,6 +316,26 @@ uses it (`docs/audit/sweep-2026-09-04.md` A4-1 has the toolbar's reverse risk).
 We do NOT vendor Mozilla's `isProbablyReaderable`: a second heuristic that occasionally
 disagrees with the toolbar icon's verdict would make behavior unpredictable for zero
 user-visible gain.
+
+### 4.1 Why did this page not open? (the console line)
+
+Every run of the ladder ends in a line in the PAGE's DevTools console (filter by `OpenBook`), no
+debug mode needed. It names the check that decided and the numbers it saw:
+
+- stayed closed: `auto-open: <page> stays closed, <why>. Last look (4 of 4) 6.1s after the page began
+  to load.` The why is the words, the longest paragraph, the longest run of text and the pictures, each
+  beside what is needed;
+  or a list type the page declares, a focused text box, a page closed before, no matching rule, or an
+  extension reloaded since the page loaded. The pictures are the count the ladder went by (`large` on a
+  page with prose, else `maybe`). After the last look nothing looks again until the address changes or the
+  page is refreshed, so a page that fills in later than that shows low numbers here.
+- then, for a page left closed, what the user was shown (§3.3): `auto-open: grey mark on the toolbar icon`,
+  and either the note or why there was none; or `could not mark the toolbar icon, <why>`.
+- opened: `auto-open → text on <page>: <the same numbers>`, then, if nothing came of it, who refused:
+  `auto-open refused by the extension: <why>` (the worker's re-check), `auto-open dropped: …` (the address
+  changed before the dispatch) or `image mode not opened: <why>` (the gallery's own look at the pictures).
+
+The line goes to the console only. It carries the page's address, so it is never stored or sent.
 
 ## 5. Architecture & permissions
 
@@ -308,7 +363,7 @@ rule, renaming its pattern (the old host's access goes back; the new host is nev
 there, and auto-open stays only if that host is already granted), the mode, adding one; and
 Reset to defaults calls it with an empty "after". In the worker every rule write goes through
 `writeRules`: the context menu's "Clear rule" and "Stop auto-opening", Configure default, and
-the Stop in the reader's status pill or the page chip, which RELAYS via an `obr-stop-auto` message, because a content
+the Stop in the reader's status pill or the gallery's chip, which RELAYS via an `obr-stop-auto` message, because a content
 script cannot call `permissions.remove` and clearing in-page would drop the flag while keeping
 the grant. Left direct: `OBR.storeAutoRule`, which only turns auto-open on, and the content
 script's local fallback in `_stopAutoHere` (no messaging, no permissions API). `releasableOrigins` returns `[]` (keep the grant) when another auto rule still
@@ -352,9 +407,9 @@ over all auto rules, filtered by `permissions.contains` per pattern.
 
 It loads settings, runs the ladder (§4), and on a pass sends `obr-auto-open
 { mode: 'text'|'images' }` (mode already resolved — `auto` rules resolve in the sentinel).
-It never touches the page DOM beyond reading it — with one exception: the enable-time
-confirmation chip (§3.1), a small self-removing shadow-DOM toast shown only on the enable
-gesture, never on ordinary probes.
+It never touches the page DOM beyond reading it — with one exception: the auto-open chip, a small
+self-removing shadow-DOM toast. It confirms the enable gesture (§3.1), and is the note on the first page
+of a site that stays closed (§3.3).
 
 Registered content scripts and `chrome.scripting.executeScript` share the extension's ONE
 isolated world per frame, so the sentinel and the injected engine share `globalThis.OBR` —
@@ -402,10 +457,9 @@ functions and creates fresh promise chains), noted here so nobody "fixes" it.
   sentinel's own ladder decides open-vs-confirmation-chip, §3.1 step 3).
 
 ### 5.4 Engine changes (`reader.js`, `gallery.js`)
-- `open(opts)` accepts `{ trigger: 'auto' }` → the reader's status pill (and the page chip
-  after a user close) / the gallery's chip (§3.2). Their Stop relays to the worker (`OBR._stopAutoHere`), which clears `auto` on the rule
+- `open(opts)` accepts `{ trigger: 'auto' }` → the reader's status pill / the gallery's chip (§3.2). Their Stop relays to the worker (`OBR._stopAutoHere`), which clears `auto` on the rule
   that matched the current URL, keeps the mode, and hands the site grant back.
-- `close()` (both engines) records `origin+pathname+search` into the shared in-page
+- `close()` (both engines) records `OBR._autoPageKey()` into the shared in-page
   suppression set (`OBR._autoSuppressed`) — but **only for user-initiated dismissals**
   (Esc, the ✕ button, toolbar toggle-off), regardless of how the overlay was *opened*: if
   the user dismissed it here, a same-session SPA return must not re-open. Every internal
@@ -550,7 +604,7 @@ On a real forum (e.g. any Discourse instance):
    also the registered-script/executeScript shared-isolated-world verification, §5.2); full
    reload → opens again. On a query-routed forum (phpBB-style `viewtopic.php?t=N`): Esc on
    one topic must not suppress the others.
-4. "Stop auto-opening" (status pill menu, the page chip after a close, gallery chip) → flag cleared, mode rule survives, sentinel deregisters
+4. "Stop auto-opening" (status pill menu, gallery chip) → flag cleared, mode rule survives, sentinel deregisters
    (verify via `chrome.scripting.getRegisteredContentScripts` in the SW console).
 5. Revoke site access in chrome://extensions → no errors, no red badge, sentinel gone;
    the rule row shows the paused line; re-grant via its inline Grant (or the checkbox) → back.
@@ -587,7 +641,7 @@ On a real forum (e.g. any Discourse instance):
 
 ## 11. Risks
 
-- **False-positive open on a list page** → anchor-block gate + list-type metadata veto +
+- **False-positive open on a list page** → the content gate (§4 step 3) + list-type metadata veto +
   per-site opt-in + the Stop escape + suppression; residual risk accepted (one Esc, self-healing).
 - **Missed opens on short posts** (Smart pick) — the deliberate cost of the strict bias (§2);
   the manual click and keyboard shortcut remain one gesture away. Revisit only with real user
@@ -601,8 +655,8 @@ On a real forum (e.g. any Discourse instance):
   real positions out of the capped `obr_positions` map.
 - **Web Store review**: no manifest permission delta, but reviewer-visible behavior change on
   granted origins — mitigated by the privacy-tab update (§9) and the opt-in framing.
-- **Heuristic divergence** (sentinel image count vs gallery collection) — conservative
-  thresholds fail toward not opening; documented in §4.
+- **Heuristic divergence** (sentinel image count vs gallery collection): the sentinel counts what might
+  pass and the gallery has the last word, so a miscount costs a look, not an empty image mode; §4.
 - **Registration/permission drift** (revocations, sync from another device carrying rules
   this device has no grants for) — registration sync filters by `permissions.contains`, so
   an ungranted rule is simply dormant on this device. The options page keeps its checkbox

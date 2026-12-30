@@ -99,22 +99,16 @@ default 200). Only the icon auto-picks; shortcuts honor their named mode. The pr
 Readability — `OBR._proseStats()` (in `settings.js`, shared with the sentinel; `OBR._articleWordCount`
 is its long-standing alias) counts words in prose leaf blocks (`<p>`/`<blockquote>`/`<li>`, ≥20 words
 each, CJK-aware) off the live DOM, so it's cheap and robust.
-**Known limit — a substantial article wins only if its paragraphs are paragraphs.** `_proseStats`
-counts no other element, so an article whose body copy sits in `<div>`s (older CMS templates;
-`paulgraham.com` uses `<font>` in tables) reports ZERO prose words while a reader sees a long
-article. Measured live and pinned by `tests/fixtures/div-paragraph-article.html`. The sentinel's
-Smart pick reads the same count and inherits the same blindness. A Reader or Gallery rule
-is not gated at all (it opens every page it matches); its timing alone uses
-`_proseStats({ divs: true })`, which also reads a `<div>`'s own non-link text, so a forum post split
-by `<br>` opens at once. That wide count passes list pages (a CJK footer notice in a `<div>` clears
-the 80-word anchor alone), so no decision may use it. **Do NOT "fix" this by adding `div`
-to the selector without measuring the reverse risk first** — the gallery branch also needs
-`imageCount() >= autoGalleryMin`, and across the 42-site sweep no real article met both, so the
-measured incidence of the bug is zero. Meanwhile `qiita.com` sits at 156 prose words with 17 tiles,
-correctly a gallery today and close enough to the 200-word line that counting `div` text could push
-it over; the sweep records no `div`-counted total, so how close is unmeasured. (The sentinel's own
-`div` scan runs only on sites with an auto-open rule, at most once per probe.) See
-`docs/audit/sweep-2026-09-04.md` A4-1.
+**That count sees only paragraphs that are paragraphs.** An article in `<div>`s or table cells, split by
+`<br>`, or in one-line paragraphs reports ZERO words. `OBR._textRun()` (`settings.js`) covers the long
+ones: 400 visible words (`RUN_WORDS`) that one element holds directly make an article for the icon and for the
+sentinel's Smart pick alike. **Known limit:** the same shapes under 400 words are still missed, as is a
+text whose paragraphs sit in boxes of their own, or in sections under 400 words each; `tests/fixtures/div-paragraph-article.html` pins it.
+**Do NOT "fix" that by adding `div` to `_proseStats`' selector or lowering `RUN_WORDS` without measuring
+list pages first**: a CJK footer notice in a `<div>` clears the 80-word anchor alone, and the longest run
+measured on a list page that stays closed is 222 (`docs/auto-open-spec.md` §4 step 3). A Reader or
+Gallery rule is not gated at all (it opens every page it matches); only its timing uses the wide `_proseStats({ divs: true })`, which
+passes list pages, so no decision may use it. See `docs/audit/sweep-2026-09-04.md` A4-1.
 
 **Two modes, one namespace**: `reader.js` → `OBR.open/close/toggle` (`#obr-host`); `gallery.js` →
 `OBR.openGallery/closeGallery/toggleGallery` (`#obr-gallery-host`). Each is a separate open Shadow
@@ -229,8 +223,8 @@ sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js ne
   next / previous video buttons, the grid's Pictures only / Videos only buttons, looping clips, the one
   speed / volume / mute for every video, and the toolbar icon's count.
 - `auto-open.spec.js` — the sentinel's decision ladder end-to-end (content gates, metadata veto,
-  image mode under Smart pick only with pictures that load,
-  suppression + SPA re-arm, enable-time chip, the reader status pill's auto-open state and Stop, the Stop chip after a close, suppress integration) plus the pure rule
+  image mode under Smart pick only with pictures that load, what Smart pick takes for an article or a picture page, pages routed by the hash,
+  suppression + SPA re-arm, enable-time chip, the reader status pill's auto-open state and Stop, no chip left after a close, the console line that says why a page did not open, the note and icon mark of a page left closed, suppress integration) plus the pure rule
   helpers; the SW-side registration sync is covered in `extension-load.spec.js` with a stubbed
   grant check, and the remaining SW slices (permission prompt, `obr-auto-open` handler) are
   manual-verified per `docs/auto-open-spec.md` §10.
@@ -412,7 +406,7 @@ belong to. Feature-local gotchas live with their feature in `docs/` (see the tab
   back, `OBR.releaseRuleChange(before, after)`. Every site-rule write calls that last one once
   the write has landed: in Options through `persistRules` (checkbox, delete, rename, mode, add)
   and Reset to defaults, in the worker through `writeRules` (the context menu's Clear rule and
-  "Stop auto-opening", Configure default, and the Stop in the reader's status pill or the page chip, which RELAYS via
+  "Stop auto-opening", Configure default, and the Stop in the reader's status pill or the gallery's chip, which RELAYS via
   `obr-stop-auto` because a content script cannot call `permissions.remove`). A new rule writer
   goes through one of the two, never straight to `updateSettings`. Two writers stay direct, and
   why: `OBR.storeAutoRule` only ever turns auto-open ON (nothing to give back), and

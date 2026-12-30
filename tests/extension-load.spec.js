@@ -504,6 +504,76 @@ test('a blocked page gets a "!" badge + tooltip, and Chrome retires it on naviga
   expect(auto).toBe('');
 });
 
+test('a page auto-open left closed gets a grey mark, a note once per site, and opens by hand', async ({ page, serviceWorker }) => {
+  await serviceWorker.evaluate(() => {
+    globalThis.__navTab = null;
+    chrome.tabs.onUpdated.addListener((id, info) => { if (info && info.status === 'loading') globalThis.__navTab = id; });
+  });
+  await page.goto('/article.html');
+  const tabId = await serviceWorker.evaluate(() => globalThis.__navTab);
+  const out = await serviceWorker.evaluate(async (id) => {
+    const tell = (url, msg, tab = {}) => new Promise((reply) => handleMessage(
+      { type: 'obr-auto-skipped', pageKey: OBR._autoPageKey(new URL(url)), note: true, ...msg },
+      { tab: { id, url, ...tab }, url, frameId: 0 }, reply));
+    const icon = async () => [await chrome.action.getBadgeText({ tabId: id }), await chrome.action.getTitle({ tabId: id })];
+    const A = 'https://one.test/a', out = {};
+    out.start = await icon();
+    out.stale = [await tell(A, { pageKey: 'https://one.test/b' }), await icon()];
+    out.listPage = (await tell(A, { note: false })).first; // no note asked for, so none is used up
+    // An incognito tab's sites are kept apart, until the last incognito window closes.
+    const priv = async () => (await tell(A, {}, { incognito: true })).first;
+    const windows = chrome.windows.getAll;
+    out.priv = [await priv(), await priv()];
+    chrome.windows.getAll = async () => [{ incognito: false }, { incognito: true }];
+    await forgetPrivateSkips();
+    out.priv.push(await priv());
+    chrome.windows.getAll = async () => [{ incognito: false }];
+    await forgetPrivateSkips();
+    out.stored = await chrome.storage.session.get(null);
+    out.priv.push(await priv());
+    chrome.windows.getAll = windows;
+    out.wired = chrome.windows.onRemoved.hasListener(forgetPrivateSkips);
+    out.both = (await Promise.all([tell(A), tell('https://www.one.test/c')])).map((r) => r.first);
+    out.other = (await tell('https://two.test/')).first;
+    out.marked = await icon();
+    await tell(A, { off: true });
+    out.off = await icon();
+    await tell(A);
+    await chrome.action.setTitle({ tabId: id, title: 'the same, in the language before a switch' });
+    await tell(A, { off: true });
+    out.offOtherLanguage = await icon();
+    await tell(A);
+    await invokeReader(id, 'chrome://settings/', 'auto', { auto: true }); // any open clears it; this one paints nothing of its own
+    out.opened = await icon();
+    // Another state's badge is not this one's to clear.
+    await invokeReader(id, 'chrome://settings/', 'auto', {});
+    await tell(A, { off: true });
+    out.failure = (await icon())[0];
+    // Open anyway is a click on the icon: the pick between the modes is the engine's.
+    const calls = [];
+    invokeReader = async (...a) => { calls.push(a); };
+    await tell(A, { type: 'obr-open-skipped' });
+    await tell(A, { type: 'obr-open-skipped', pageKey: 'https://one.test/b' });
+    out.calls = calls.map(([, url, mode, opts]) => [url, mode, !!opts.auto]);
+    out.catalog = chrome.i18n.getMessage('actionSkipped');
+    return out;
+  }, tabId);
+  expect(out.start[0]).toBe('');
+  expect(out.stale).toEqual([{ ok: false, why: 'the address changed meanwhile' }, out.start]);
+  expect(out.listPage).toBe(false);
+  expect(out.priv).toEqual([true, false, false, true]);
+  expect(out.stored).toEqual({}); // nothing of it outlives the window
+  expect(out.wired).toBe(true);
+  expect(out.both.sort()).toEqual([false, true]); // two tabs of one site at once: one note
+  expect(out.other).toBe(true);
+  expect(out.marked).toEqual(['\u2013', out.catalog]);
+  expect(out.off).toEqual(out.start);
+  expect(out.offOtherLanguage).toEqual(out.start);
+  expect(out.opened).toEqual(out.start);
+  expect(out.failure).toBe('!');
+  expect(out.calls).toEqual([['https://one.test/a', 'auto', false]]);
+});
+
 test('a blocked page also arms a per-tab popup, and navigation disarms it', async ({ page, serviceWorker }) => {
   await serviceWorker.evaluate(() => {
     globalThis.__navTab = null;
@@ -588,7 +658,9 @@ test('auto-open and Stop follow the live tab route when the sender still names t
     return { stale, wrongMode, wrongQuery, fresh, calls, stop, rules: (await OBR.loadSettings()).siteRules };
   });
   expect(out).toEqual({
-    stale: { ok: false }, wrongMode: { ok: false }, wrongQuery: { ok: false },
+    stale: { ok: false, why: 'the address changed meanwhile' },
+    wrongMode: { ok: false, why: 'no auto-open rule allows this mode here now' },
+    wrongQuery: { ok: false, why: 'the address changed meanwhile' },
     fresh: { ok: true }, stop: { ok: true },
     calls: [{ id: 1, url: 'https://site.test/photos/two?album=2#photo', mode: 'images', documentId: 'doc' }],
     rules: [

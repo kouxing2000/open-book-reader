@@ -206,6 +206,8 @@
   "autoChipStop": { "message": "Stop auto-opening on this site" },
   "autoChipStopped": { "message": "Auto-open turned off for this site" },
   "autoChipEnabled": { "message": "Auto-open is on for $HOST$ — content pages will open by themselves", "placeholders": { "host": { "content": "$1" } } },
+  "autoChipSkipped": { "message": "Not opened automatically: this doesn't look like an article or a picture page." },
+  "autoChipOpenAnyway": { "message": "Open anyway" },
   "autoChipDismiss": { "message": "Dismiss" },
 
   "colophonTheEnd": { "message": "— The End —" },
@@ -243,6 +245,7 @@
 
   "actionTitle": { "message": "Open Book — Reader View (Alt+B)" },
   "actionCannotRunHere": { "message": "Open Book Reader can't run on this page — the browser blocks extensions here. Try it on an article page." },
+  "actionSkipped": { "message": "Not opened automatically: this doesn't look like an article or a picture page. Click to open it anyway." },
   "actionReloadNeeded": { "message": "Reload this page to use Open Book Reader — the extension was updated while this tab was open." },
   "noticeReload": { "message": "Open Book Reader was updated. Reload this page to use it here." },
   "noticeReloadBtn": { "message": "Reload page" },

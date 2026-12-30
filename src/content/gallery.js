@@ -2352,7 +2352,7 @@
           for (const n of m.addedNodes) if (containsImg(n)) { scheduleMerge(); return; }
         }
       });
-      domObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset'] });
+      domObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', ...LAZY_ATTRS, ...OBR.LAZY_IMAGE_SRCSET_ATTRS] });
     }
     // A couple of delayed sweeps catch images still in flight at open time.
     hydrateTimers = [setTimeout(mergeNewImages, 600), setTimeout(mergeNewImages, 1800)];
@@ -3103,19 +3103,23 @@
   // for a few, spread over the page, each the file its tile would ask for. Slow is not blocked, so `ms`
   // without a verdict is a yes, and so is an address the page's own script has yet to fill in. Fewer
   // than `min` without the known failures is a no: the sentinel counted before those had failed.
+  // Auto-open has its later looks to wait with, so there (`sized`) one still coming with no size yet, an
+  // icon as likely as not, is no picture either.
+  // Resolves to '' for a yes, else to what was wrong, for the console.
   const LOAD_SAMPLE = 8;
-  function picturesLoad(ms, min) {
-    const { n, sure, rest } = countMedia(true);
-    if (n < min) return Promise.resolve(false);
+  function picturesLoad(ms, min, sized) {
+    const { n: all, loading, sure, rest } = countMedia(true);
+    const n = sized ? all - loading : all;
+    if (n < min) return Promise.resolve(`only ${n} of the ${min} pictures needed (avatars and small, hidden or failed ones do not count)`);
     const need = Math.min(3, Math.ceil(n / 2));
     const list = rest.filter((r) => !/[{}]|%7B/i.test(r.url));
     const k = Math.min(LOAD_SAMPLE, list.length);
     let came = sure, left = k;
     return new Promise((done) => {
       const tell = () => {
-        if (came >= need) done(true);
-        else if (came + left + rest.length - list.length < need) done(false);
-        else if (!left) done(true);
+        if (came >= need) done('');
+        else if (came + left + rest.length - list.length < need) done(`the pictures here do not load (${came} came, ${need} needed, ${n} on the page)`);
+        else if (!left) done('');
       };
       tell();
       if (came >= need) return;
@@ -3130,7 +3134,7 @@
         if (pick) { el.sizes = atLeast(pick.sizes, px); el.srcset = pick.srcset; }
         if (!pick || pick.src) el.src = pick ? pick.src : url;
       }
-      setTimeout(() => done(true), ms);
+      setTimeout(() => done(''), ms);
     });
   }
 
@@ -3163,17 +3167,17 @@
     if (attempt.unsure) {
       // Smart pick chose image mode: the icon's (`orText`, how long it may still take), or auto-open's.
       const orText = opts.orText;
-      const good = !(orText || OBR.matchSiteRule(location.href, settings.siteRules) === 'auto')
-        || (await picturesLoad(orText || PICK_WAIT_MS, orText ? 1 : settings.autoGalleryMin || OBR.DEFAULTS.autoGalleryMin)
-          && countMedia(true).n > 0); // a page can drop them meanwhile
+      const bad = !(orText || OBR.matchSiteRule(location.href, settings.siteRules) === 'auto') ? ''
+        : await picturesLoad(orText || PICK_WAIT_MS, orText ? 1 : settings.autoGalleryMin || OBR.DEFAULTS.autoGalleryMin, !orText)
+          || (countMedia(true).n ? '' : 'the page took its pictures away meanwhile');
       if (gen !== openGen || (autoKey && (!OBR._autoOpenCurrent(autoKey) || shown('obr-host')))) return; // left, or the user is reading
       if (opts.from && opts.from !== OBR._autoPageKey()) return 'moved';
       attempt.unsure = false;
       if (t) t.mark('check');
-      if (!good) {
-        try { console.info(`[OpenBookReader] image mode not opened: the pictures here do not load${orText ? ' → text' : ''}`); } catch (e) { /* */ }
+      if (bad) {
+        try { console.info(`[OpenBookReader] image mode not opened: ${bad}${orText ? ' → text' : ''}`); } catch (e) { /* */ }
         if (orText) OBR.open();
-        else if (OBR._sentinelState && OBR._sentinelState.byEnable) OBR._showAutoChip('enabled', OBR.normalizeHost(location.href)); // just switched on here
+        else if (OBR._sentinelAgain) OBR._sentinelAgain(); // the page may still be filling in
         return;
       }
       if (OBR.close) OBR.close({ suppress: false });
@@ -3228,7 +3232,7 @@
     startWatching(); // pick up late/lazy/inserted images without user action
     maybePreload();  // if the grid is shorter than the viewport, pull one chunk now
     if (t) { t.mark('watch'); t.flush('imgs=' + (images ? images.length : 0) + ' at=' + openWhy); }
-    if (trigger === 'auto' && OBR._showAutoChip) OBR._showAutoChip('opened');
+    if (trigger === 'auto') OBR._showAutoChip('opened'); else OBR._hideAutoChip();
   }
   // Records a USER-initiated dismissal into the shared auto-open suppression set —
   // internal close paths (mode switch, the reader's defensive cross-close) pass
@@ -3264,6 +3268,7 @@
     unlockScroll = null;
     try { OBR.leaveFullscreen(); } catch (e) { /* */ }
     try { if (host) host.remove(); } catch (e) { /* */ }
+    OBR._hideAutoChip();
     restoreFocus?.();
     restoreFocus = null;
     // Progressive hydration physically scrolls the host page; without this the user is left
@@ -3295,6 +3300,7 @@
     const atUrl = at.idx >= 0 && images[at.idx] ? images[at.idx].url : '';
     const gridScrolled = !!scrollerEl && scrollerEl.scrollTop > 0;
     host.style.display = 'none';
+    OBR._hideAutoChip();
     unlockScroll?.(); // a sweep already released it
     unlockScroll = null;
     // Only a grid that moved moves the page: untouched, it still shows what the page did. Moved
@@ -3340,7 +3346,7 @@
   // two-signal rule: open the gallery only when the page is image-heavy
   // (>= autoGalleryMin images and videos) AND NOT a substantial article — i.e. fewer than
   // autoTextMinWords words of real prose (OBR._articleWordCount, live-DOM, not
-  // Readability). A real article always wins (you came
+  // Readability) and no long stretch of text (OBR._textRun). A real article always wins (you came
   // to read), so a figure-rich long read opens in the reader, not the gallery. Image
   // count alone is unreliable; the text signal is what disambiguates a photo board
   // from an illustrated essay. The keyboard commands bypass this entirely.
@@ -3409,7 +3415,7 @@
         mode = 'text'; reason = 'auto-gallery off (autoGalleryMin=0)';
       } else if (n < min) {
         mode = 'text'; reason = `only ${n} image(s) and video(s), below autoGalleryMin ${min}`;
-      } else if (minWords > 0 && OBR._articleWordCount && (words = safeWordCount()) >= minWords) {
+      } else if (minWords > 0 && (words = safeWordCount()) >= minWords) {
         mode = 'text'; reason = `${words} words of real prose (>= autoTextMinWords ${minWords}) — article wins`;
       } else {
         mode = 'images';
@@ -3431,8 +3437,12 @@
       return 'text';
     });
   }
+  // A long stretch of text counts too, as it does for auto-open: an article is one whatever its tags.
   function safeWordCount() {
-    try { return OBR._articleWordCount ? OBR._articleWordCount() : 0; } catch (e) { return 0; }
+    try {
+      const words = OBR._articleWordCount(), run = OBR._textRun();
+      return run >= OBR.RUN_WORDS ? Math.max(words, run) : words;
+    } catch (e) { return 0; }
   }
 
   /* -------------------------------------------------- keyboard */

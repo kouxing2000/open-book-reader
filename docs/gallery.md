@@ -166,7 +166,10 @@ where the mode was named, by a shortcut or a site's Reader or Gallery rule. The 
   - No verdict in time is a yes, since slow is not blocked: `PICK_WAIT_MS`, less what the icon has already
     waited, but 300 ms at least.
   - A no, or a page that has dropped its pictures, leads the icon to the reader and leaves an auto-opened
-    page as it is. If auto-open was switched on just then, its "Auto-open is on" chip still shows.
+    page as it is, for the sentinel's later looks (`OBR._sentinelAgain`). If none of them opens and auto-open
+    was switched on just then, its "Auto-open is on" chip shows.
+  - For auto-open a picture still loading with no size yet does not count: it may be an icon, and a later
+    look can wait for it, where the icon's click cannot.
   - Until the verdict the attempt is `unsure`: a shortcut or the icon wins over it, and an auto-open gives
     way to a click on the icon and to an open reader. An app-style page that moves to another address
     meanwhile is picked for afresh.

@@ -114,6 +114,12 @@ Three structural rules, each of which the code would be wrong without:
   this worker on every navigation in every tab. Both halves are pinned by
   `tests/extension-load.spec.js`; if a future Chrome stops clearing, that test goes red.
 
+**The grey `–` is not a failure.** It marks a page auto-open left closed (`showSkipped`,
+`docs/auto-open-spec.md` §3.3) and relies on the same expiry. Unlike the two states above it can stop being
+true without a load, so `clearSkipped` takes it down when an app-style page changes address or a mode
+opens. It compares the badge first, so it never wipes another state's (the tooltip follows the
+language in Options, so it would miss a mark set before a switch).
+
 **The badge cannot be the only channel** — it is invisible to anyone who has not PINNED the icon
 (an unpinned extension lives behind the puzzle menu) and its message needs a hover nobody performs.
 So each state also gets a surface that survives that, chosen by what the page permits:

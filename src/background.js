@@ -198,6 +198,58 @@ function showFailure(tabId, state, url) {
   } catch (e) { /* tab gone */ }
 }
 
+/* A page auto-open left closed (sentinel.js, tellClosed): a grey mark on the icon, whose tooltip says
+ * why, because the icon is where the page can still be opened. Chrome drops it with the page, like the
+ * failure badge; an app-style page that changes address, and an open by hand, clear it here. */
+const SKIPPED_BADGE = '\u2013';
+const SKIPPED_COLOR = '#6b7280'; // grey: nothing failed
+const skippedTitle = () => i18nOr('actionSkipped',
+  "Not opened automatically: this doesn't look like an article or a picture page. Click to open it anyway.");
+async function showSkipped(tabId) {
+  await uiReady();
+  try {
+    chrome.action.setBadgeBackgroundColor({ tabId, color: SKIPPED_COLOR }, () => void chrome.runtime.lastError);
+    chrome.action.setBadgeText({ tabId, text: SKIPPED_BADGE }, () => void chrome.runtime.lastError);
+    chrome.action.setTitle({ tabId, title: skippedTitle() }, () => void chrome.runtime.lastError);
+  } catch (e) { /* tab gone */ }
+}
+async function clearSkipped(tabId) {
+  await uiReady();
+  try {
+    if (await chrome.action.getBadgeText({ tabId }) !== SKIPPED_BADGE) return; // another state's, or none
+    await chrome.action.setBadgeText({ tabId, text: '' });
+    await chrome.action.setTitle({ tabId, title: OBR.t('actionTitle') });
+  } catch (e) { /* tab gone */ }
+}
+// Whether this is the site's first skipped page since the browser started: the page then shows a note
+// too. Kept in memory only (storage.session). An incognito tab's sites are kept apart and go with the
+// last incognito window: nothing of private browsing may outlive it. One at a time, or two tabs of a
+// site would both be the first.
+const NOTED_KEY = 'obr_skip_noted';
+const NOTED_PRIVATE_KEY = 'obr_skip_noted_private';
+let noting = Promise.resolve();
+function firstSkipOnSite(url, incognito) {
+  const key = incognito ? NOTED_PRIVATE_KEY : NOTED_KEY;
+  return (noting = noting.then(async () => {
+    try {
+      const site = OBR.normalizeHost(url);
+      const noted = (await chrome.storage.session.get(key))[key] || [];
+      if (noted.includes(site)) return false;
+      await chrome.storage.session.set({ [key]: [...noted, site] });
+      return true;
+    } catch (e) { return false; }
+  }));
+}
+function forgetPrivateSkips() {
+  return (noting = noting.then(async () => {
+    try {
+      if ((await chrome.windows.getAll()).some((w) => w.incognito)) return;
+      await chrome.storage.session.remove(NOTED_PRIVATE_KEY);
+    } catch (e) { /* the browser is closing, and the memory with it */ }
+  }));
+}
+chrome.windows.onRemoved.addListener(forgetPrivateSkips);
+
 /* A popup armed for ONE TAB. Clicking the icon there opens a small bundled page instead of
  * firing action.onClicked, so the dead click gets an answer — while every other tab keeps the
  * direct one-click-to-read path (a manifest `default_popup` would end that everywhere, which is
@@ -269,7 +321,10 @@ async function showReloadNotice(tabId) {
 async function invokeReader(tabId, url, mode, opts) {
   if (!tabId) { swLog('invokeReader: NO TAB ID — nothing to inject into'); return; }
   stampUninstallSurvey(url, opts ? opts.incognito : undefined);
+  // Before the page is asked to open: image mode can decline, and the page then marks the icon itself.
+  const cleared = clearSkipped(tabId);
   const failure = await runInvoke(tabId, url, mode, opts);
+  await cleared;
   if (!failure) return;
   // Show the state only for a real user GESTURE — an auto-open has nobody waiting on a click,
   // so an unprompted error badge there is wrong (the console.warn still fires either way).
@@ -358,7 +413,10 @@ async function runInvoke(tabId, url, mode, opts) {
       func: (m, auto, debug, incognito, trigger, autoKey) => {
         const OBR = globalThis.OBR;
         if (!OBR) return { did: 'NO OBR IN PAGE — injection did not take' };
-        if (autoKey && !OBR._autoOpenCurrent(autoKey)) return { did: 'stale auto-open' };
+        if (autoKey && !OBR._autoOpenCurrent(autoKey)) {
+          console.info('[OpenBookReader] auto-open dropped: the address changed, or you closed reading mode here');
+          return { did: 'stale auto-open' };
+        }
         OBR._debug = !!debug; // carry the flag BOTH ways, so turning debug off propagates too
         // A content script cannot tell an incognito tab from a normal one; only the SW can
         // (tab.incognito). Set BEFORE any open() so the very first position/usage write is
@@ -1534,28 +1592,46 @@ function handleMessage(msg, _sender, sendResponse) {
   // On pushState and replaceState the sender can still name the original document URL.
   // Only the top frame acts for a tab. Chrome's current tab URL selects the rule for
   // both opening and stopping. The page's key can only veto a stale request.
-  if (msg.type === 'obr-auto-open' || msg.type === 'obr-stop-auto') {
+  // obr-auto-skipped marks the icon for a page left closed, or clears that (`off`); obr-open-skipped
+  // is its note's Open anyway, which does what a click on the icon does.
+  if (['obr-auto-open', 'obr-stop-auto', 'obr-auto-skipped', 'obr-open-skipped'].includes(msg.type)) {
     const tab = _sender && _sender.tab;
     const url = tab && (tab.url || _sender.url);
-    if (!url || !tab.id || _sender.frameId !== 0) { sendResponse({ ok: false }); return true; }
+    if (!url || !tab.id || _sender.frameId !== 0) { sendResponse({ ok: false, why: 'not a page in a tab' }); return true; }
     if (_sender.url && new URL(_sender.url).origin !== new URL(url).origin) {
-      sendResponse({ ok: false });
+      sendResponse({ ok: false, why: 'the tab has moved to another site' });
       return true;
     }
     if (msg.type === 'obr-stop-auto') {
       stopAutoOpen(url, (ok) => sendResponse({ ok }));
       return true;
     }
+    if (msg.type === 'obr-auto-skipped' && msg.off) {
+      clearSkipped(tab.id).then(() => sendResponse({ ok: true }));
+      return true;
+    }
+    const skip = msg.type !== 'obr-auto-open';
     const mode = msg.mode === 'images' ? 'images' : msg.mode === 'text' ? 'text' : null;
-    if (!mode || msg.pageKey !== OBR._autoPageKey(new URL(url))) { sendResponse({ ok: false }); return true; }
+    if (!(skip || mode) || msg.pageKey !== OBR._autoPageKey(new URL(url))) { sendResponse({ ok: false, why: 'the address changed meanwhile' }); return true; }
+    if (msg.type === 'obr-auto-skipped') {
+      showSkipped(tab.id)
+        .then(() => (msg.note ? firstSkipOnSite(url, tab.incognito) : false))
+        .then((first) => sendResponse({ ok: true, first }));
+      return true;
+    }
+    if (skip) {
+      invokeReader(tab.id, url, 'auto', { incognito: tab.incognito, documentId: _sender.documentId });
+      sendResponse({ ok: true });
+      return true;
+    }
     // The worker authorizes the mode against fresh rules, even for a matching page key.
     chrome.storage.sync.get('obr_settings', (data) => {
-      if (chrome.runtime.lastError || !data) { sendResponse({ ok: false }); return; }
+      if (chrome.runtime.lastError || !data) { sendResponse({ ok: false, why: 'the settings could not be read' }); return; }
       const raw = data.obr_settings || {};
       OBR.migrateSiteRules(raw);
       const rule = OBR.matchSiteRuleEx(url, raw.siteRules);
       if (!rule || rule.auto !== true || (rule.mode !== 'auto' && rule.mode !== mode)) {
-        sendResponse({ ok: false });
+        sendResponse({ ok: false, why: 'no auto-open rule allows this mode here now' });
         return;
       }
       invokeReader(tab.id, url, mode, { auto: true, incognito: tab.incognito, documentId: _sender.documentId });

@@ -6001,8 +6001,9 @@
       });
     }
     // A src given to a loading="lazy" picture off screen fires no load, and one that loads as an
-    // icon changes no attribute: both are watched.
-    imgWatch.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset'] });
+    // icon changes no attribute: both are watched. So is a lazy loader's own address, which counts
+    // before the picture is ever asked for.
+    imgWatch.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', ...LAZY_ATTRS, ...LAZY_SRCSET_ATTRS] });
     for (const type of ['load', 'error']) document.addEventListener(type, onPageImg, true);
     recountSoon(); // what the page loaded while this open was still reading storage and parsing
   }
@@ -6242,6 +6243,7 @@
     unlockScroll = null;
     try { OBR.leaveFullscreen(); } catch (e) { /* */ }
     try { if (host) host.remove(); } catch (e) { /* */ }
+    OBR._hideAutoChip();
     if (wasActive) window.scrollTo({ left: savedScrollX, top: savedScrollY, behavior: 'instant' });
     restoreFocus?.();
     restoreFocus = null;
@@ -6360,6 +6362,7 @@
       try { anchors = readingAnchors(); why = ''; } catch (e) { anchors = null; why = 'measure threw: ' + e.message; }
     }
     host.style.display = 'none';
+    OBR._hideAutoChip();
     unlockScroll();
     unlockScroll = null;
     let synced = false; // or what the page was synced to
@@ -6384,28 +6387,12 @@
     restoreFocus?.();
     restoreFocus = null;
     const userClose = !(opts && opts.suppress === false);
-    // Closing an auto-open untouched (no page turned, no content chosen) is what someone who did
-    // not want it does, and the pill that carried its Stop went with the reader, so the Stop
-    // stays on the page a moment. Someone who read it wanted it: no chip after every article.
-    const offerStop = userClose && autoOpened && untouchedAutoOpen() && OBR._showAutoChip;
     // The one moment the engagement chip may appear: after a USER-initiated close — the
     // reading is over, nothing gets interrupted. Mode switches / cross-closes never ask.
     // Nor does dismissing an AUTO-opened session the user never finished: they may be
-    // closing something they didn't want — the worst possible instant to ask for a rating.
-    // One chip at a time: a close that offers the Stop leaves the ask to a later close.
-    if (userClose && !offerStop && !(openedByAuto && !finishedThisOpen) && OBR._maybeEngageAsk) OBR._maybeEngageAsk();
-    if (offerStop) {
-      const gen = openGen;
-      Promise.resolve(OBR.loadSettings())
-        .then((s) => {
-          // The chip says auto-open is on, so it reads the rule rather than this open's flag:
-          // a Stop from the context menu or Options during the read leaves the flag set.
-          const rule = s && OBR.matchSiteRuleEx(location.href, s.siteRules);
-          if (!rule || !rule.auto || !autoOpened || gen !== openGen) return; // an open since owns the screen
-          OBR._showAutoChip('closed', OBR.normalizeHost(location.href));
-        })
-        .catch(() => {});
-    }
+    // closing something they didn't want — the worst possible instant to ask for a rating. An
+    // article of one page is finished as it opens, so closing it untouched does not ask either.
+    if (userClose && !(autoOpened && untouchedAutoOpen()) && !(openedByAuto && !finishedThisOpen) && OBR._maybeEngageAsk) OBR._maybeEngageAsk();
   }
 
   function toggle() { active ? close() : open(); }

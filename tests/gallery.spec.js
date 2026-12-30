@@ -2003,6 +2003,24 @@ test.describe('mode switching', () => {
     await expect.poll(() => readState(page).then((s) => s.imagesBadge)).toBe(' · 4');
   });
 
+  test('the Images badge and the open grid both follow an address a lazy loader fills in later', async ({ page }) => {
+    await gotoImages(page);
+    await injectAll(page);
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<img class="w1" width="300" height="300"><img class="w2" width="300" height="300">'));
+    await page.evaluate(() => globalThis.OBR.open());
+    await expect.poll(() => readState(page).then((s) => s.imagesBadge)).toBe(' · 5');
+    await page.waitForTimeout(700); // the open's own recount is over: only the change can move the number now
+    await page.evaluate(() => document.querySelector('.w1').setAttribute('data-src', '/later/1.png'));
+    await expect.poll(() => readState(page).then((s) => s.imagesBadge)).toBe(' · 6');
+    await page.evaluate(() => globalThis.OBR.openGallery());
+    const tiles = () => page.evaluate(() => document.getElementById('obr-gallery-host').shadowRoot.querySelectorAll('.tile').length);
+    const before = await tiles();
+    await page.waitForTimeout(2000); // past the sweeps that follow every open
+    expect(await tiles()).toBe(before);
+    await page.evaluate(() => document.querySelector('.w2').setAttribute('data-srcset', '/later/2.png 800w'));
+    await expect.poll(tiles).toBe(before + 1);
+  });
+
   test('the Images badge counts avatars for a user who shows them', async ({ page }) => {
     await gotoImages(page);
     await injectAll(page);
@@ -2168,6 +2186,18 @@ test.describe('toolbar auto-mode', () => {
 
     await page.evaluate(() => globalThis.OBR.saveSettings({ autoGalleryMin: 10, autoTextMinWords: 200 }));
     expect(await page.evaluate(() => globalThis.OBR._autoToggle())).toBe('images');
+  });
+
+  test('a long text with no paragraph worth counting stays in the reader despite many images', async ({ page }) => {
+    await gotoFixture(page, 'div-paragraph-article.html');
+    await injectAll(page);
+    await page.evaluate(() => {
+      const div = document.createElement('div');
+      div.innerHTML = Array.from({ length: 80 }, (_, i) => `word${i} `.repeat(14)).join('<br>');
+      document.body.append(div);
+    });
+    expect(await page.evaluate(() => globalThis.OBR._proseStats().words)).toBe(0);
+    expect(await page.evaluate(() => globalThis.OBR._autoToggle())).toBe('text');
   });
 
   test('a second toolbar click closes the open mode (toggle-off)', async ({ page }) => {

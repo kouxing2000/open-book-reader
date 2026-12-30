@@ -18,6 +18,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Pictures that were blocked or missing, and icons still loading, counted as pictures. Both now check that
   the page's pictures really load. If you open image mode yourself and every picture fails, it now says so
   instead of staying black.
+- **Closing reading or image mode clears the auto-open message too.** It used to stay on the page, or
+  appear there, for a few seconds after you had closed. To stop auto-opening on a site, use the label under
+  the text while you read, the right-click menu, or Options.
+- **Smart pick's auto-open catches more pages.** Long articles written in short paragraphs open, and so do
+  picture pages whose pictures wait for you to scroll. Sites that change only the `#/…` part of their
+  address when you open an article work without a refresh. A page with both text and pictures now opens in
+  reading mode; the number on Images follows as more pictures load.
+- **Long articles in unusual layouts are recognized.** Novels in one-line paragraphs, text split by line
+  breaks, and old pages that keep their text in tables counted as having no text at all. Smart pick now
+  opens them by itself, and the toolbar icon opens them in reading mode even when they hold many pictures.
+- **A page that auto-open leaves closed now says so.** The first time on a site after the browser
+  starts, a small note at the bottom of the page says it doesn't look like an article or a picture page,
+  with a button to open it anyway. After that, a grey mark on the toolbar icon tells you, with the reason
+  when you hover.
+- **Fixed: on sites with `#/` in their addresses, every article shared one saved place,** so the second one
+  opened where you had stopped in the first. Each now keeps its own. Places saved on those sites before
+  start over.
+- **The page's console says why auto-open did not open a page:** how many words, how long a paragraph and how
+  many pictures it found, how many it needs, and what you were shown.
 - **Remove what you don't want from an article.** Press ⊘ Remove (or `X`) in reading mode, then click
   a promo box or an "Also:" line on the page. Take out that kind of box, every paragraph that begins the
   same way, or only that one, for now or for good. All but "this time" also apply to later articles on the

@@ -204,6 +204,8 @@
   "autoChipStop": { "message": "このサイトでの自動オープンを停止" },
   "autoChipStopped": { "message": "このサイトの自動オープンをオフにしました" },
   "autoChipEnabled": { "message": "$HOST$ で自動オープンが有効になりました — コンテンツページは自動で開きます", "placeholders": { "host": { "content": "$1" } } },
+  "autoChipSkipped": { "message": "自動では開きませんでした。記事にも画像ページにも見えません。" },
+  "autoChipOpenAnyway": { "message": "それでも開く" },
   "autoChipDismiss": { "message": "閉じる" },
 
   "colophonTheEnd": { "message": "— おわり —" },
@@ -241,6 +243,7 @@
 
   "actionTitle": { "message": "Open Book — リーダーモード (Alt+B)" },
   "actionCannotRunHere": { "message": "このページでは Open Book Reader を利用できません。ブラウザが拡張機能をブロックしています。記事ページでお試しください。" },
+  "actionSkipped": { "message": "自動では開きませんでした。記事にも画像ページにも見えません。クリックすると開きます。" },
   "actionReloadNeeded": { "message": "このページを再読み込みすると Open Book Reader を利用できます。タブを開いたまま拡張機能が更新されました。" },
   "noticeReload": { "message": "Open Book Reader が更新されました。このページを再読み込みするとご利用いただけます。" },
   "noticeReloadBtn": { "message": "再読み込み" },

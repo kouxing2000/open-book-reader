@@ -204,6 +204,8 @@
   "autoChipStop": { "message": "Больше не открывать автоматически на этом сайте" },
   "autoChipStopped": { "message": "Автооткрытие для этого сайта выключено" },
   "autoChipEnabled": { "message": "Автооткрытие включено для $HOST$ — страницы с содержимым будут открываться сами", "placeholders": { "host": { "content": "$1" } } },
+  "autoChipSkipped": { "message": "Не открыто автоматически: это не похоже ни на статью, ни на страницу с изображениями." },
+  "autoChipOpenAnyway": { "message": "Всё равно открыть" },
   "autoChipDismiss": { "message": "Закрыть" },
 
   "colophonTheEnd": { "message": "— Конец —" },
@@ -241,6 +243,7 @@
 
   "actionTitle": { "message": "Open Book — Режим чтения (Alt+B)" },
   "actionCannotRunHere": { "message": "Open Book Reader не работает на этой странице: браузер здесь блокирует расширения. Попробуйте на странице со статьёй." },
+  "actionSkipped": { "message": "Не открыто автоматически: это не похоже ни на статью, ни на страницу с изображениями. Нажмите, чтобы всё равно открыть." },
   "actionReloadNeeded": { "message": "Обновите эту страницу, чтобы использовать Open Book Reader: расширение обновилось, пока эта вкладка была открыта." },
   "noticeReload": { "message": "Open Book Reader обновился. Обновите эту страницу, чтобы использовать его здесь." },
   "noticeReloadBtn": { "message": "Обновить страницу" },

@@ -204,6 +204,8 @@
   "autoChipStop": { "message": "停止在此网站自动打开" },
   "autoChipStopped": { "message": "已关闭此网站的自动打开" },
   "autoChipEnabled": { "message": "已为 $HOST$ 开启自动打开 — 内容页面将自动进入阅读模式", "placeholders": { "host": { "content": "$1" } } },
+  "autoChipSkipped": { "message": "没有自动打开：这个页面不像文章，也不像图片页。" },
+  "autoChipOpenAnyway": { "message": "仍然打开" },
   "autoChipDismiss": { "message": "关闭" },
 
   "colophonTheEnd": { "message": "— 全文完 —" },
@@ -241,6 +243,7 @@
 
   "actionTitle": { "message": "Open Book — 阅读模式 (Alt+B)" },
   "actionCannotRunHere": { "message": "浏览器在此页面禁用了扩展，Open Book Reader 无法运行。请在文章页面上试试。" },
+  "actionSkipped": { "message": "没有自动打开：不像文章，也不像图片页。点图标可以打开。" },
   "actionReloadNeeded": { "message": "请重新加载此页面以使用 Open Book Reader（标签页打开期间扩展已更新）。" },
   "noticeReload": { "message": "Open Book Reader 已更新。请重新加载此页面后使用。" },
   "noticeReloadBtn": { "message": "重新加载" },

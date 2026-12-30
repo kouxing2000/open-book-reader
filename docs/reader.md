@@ -705,7 +705,9 @@ see Stacked stories). Campaign tags (the shared `TRACKING_PARAM` list) are dropp
 sorted before the fingerprint, so one article reached through different links keeps one
 position. The key holds only the fingerprint, never the query text, at any length: a query can
 carry a session or sign-in token, and the map is only ever looked up, never read back as
-addresses. A page with no query, or tags only, keys as plain origin + pathname, the form the
+addresses. A hash that is a path (`#/post/7`, `#!/post/7`: the site routes by it, as the auto-open page key
+reads it) adds `#~` + its fingerprint, so each article of such a site keeps its own place; the bare `#/`,
+and any other hash, add nothing. A page with no query, or tags only, keys as plain origin + pathname, the form the
 positions already on users' devices are saved under, so that form must not change. Adding a name
 to `TRACKING_PARAM` re-keys any position saved with that parameter. No new permission —
 `storage` already covers `storage.local`.

@@ -107,6 +107,170 @@ test('an auto-mode rule resolves text-first (an article always wins)', async ({ 
   expect(s.mode).toBe('text'); // prose wins over a passing image gate
 });
 
+/* ------------------------------------------- Smart pick: what counts as an article, a picture page */
+
+test.describe('Smart pick decides on', () => {
+  const para = (n, i) => `<p>${`word${i} `.repeat(n)}</p>`;
+  const paras = (k, n) => Array.from({ length: k }, (_, i) => para(n, i)).join('');
+  const headlines = (k, n) => Array.from({ length: k }, (_, i) => `<li><a href="/${i}">${`word${i} `.repeat(n)}</a></li>`).join('');
+  const pics = (k, attrs) => Array.from({ length: k }, (_, i) => `<img ${attrs} src="/pic.png?${i}">`).join('');
+  const SMALL_BOX = 'loading="lazy"'; // no size of its own until it loads
+  const FAR = '<div style="height: 9000px"></div>';
+  const DOT = 'src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" '; // the loader's stand-in; the first src wins
+  const lines = (k, tag) => Array.from({ length: k }, (_, i) => `<${tag}>${`word${i} `.repeat(14)}</${tag}>`).join('');
+  const broken = (k) => Array.from({ length: k }, (_, i) => `word${i} `.repeat(14)).join('<br><br>');
+  for (const [what, html, mode] of [
+    ['an article of middling paragraphs', paras(5, 60) + paras(10, 30), 'text'],
+    ['the same under 400 words', paras(6, 60), ''],
+    ['a blog front page of excerpts', Array.from({ length: 12 }, (_, i) => `<article><h2><a href="/${i}">A post</a></h2>${para(55, i)}</article>`).join(''), ''],
+    ['a thread of short comments', `<ul>${Array.from({ length: 12 }, (_, i) => `<li><div>someone</div><div>${para(45, i)}</div></li>`).join('')}</ul>`, ''],
+    ['a page of long headlines', `<ul>${headlines(20, 60)}</ul>`, ''],
+    ['paragraphs that are links around their text', headlines(12, 50).replace(/<(\/?)li>/g, '<$1p>'), ''],
+    ['lazy pictures that take no room yet', FAR + pics(12, SMALL_BOX), 'images'],
+    ['lazy pictures laid out too small for image mode', FAR + pics(12, 'loading="lazy" width="48" height="48"'), ''],
+    ['lazy pictures whose address has no file ending', pics(12, DOT + 'data-src="/files/image?id=7"'), 'images'],
+    ['lazy pictures whose address is a srcset', pics(12, DOT + 'data-srcset="/files/p.jpg 800w"'), 'images'],
+    ['lazy pictures whose address is in an attribute of the site\'s own', pics(12, DOT + 'file="/files/p.jpg"'), 'images'],
+    ['nine lazy pictures', FAR + pics(9, SMALL_BOX), ''],
+    ['a list with some prose and pictures that take no room yet', paras(10, 25) + FAR + pics(20, SMALL_BOX), ''],
+    // No paragraph worth counting, but one long stretch of text.
+    ['a novel of one-line paragraphs', lines(80, 'p'), 'text'],
+    ['the same with pictures', lines(80, 'p') + pics(12, 'loading="lazy" width="300" height="300"'), 'text'],
+    ['a post of 420 words in one-line paragraphs', lines(30, 'p'), 'text'],
+    ['one of 392 words', lines(28, 'p'), ''],
+    ['text split by line breaks', `<div>${broken(80)}</div>`, 'text'],
+    ['text in a table cell', `<table><tr><td><font>${broken(80)}</font></td></tr></table>`, 'text'],
+    ['a plain block for each paragraph', `<div>${lines(80, 'div')}</div>`, 'text'],
+    ['a list whose items keep their text in boxes of their own', lines(40, 'div').replace(/<div>.*?<\/div>/g, '<div>$&$&</div>'), ''],
+    ['a list whose items hold text beside a box', lines(40, 'div').replace(/<div>(.*?)<\/div>/g, '<div>$1$1<div>more</div></div>'), ''],
+    ['a table row of many short cells', `<table><tr>${lines(80, 'td')}</tr></table>`, ''],
+    ['a long stretch of links', `<div>${lines(80, 'p').replace(/<p>(.*?)<\/p>/g, '<p><a href="/">$1</a></p>')}</div>`, ''],
+    ['a long listing', `<pre>${lines(80, 'span')}</pre>`, ''],
+    ['a long footer', `<footer>${lines(80, 'p')}</footer>`, ''],
+    ['a short text among pieces the page hides', `<div>${lines(20, 'div')}${lines(80, 'div').replace(/<div>/g, '<div hidden>')}</div>`, ''],
+    ['a short text with a hidden stretch inside it', `<div>${'word '.repeat(20)}<span style="display: none">${broken(40)}</span></div>`, ''],
+    ['a stretch hidden by visibility', `<div style="visibility: hidden">${lines(40, 'div')}</div>`, ''],
+    ['a stretch folded away in a closed <details>', `<details><summary>More</summary><div>${lines(40, 'p')}</div></details>`, ''],
+    ['paragraphs that have no box of their own', `<div>${lines(40, 'p').replace(/<p>/g, '<p style="display: contents">')}</div>`, 'text'],
+    ['a long notice nobody sees', `<div style="display: none">${lines(80, 'p')}</div>`, ''],
+    ['pictures on a page with prose: reading mode, as the icon would', paras(10, 25) + pics(12, 'loading="lazy" width="300" height="300"'), 'text'],
+  ]) {
+    test(`${what} → ${mode || 'closed'}`, async ({ page }) => {
+      await gotoFixture(page, 'manga-lazy.html');
+      await page.evaluate((h) => { document.body.innerHTML = '<main>' + h + '</main>'; }, html);
+      await seedSettings(page, AUTO_AUTO);
+      await injectSentinel(page);
+      const s = await waitSentinelDone(page);
+      expect([s.outcome, s.mode]).toEqual(mode ? ['opened', mode] : ['gate', '']);
+    });
+  }
+});
+
+test('Smart pick holds a long stretch of text to the word limit in Options, as the icon does', async ({ page }) => {
+  await gotoFixture(page, 'manga-lazy.html'); // enough pictures for image mode
+  await page.evaluate(() => document.querySelector('main').insertAdjacentHTML('afterbegin', '<div>' + 'word '.repeat(450) + '</div>'));
+  await seedSettings(page, { ...AUTO_AUTO, autoTextMinWords: 500 });
+  await injectSentinel(page);
+  expect(await waitSentinelDone(page)).toMatchObject({ outcome: 'opened', mode: 'images' });
+});
+
+test('Smart pick lets an article whose pictures came first finish its text', async ({ page }) => {
+  await gotoFixture(page, 'manga-lazy.html'); // its pictures are there from the start
+  await page.evaluate(() => {
+    const main = document.querySelector('main');
+    main.insertAdjacentHTML('afterbegin', '<p>' + 'word '.repeat(90) + '</p>');
+    // the rest of the article lands between the first look and the second
+    setTimeout(() => main.insertAdjacentHTML('beforeend', '<p>' + 'word '.repeat(150) + '</p>'), 250);
+  });
+  await seedSettings(page, AUTO_AUTO);
+  await injectSentinel(page, { delays: [0, 600, 700, 800] });
+  expect(await waitSentinelDone(page)).toMatchObject({ outcome: 'opened', mode: 'text' });
+});
+
+test('Smart pick opens a picture page with some text once the text has stopped growing', async ({ page }) => {
+  await gotoFixture(page, 'manga-lazy.html');
+  await page.evaluate(() => document.querySelector('main').insertAdjacentHTML('afterbegin', '<p>' + 'word '.repeat(60) + '</p>'));
+  await seedSettings(page, AUTO_AUTO);
+  await injectSentinel(page);
+  expect(await waitSentinelDone(page)).toMatchObject({ outcome: 'opened', mode: 'images', probesDone: 2 });
+});
+
+/* ------------------------------------------- the console line that explains a run */
+
+test.describe('the console says why', () => {
+  const listen = (page) => {
+    const lines = [];
+    page.on('console', (m) => { if (m.text().startsWith('[OpenBookReader] auto-open')) lines.push(m.text()); });
+    return lines;
+  };
+
+  test('a page stayed closed, with what was counted and what was needed', async ({ page }) => {
+    const lines = listen(page);
+    await gotoFixture(page, 'forum-list.html');
+    await page.evaluate(() => { // two pictures of the size that counts here, and a small one
+      document.body.insertAdjacentHTML('beforeend', '<img loading="lazy" src="/pic.png?a" width="300" height="300"><img loading="lazy" src="/pic.png?b" width="300" height="300"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="300" height="300">');
+    });
+    const onPage = await page.evaluate(() => document.querySelectorAll('img').length);
+    await seedSettings(page, AUTO_AUTO);
+    await injectSentinel(page);
+    await waitSentinelDone(page);
+    const { words, maxBlock, run } = await page.evaluate(() => ({ ...OBR._proseStats(), run: OBR._textRun() }));
+    await expect.poll(() => lines).toHaveLength(2);
+    expect(lines[0]).toContain(`${words} words (needs 200), longest paragraph ${maxBlock} (needs 80), longest run of text ${run} (needs 400), `
+      + `2 pictures of 120px or more (needs 10; ${onPage} on the page, 0 still loading)`);
+    expect(lines[0]).toContain('Last look (4 of 4)');
+    expect(lines[1]).toBe('[OpenBookReader] auto-open: grey mark on the toolbar icon; no note, this site already had one since the browser or the extension started');
+  });
+
+  for (const [reply, line] of [
+    [{ ok: true, first: true }, 'grey mark on the toolbar icon, and a note at the bottom of the page for 5s'],
+    [{ ok: false, why: 'the address changed meanwhile' }, 'could not mark the toolbar icon, the address changed meanwhile'],
+    [undefined, 'could not mark the toolbar icon, the extension did not answer; refresh the page'],
+  ]) {
+    test(`what you were shown: ${line}`, async ({ page }) => {
+      const lines = listen(page);
+      await gotoFixture(page, 'forum-list.html');
+      await seedSettings(page, AUTO_AUTO);
+      await page.evaluate((reply) => { chrome.runtime.sendMessage = (m, cb) => cb(reply); }, reply);
+      await injectSentinel(page);
+      await expect.poll(() => lines[1]).toBe('[OpenBookReader] auto-open: ' + line);
+      expect(await page.evaluate(() => !!document.getElementById('obr-auto-chip-host'))).toBe(!!(reply && reply.first));
+    });
+  }
+
+  for (const [what, setUp, line, shown = 0] of [
+    ['closed here before', (page) => page.evaluate(() => { OBR._autoSuppressed = new Set([location.origin + location.pathname]); }), 'you closed reading mode on this page; a refresh allows it again'],
+    ['a list page', (page) => page.evaluate(() => { document.head.insertAdjacentHTML('beforeend', '<script type="application/ld+json">{"@type":"CollectionPage"}</script>'); }), 'the page declares itself a list: CollectionPage', 1],
+    ['an old copy of the extension', (page) => page.evaluate(() => { OBR._hadCtx = true; delete chrome.runtime.id; }), 'the extension was reloaded or updated since this page loaded; refresh the page'],
+  ]) {
+    test(`a page stayed closed: ${what}`, async ({ page }) => {
+      const lines = listen(page);
+      await gotoFixture(page, 'forum-list.html');
+      await seedSettings(page, AUTO_AUTO);
+      await page.evaluate(() => { globalThis.OBR = globalThis.OBR || {}; });
+      await setUp(page);
+      await injectSentinel(page);
+      await waitSentinelDone(page);
+      await page.waitForTimeout(200);
+      expect(lines).toHaveLength(1 + shown);
+      expect(lines[0]).toContain(line);
+    });
+  }
+
+  test('a page opened, and when the extension then refused', async ({ page }) => {
+    const lines = listen(page);
+    await gotoFixture(page, 'forum-topic.html');
+    await seedSettings(page, AUTO_TEXT);
+    await page.evaluate(() => { chrome.runtime.sendMessage = (m, reply) => reply({ ok: false, why: 'the address changed meanwhile' }); });
+    await injectSentinel(page);
+    await waitSentinelDone(page);
+    expect(lines).toEqual([
+      expect.stringMatching(/^\[OpenBookReader\] auto-open → text on localhost\S*: \d+ words \(needs 200\)/),
+      '[OpenBookReader] auto-open refused by the extension: the address changed meanwhile',
+    ]);
+  });
+});
+
 /* ------------------------------------------- Smart pick: image mode only with pictures in it */
 // The sentinel decides before a page's pictures have come, so the engine asks for a few before it shows.
 test.describe('an auto-open of image mode', () => {
@@ -140,9 +304,11 @@ test.describe('an auto-open of image mode', () => {
   ]) {
     test(`under Smart pick leaves a page of blocked pictures as it is: ${what}`, async ({ page }) => {
       await pageOf(page, AUTO_AUTO, html);
+      const said = page.waitForEvent('console', (m) => m.text().includes('image mode not opened'));
       await auto(page);
       expect(await shown(page)).toBe(false);
       expect((await readState(page)).present).toBe(false);
+      expect((await said).text()).toMatch(/the pictures here do not load|only \d+ of the 10 pictures needed/);
       await page.evaluate(() => globalThis.OBR.openGallery()); // by name it opens all the same
       expect(await shown(page)).toBe(true);
     });
@@ -228,18 +394,47 @@ test.describe('an auto-open of image mode', () => {
     expect(await page.evaluate(() => [globalThis.OBR._diagReader().active, globalThis.OBR._diagGallery().active])).toEqual([true, false]);
   });
 
-  test('that finds no pictures still confirms the switch you just flipped', async ({ page }) => {
+  // What the worker does with the sentinel's message, so the looks after the first are real ones.
+  const wire = (page) => page.evaluate(() => {
+    chrome.runtime.sendMessage = (m, reply) => {
+      if (m.type !== 'obr-auto-open') return reply && reply();
+      reply({ ok: true });
+      (window.__asked = window.__asked || []).push(m.mode);
+      if (m.mode === 'images') OBR.openGallery({ trigger: 'auto' }); else OBR.open({ trigger: 'auto' });
+    };
+  });
+  const chipText = (page) => page.evaluate(() => document.getElementById('obr-auto-chip-host')?.shadowRoot.textContent || '');
+
+  test('that finds no pictures asks once, then confirms the switch you just flipped', async ({ page }) => {
     await pageOf(page, AUTO_AUTO, list(12, (i) => `<img ${BOX} data-src="/files/blocked/${i}.png">`));
+    await wire(page);
     await page.evaluate(() => { globalThis.OBR._justEnabled = true; });
     await injectSentinel(page);
-    expect(await waitSentinelDone(page)).toMatchObject({ outcome: 'opened', mode: 'images' });
-    await auto(page);
-    expect(await page.evaluate(() => document.getElementById('obr-auto-chip-host')?.shadowRoot.textContent)).toContain('Auto-open is on for localhost');
-    await page.evaluate(() => { history.pushState({}, '', '?next'); document.body.append('x'); }); // the next page here was not where you flipped it
+    await expect.poll(() => chipText(page)).toContain('Auto-open is on for localhost');
+    expect(await page.evaluate(() => [window.__asked, OBR._sentinelState.outcome])).toEqual([['images'], 'no-pictures']);
+    expect(await shown(page)).toBe(false);
+    await page.evaluate(() => { OBR._hideAutoChip(); history.pushState({}, '', '?next'); document.body.append('x'); }); // the next page here was not where you flipped it
+    await expect.poll(() => page.evaluate(() => window.__asked.length)).toBe(2);
     await waitSentinelDone(page, 2);
-    await page.evaluate(() => globalThis.OBR._hideAutoChip());
+    expect(await chipText(page)).toBe('');
+  });
+
+  test('looks again when the first pictures were not the kind image mode shows', async ({ page }) => {
+    await pageOf(page, AUTO_AUTO, list(12, (i) => `<img class="avatar" ${BOX} src="/files/face${i}.png">`));
+    await wire(page);
+    await page.evaluate(() => { // the page's own pictures come once the first look has been turned down
+      const said = console.info;
+      console.info = (t) => { said(t); if (/image mode not opened/.test(t)) document.querySelector('main').insertAdjacentHTML('beforeend', Array.from({ length: 12 }, (_, i) => `<img width="360" height="480" src="/files/p${i}.png">`).join('')); };
+    });
+    await injectSentinel(page);
+    await expect.poll(() => shown(page)).toBe(true);
+    expect(await page.evaluate(() => window.__asked.length)).toBe(2);
+  });
+
+  test('stays away while the only candidates are still loading with no size', async ({ page }) => {
+    await pageOf(page, AUTO_AUTO, list(4, (i) => `<img width="360" height="480" src="/files/${i}.png">`) + list(12, (i) => `<img src="/files/slow/${i}.png">`));
     await auto(page);
-    expect(await page.evaluate(() => !!document.getElementById('obr-auto-chip-host'))).toBe(false);
+    expect(await shown(page)).toBe(false); // twelve icons, for all anyone knows yet
   });
 
   test('leaves the choice to a click on the icon that came first', async ({ page }) => {
@@ -618,11 +813,57 @@ test('a hash-only change does NOT re-arm the sentinel (settle window survives a 
   const armsBefore = s1.armCount;
 
   // A scroll-spy / in-page anchor rewriting only location.hash must not re-arm (the
-  // re-arm key is origin+pathname+search, hash excluded) — otherwise a hash-churning page
+  // re-arm key leaves out a hash that is no path) — otherwise a hash-churning page
   // would perpetually reset the 0–5s window and never open.
   await page.evaluate(() => { location.hash = '#section-2'; window.dispatchEvent(new HashChangeEvent('hashchange')); });
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => OBR._sentinelState.armCount)).toBe(armsBefore);
+});
+
+// A site that routes by the hash (#/post/7) changes nothing else in its address, and draws the new
+// page a moment after the event that announces it.
+test('a hash that is a path is a page of its own: judged once drawn, closed and kept on its own', async ({ page }) => {
+  await gotoFixture(page, 'forum-list.html');
+  await page.evaluate(() => {
+    const list = document.body.innerHTML, post = '<p>' + 'word '.repeat(260) + '</p>';
+    window.addEventListener('hashchange', () => setTimeout(() => { document.body.innerHTML = location.hash.includes('/post/') ? post : list; }, 60));
+  });
+  await seedSettings(page, AUTO_AUTO);
+  await injectSentinel(page);
+  const go = async (hash, arm) => { await page.evaluate((h) => { location.hash = h; }, hash); return (await waitSentinelDone(page, arm)).outcome; };
+  expect((await waitSentinelDone(page, 1)).outcome).toBe('gate');
+  expect(await go('#/post/1', 2)).toBe('opened');
+  expect((await autoOpenMessages(page)).map((m) => m.pageKey)).toEqual([page.url()]);
+  await page.evaluate(() => OBR._autoSuppress()); // the user closes post 1
+  expect(await go('#/list', 3)).toBe('gate'); // not judged on the post still showing
+  expect(await go('#!/post/2', 4)).toBe('opened');
+  expect(await go('#/post/1', 5)).toBe('suppressed');
+});
+
+// The address changes at once and the page follows: a look in between has the old page on screen.
+// Each case acts as the last look reads the settings, the moment before it judges.
+test.describe('a look between a new address and its page', () => {
+  const NEW = `document.body.innerHTML = '<p>new page ' + 'word '.repeat(260) + '</p>';`;
+  for (const [what, act, on] of [
+    ['waits for the page', `history.pushState({}, '', '?p=2'); setTimeout(() => { ${NEW} }, 100);`, 'new page'],
+    ['goes on when the address comes back', `const u = location.href; history.pushState({}, '', '?p=2'); setTimeout(() => history.replaceState({}, '', u), 50);`, 'old page'],
+    ['goes on when only the address changed', `history.replaceState({}, '', '?at=' + Math.random());`, 'old page'],
+  ]) {
+    test(what, async ({ page }) => {
+      await gotoFixture(page, 'forum-list.html');
+      await page.evaluate(() => { document.body.innerHTML = '<p>old page</p>'; });
+      await seedSettings(page, AUTO_TEXT); // a Reader rule: the last look opens whatever is there
+      await injectSentinel(page, { delays: [0, 60, 140, 1500] });
+      await page.evaluate((code) => {
+        const send = chrome.runtime.sendMessage, load = OBR.loadSettings;
+        window.__opened = [];
+        chrome.runtime.sendMessage = (m, ...rest) => { if (m.type === 'obr-auto-open') window.__opened.push(document.body.innerText.slice(0, 8)); return send(m, ...rest); };
+        OBR.loadSettings = (...a) => { if (OBR._sentinelState.probesDone === 3 && !window.__acted) { window.__acted = true; new Function(code)(); } return load(...a); };
+      }, act);
+      await expect.poll(() => page.evaluate(() => window.__opened)).toEqual([on]);
+      expect(await page.evaluate(() => window.__acted)).toBe(true);
+    });
+  }
 });
 
 test('an already-open overlay stops the ladder (never yank a live overlay)', async ({ page }) => {
@@ -692,6 +933,99 @@ test('an ordinary (registered) load never shows the confirmation chip', async ({
   expect(await page.evaluate(() => !!document.getElementById('obr-auto-chip-host'))).toBe(false);
 });
 
+/* ------------------------------------------------- a page left closed says so */
+
+test.describe('a page Smart pick left closed', () => {
+  // The worker's half (the mark itself, which page of a site is the first) is in extension-load.spec.js.
+  const answer = (page, first) => page.evaluate((first) => {
+    const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = (m, cb) => {
+      if (m.type !== 'obr-auto-skipped') return send(m, cb);
+      window.__obrMsgs.push(m);
+      cb({ ok: true, first: first && m.note });
+      if (m.note) first = false; // once per site, as the worker answers
+    };
+  }, first);
+  const told = async (page) => (await sentMessages(page)).filter((m) => m && /-skipped$/.test(m.type));
+  const note = (page) => page.evaluate(() => document.getElementById('obr-auto-chip-host')?.shadowRoot.querySelector('.msg').textContent || '');
+  const NOTE = "Not opened automatically: this doesn't look like an article or a picture page.";
+  const closedPage = async (page, { first = true, setUp } = {}) => {
+    await gotoFixture(page, 'forum-list.html');
+    await seedSettings(page, AUTO_AUTO);
+    await answer(page, first);
+    if (setUp) await page.evaluate(setUp);
+    await injectSentinel(page);
+    return waitSentinelDone(page);
+  };
+
+  test('marks the icon, and the first one on a site shows a note that can open it', async ({ page }) => {
+    await closedPage(page);
+    const pageKey = page.url();
+    await expect.poll(() => note(page)).toBe(NOTE);
+    expect(await told(page)).toEqual([{ type: 'obr-auto-skipped', pageKey, note: true }]);
+    await page.evaluate(() => document.getElementById('obr-auto-chip-host').shadowRoot.querySelector('.stop').click());
+    expect(await note(page)).toBe('');
+    expect((await told(page))[1]).toEqual({ type: 'obr-open-skipped', pageKey });
+  });
+
+  test('shows no note after the first one on a site', async ({ page }) => {
+    await closedPage(page, { first: false });
+    await expect.poll(() => told(page)).toHaveLength(1);
+    await page.waitForTimeout(200);
+    expect(await note(page)).toBe('');
+  });
+
+  for (const [what, setUp, sent] of [
+    ['declares itself a list: the mark alone', () => { document.head.insertAdjacentHTML('beforeend', '<script type="application/ld+json">{"@type":"CollectionPage"}</script>'); }, [false]],
+    ['was just switched on here: the mark beside the confirmation', () => { (globalThis.OBR = globalThis.OBR || {})._justEnabled = true; }, [false]],
+    ['was closed by you before: nothing', () => { (globalThis.OBR = globalThis.OBR || {})._autoSuppressed = new Set([location.origin + location.pathname]); }, []],
+  ]) {
+    test(`that ${what}`, async ({ page }) => {
+      await closedPage(page, { setUp });
+      await page.waitForTimeout(200);
+      expect((await told(page)).map((m) => m.note)).toEqual(sent);
+      expect(await note(page)).not.toBe(NOTE);
+    });
+  }
+
+  test('under a Reader rule, for a text box in use: nothing', async ({ page }) => {
+    await gotoFixture(page, 'forum-list.html');
+    await seedSettings(page, AUTO_TEXT);
+    await answer(page, true);
+    await page.evaluate(() => { document.body.insertAdjacentHTML('afterbegin', '<textarea id="t"></textarea>'); document.getElementById('t').focus(); });
+    await injectSentinel(page);
+    expect((await waitSentinelDone(page)).outcome).toBe('typing');
+    await page.waitForTimeout(200);
+    expect(await told(page)).toEqual([]);
+  });
+
+  test('takes the mark and the note back when an app-style page moves on', async ({ page }) => {
+    await closedPage(page);
+    await expect.poll(() => note(page)).toBe(NOTE);
+    await page.evaluate(() => { history.pushState({}, '', '/forum-list.html?page=2'); document.body.append('more'); });
+    await expect.poll(async () => (await told(page))[1]).toEqual({ type: 'obr-auto-skipped', off: true });
+    expect(await note(page)).toBe('');
+  });
+
+  test('gets its mark back when Back brings it from memory', async ({ page }) => {
+    await closedPage(page);
+    await expect.poll(() => told(page)).toHaveLength(1);
+    await page.evaluate(() => { for (const persisted of [false, true]) window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted })); });
+    expect(await told(page)).toEqual([expect.objectContaining({ note: true }), { type: 'obr-auto-skipped', pageKey: page.url(), note: false }]);
+  });
+
+  for (const [mode, open] of [['reading', 'open'], ['image', 'openGallery']]) {
+    test(`loses its note when you open ${mode} mode`, async ({ page }) => {
+      await gotoFixture(page, 'images.html');
+      await injectAll(page);
+      await page.evaluate(() => OBR._showAutoChip('skipped'));
+      expect(await note(page)).toBe(NOTE);
+      await page.evaluate((open) => OBR[open](), open);
+      await expect.poll(() => note(page)).toBe('');
+    });
+  }
+});
+
 /* ------------------------------------------------------- engine integration */
 
 test('open({trigger:"auto"}) says so in the status pill with its Stop; a manual open does not', async ({ page }) => {
@@ -707,56 +1041,56 @@ test('open({trigger:"auto"}) says so in the status pill with its Stop; a manual 
   // While the reader is open it raises no page-level chip: that would stack over the reader's own status.
   expect(await page.evaluate(() => !!document.getElementById('obr-auto-chip-host'))).toBe(false);
 
-  // Closing it without Stop leaves the Stop on the page: the pill went with the reader.
   await page.evaluate(() => OBR.close());
-  await expect.poll(() => autoChip(page)).toEqual({ text: expect.stringContaining('Auto-open is on for localhost'), stop: true });
-
-  // A reopen takes it down: the chip rides above every overlay, so it would sit on the text.
   await page.evaluate(() => OBR.open());
   await expect.poll(() => page.evaluate(() => OBR._opensCompleted || 0)).toBe(2);
-  expect(await autoChip(page)).toBe(null);
   const manual = await readStatus(page);
   expect(manual.label).not.toContain('Opened automatically');
   expect(manual.acts).not.toContain('stop-auto');
-
-  // Closing a manual open offers no Stop, though auto-open is on for the site.
-  await page.evaluate(() => OBR.close());
-  await expectNoAutoChip(page);
 });
 
-// Stopped from the context menu or Options during the read: the stored rule changed, this
-// open's flag did not, and the chip would claim auto-open is still on.
-test('closing an auto-open stopped elsewhere meanwhile shows no chip', async ({ page }) => {
+// The page is the user's again: nothing about auto-open stays on it, though the rule is still on.
+test('closing an auto-opened reader untouched leaves nothing on the page, not even a rating ask', async ({ page }) => {
   await gotoFixture(page, 'forum-topic.html');
   await seedSettings(page, AUTO_TEXT);
+  await makeAskDue(page);
   await injectAll(page);
   await page.evaluate(() => OBR.open({ trigger: 'auto' }));
   await expect.poll(() => page.evaluate(() => OBR._opensCompleted || 0)).toBe(1);
-  await seedSettings(page, { siteRules: [{ match: 'localhost', mode: 'text', auto: false }] });
-  await page.evaluate(() => OBR.close());
-  await expectNoAutoChip(page);
+  await page.keyboard.press('Escape');
+  await expectNoChip(page, 'obr-host');
 });
 
-// Someone who read it wanted it: no Stop chip after every article on a site read daily.
-test('closing an auto-open after a page turn shows no chip', async ({ page }) => {
-  await gotoFixture(page, 'article.html');
-  await seedSettings(page, AUTO_TEXT);
+test('closing the reader takes down the chip auto-open put over it', async ({ page }) => {
+  await gotoFixture(page, 'forum-topic.html');
   await injectAll(page);
-  await page.evaluate(() => OBR.open({ trigger: 'auto' }));
-  await expect.poll(() => readState(page).then((s) => s.indicator)).toContain('pages');
-  const before = (await readState(page)).indicator;
-  await page.keyboard.press('ArrowRight');
-  await expect.poll(() => readState(page).then((s) => s.indicator)).not.toBe(before);
-  await page.evaluate(() => OBR.close());
-  await expectNoAutoChip(page);
+  await page.evaluate(() => OBR.open());
+  await expect.poll(() => page.evaluate(() => OBR._opensCompleted || 0)).toBe(1);
+  // Auto-open switched on while reading: the sentinel confirms it over the open reader.
+  await seedSettings(page, AUTO_TEXT);
+  await page.evaluate(() => { OBR._justEnabled = true; });
+  await injectSentinel(page);
+  expect((await waitSentinelDone(page)).outcome).toBe('overlay-open');
+  await expect(page.locator('#obr-auto-chip-host')).toContainText('Auto-open is on for localhost');
+  await page.keyboard.press('Escape');
+  await expectNoChip(page, 'obr-host');
 });
 
-// Choosing the content is reading it too, and a rating ask due at that close is not crowded.
-test('closing an auto-open after choosing its content shows no chip, and the rating ask may come', async ({ page }) => {
+test('closing an auto-opened image mode takes its chip with it', async ({ page }) => {
+  await gotoFixture(page, 'illustrated-article.html');
+  await seedSettings(page, AUTO_IMAGES);
+  await injectAll(page);
+  await page.evaluate(() => OBR.openGallery({ trigger: 'auto' }));
+  await expect(page.locator('#obr-auto-chip-host')).toContainText('Opened automatically');
+  await page.keyboard.press('Escape');
+  await expectNoChip(page, 'obr-gallery-host');
+});
+
+// Choosing the content is reading it.
+test('closing an auto-open after choosing its content may bring the rating ask', async ({ page }) => {
   await gotoFixture(page, 'article.html');
   await seedSettings(page, AUTO_TEXT);
-  await page.evaluate(() => new Promise((res) => chrome.storage.sync.set({ obr_engage: {} }, () =>
-    chrome.storage.local.set({ obr_usage: { opens: 6, days: 3, lastDay: '2020-01-01' } }, res))));
+  await makeAskDue(page);
   await injectAll(page);
   await page.evaluate(() => OBR.savePick(OBR.normalizeHost(location.href), 'article'));
   await page.evaluate(() => OBR.open({ trigger: 'auto' }));
@@ -766,22 +1100,18 @@ test('closing an auto-open after choosing its content shows no chip, and the rat
   await expect.poll(() => readStatus(page).then((st) => st.acts)).toEqual(['stop-auto']);
   await page.evaluate(() => OBR.close());
   await expect.poll(() => page.evaluate(() => !!document.getElementById('obr-engage-chip-host'))).toBe(true);
-  await expectNoAutoChip(page);
+  expect(await page.evaluate(() => !!document.getElementById('obr-auto-chip-host'))).toBe(false);
 });
 
-function autoChip(page) {
-  return page.evaluate(() => {
-    const h = document.getElementById('obr-auto-chip-host');
-    return h ? { text: h.shadowRoot.textContent, stop: !!h.shadowRoot.querySelector('.stop') } : null;
-  });
-}
+const makeAskDue = (page) => page.evaluate(() => new Promise((res) => chrome.storage.sync.set({ obr_engage: {} }, () =>
+  chrome.storage.local.set({ obr_usage: { opens: 6, days: 3, lastDay: '2020-01-01' } }, res))));
 
-// The chip arrives after a storage read, so its absence is only seen after a wait: the reader
+// A chip can arrive after a storage read, so its absence is only seen after a wait: the mode
 // is closed (the landmark), then a wrongly shown chip gets time to land.
-async function expectNoAutoChip(page) {
-  expect(await page.evaluate(() => document.getElementById('obr-host').style.display)).toBe('none');
+async function expectNoChip(page, host) {
+  expect(await page.evaluate((id) => document.getElementById(id).style.display, host)).toBe('none');
   await page.waitForTimeout(300);
-  expect(await autoChip(page)).toBe(null);
+  expect(await page.evaluate(() => ['obr-auto-chip-host', 'obr-engage-chip-host'].filter((id) => document.getElementById(id)))).toEqual([]);
 }
 
 // The chip's Stop RELAYS to the service worker instead of clearing the flag in-page: a content
@@ -807,9 +1137,6 @@ test('the status pill Stop relays to the service worker (which owns clear + rele
   expect(Object.keys(relay)).toEqual(['type']);
   // A Stop that has run is not offered again (a second press could only answer "nothing to stop").
   await expect.poll(() => readStatus(page).then((st) => st.acts)).not.toContain('stop-auto');
-  // Nor on the page after the close.
-  await page.evaluate(() => OBR.close());
-  await expectNoAutoChip(page);
 });
 
 test('Stop reports a failed save and can retry when another control already stopped auto-open', async ({ page }) => {
@@ -833,8 +1160,6 @@ test('Stop reports a failed save and can retry when another control already stop
   await clickStatusAction(page, 'stop-auto');
   await expect.poll(() => readStatus(page).then((st) => st.acts)).not.toContain('stop-auto');
   expect((await readStatus(page)).label).not.toBe("Couldn't save — try again");
-  await page.evaluate(() => OBR.close());
-  await expectNoAutoChip(page);
 });
 
 for (const [open, host] of [['open', '#obr-host'], ['openGallery', '#obr-gallery-host']]) {
@@ -966,7 +1291,7 @@ for (const outcome of ['failure', 'success', 'dismissed', 'replaced']) {
       chrome.runtime.sendMessage = (message, callback) => {
         if (message.type === 'obr-stop-auto') window.finishStop = callback;
       };
-      OBR._showAutoChip('closed', 'localhost');
+      OBR._showAutoChip('opened');
     });
     await page.clock.fastForward(5500);
     const chip = page.locator('#obr-auto-chip-host');

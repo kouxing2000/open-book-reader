@@ -204,6 +204,8 @@
   "autoChipStop": { "message": "Auf dieser Website nicht mehr automatisch öffnen" },
   "autoChipStopped": { "message": "Automatisches Öffnen für diese Website deaktiviert" },
   "autoChipEnabled": { "message": "Automatisches Öffnen für $HOST$ ist aktiv — Inhaltsseiten öffnen sich von selbst", "placeholders": { "host": { "content": "$1" } } },
+  "autoChipSkipped": { "message": "Nicht automatisch geöffnet: Das sieht weder nach einem Artikel noch nach einer Bilderseite aus." },
+  "autoChipOpenAnyway": { "message": "Trotzdem öffnen" },
   "autoChipDismiss": { "message": "Schließen" },
 
   "colophonTheEnd": { "message": "— Ende —" },
@@ -241,6 +243,7 @@
 
   "actionTitle": { "message": "Open Book — Lesemodus (Alt+B)" },
   "actionCannotRunHere": { "message": "Open Book Reader kann auf dieser Seite nicht laufen – der Browser blockiert hier Erweiterungen. Probiere es auf einer Artikelseite." },
+  "actionSkipped": { "message": "Nicht automatisch geöffnet: Das sieht weder nach einem Artikel noch nach einer Bilderseite aus. Klicke, um die Seite trotzdem zu öffnen." },
   "actionReloadNeeded": { "message": "Lade diese Seite neu, um Open Book Reader zu verwenden – die Erweiterung wurde aktualisiert, während dieser Tab offen war." },
   "noticeReload": { "message": "Open Book Reader wurde aktualisiert. Lade diese Seite neu, um es hier zu verwenden." },
   "noticeReloadBtn": { "message": "Seite neu laden" },

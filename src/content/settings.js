@@ -558,11 +558,13 @@
                            // Only the toolbar icon auto-picks; Alt+B / Alt+Shift+B stay explicit.
     autoTextMinWords: 200, // ...but a real article still wins: if the page has >= this
                            // many words in substantial prose blocks (see OBR._proseStats —
-                           // live-DOM, not Readability), open the
+                           // live-DOM, not Readability) or in one
+                           // long stretch of text (OBR._textRun), open the
                            // reader even when image-heavy (so a figure-rich long read
                            // isn't dumped into the gallery). 0 = decide by image count alone.
     autoAnchorWords: 80,   // auto-open (sentinel) text gate: besides the total-words bar,
-                           // at least ONE single prose block must carry this many words.
+                           // at least ONE single prose block must carry this many words
+                           // (or one element a long stretch of text: OBR._textRun).
                            // A forum index can accumulate 200 words of long topic titles,
                            // but only a real post has one substantial paragraph. Not
                            // surfaced in the options UI (MVP) — documented here.
@@ -1666,7 +1668,10 @@
   // one position. Only the fingerprint is stored, never the query text: a query can carry a
   // session or sign-in token, and the map only ever looks a key up. A page with no query, or
   // tags only, keys as plain origin + pathname: positions already saved on users' devices sit
-  // under that form, so it must not change. With no key (the catch) no position is stored.
+  // under that form, so it must not change. A hash that is a path (hashPath) picks the page too
+  // and adds `#~` + its fingerprint, for the same reason; a bare `#/` is the site's front page and
+  // adds nothing. With no key (the catch) no position is stored.
+  const hashPath = (l) => (/^#!?\//.test(l.hash) ? l.hash : '');
   OBR.positionKey = function (loc) {
     const l = loc || (typeof location !== 'undefined' ? location : null);
     if (!l) return '';
@@ -1675,7 +1680,8 @@
       for (const k of [...params.keys()]) if (TRACKING_PARAM.test(k)) params.delete(k);
       params.sort();
       const q = params.toString();
-      return l.origin + l.pathname + (q ? '?~' + OBR.fingerprint(q) : '');
+      const h = hashPath(l).replace(/^#!?\/$/, '');
+      return l.origin + l.pathname + (q ? '?~' + OBR.fingerprint(q) : '') + (h ? '#~' + OBR.fingerprint(h) : '');
     } catch (e) { return ''; }
   };
 
@@ -2194,6 +2200,41 @@
     return { words, maxBlock, maxEl };
   };
 
+  /* The longest stretch of running text on the page, in words: what one element holds directly, as bare
+   * text or as the paragraphs and plain <div>s right inside it, links left out. It sees the articles
+   * _proseStats is blind to: a novel of one-line paragraphs, text split by <br>, a <div> or a table
+   * cell for a paragraph. On a list page each item keeps its text in a box of its own, so no element
+   * holds much: over the pages surveyed (docs/auto-open-spec.md §4 step 3) no list that stays closed
+   * comes near RUN_WORDS.
+   * <pre> is left out: code, logs and data are long too. So is what the page does not show, a
+   * closed <details> included: a picture category can carry its description in every language, all but
+   * one hidden. */
+  OBR.RUN_WORDS = 400;
+  const RUN_BLOCK = 'p, div, li, ul, ol, dl, table, blockquote, section, article, aside, nav, header, footer, main, form, figure, pre, h1, h2, h3, h4, h5, h6';
+  const RUN_SKIP = /^(A|SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SELECT|TEXTAREA|BUTTON|LABEL|DATALIST|SVG)$/i;
+  // On the page for the eye. display: contents has no box of its own, so its parent answers for it.
+  // The boxes alone (Chrome before 105) miss visibility: hidden and a closed <details>.
+  const drawn = (el) => (getComputedStyle(el).display === 'contents' ? !!el.parentElement && drawn(el.parentElement)
+    : el.checkVisibility ? el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true }) : el.getClientRects().length > 0);
+  OBR._textRun = function () {
+    const own = (el) => [...el.childNodes].reduce((s, n) => s + (n.nodeType === 3 ? n.data + ' '
+      : n.nodeType === 1 && !RUN_SKIP.test(n.tagName) && !n.matches(RUN_BLOCK) && drawn(n) ? own(n) + ' ' : ''), '');
+    const held = new Map();
+    const add = (el, w) => held.set(el, (held.get(el) || 0) + w);
+    document.querySelectorAll('body, main, section, article, div, td, p, blockquote').forEach((el) => {
+      if (el.closest('a, nav, footer, aside')) return;
+      const w = OBR._countWords(own(el));
+      if (!w || !drawn(el)) return;
+      add(el, w);
+      if (el.matches('body, td') || el.querySelector(RUN_BLOCK)) return;
+      const linked = [...el.querySelectorAll('a')].reduce((n, a) => n + OBR._countWords(a.textContent), 0);
+      if (linked <= w) add(el.parentElement, w); // a piece of its parent's text
+    });
+    let run = 0;
+    held.forEach((w) => { run = Math.max(run, w); });
+    return run;
+  };
+
   // A typed font value as CSS will take it — one family or a comma list, quoted or not —
   // or '' when CSS would reject it. Assigning a rejected value to style.fontFamily is a
   // silent no-op that KEEPS the previous font, so every stored font value goes through
@@ -2290,8 +2331,10 @@
   // put every topic on one pathname — an Esc keyed on pathname alone would silence the
   // whole forum. The set is in-memory (page-session lifetime), so it keeps the whole query as
   // text; OBR.positionKey, whose key is stored, keeps only a fingerprint of it.
+  // A hash that is a path (#/post/7, #!/post/7) is the page on a site that routes by it, so it is
+  // part of the key. Any other hash is a place on the page, and a scroll-spy rewrites it all the time.
   OBR._autoPageKey = function (loc = location) {
-    try { return loc.origin + loc.pathname + loc.search; }
+    try { return loc.origin + loc.pathname + loc.search + hashPath(loc); }
     catch (e) { return (globalThis.location && location.href) || ''; }
   };
   OBR._autoOpenCurrent = (key) =>
@@ -2331,9 +2374,10 @@
   // Transient auto-open status chip, in its OWN tiny shadow host so it rides above
   // either engine's overlay — and can exist with no engine at all (the enable-time
   // confirmation, §3.1 of docs/auto-open-spec.md). kind: 'opened' (auto-opened; carries
-  // the Stop button) | 'closed' (the user closed an auto-opened reader without stopping it;
-  // names the site and carries the Stop) | 'enabled' (auto-open armed but this page did not open) |
-  // 'stopped' (feedback after Stop). Best-effort UI: never throws into an open().
+  // the Stop button) | 'enabled' (auto-open armed but this page did not open) | 'skipped' (the first
+  // page of a site that auto-open left closed; carries Open anyway) | 'stopped'
+  // (feedback after Stop). Closing either mode takes it down: no chip about reading mode stays on
+  // a page that no longer shows it. Best-effort UI: never throws into an open().
   // Shared bottom-chip shell (the auto-open chip and the engagement chip must look like
   // one family — same position, same skin).
   const CHIP_CSS = `
@@ -2356,10 +2400,11 @@
       background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.3);
       border-radius: 7px; padding: 5px 9px; }`;
 
-  let chipTimer = null;
-  // Takes the chip down, if one is up. The reader calls it on open: the chip rides above every
-  // overlay, so one left from the last close would sit on the text.
-  OBR._hideAutoChip = function () {
+  let chipTimer = null, chipKind = '';
+  // Takes the chip down, if one is up (`only`: if it is of that kind). Both modes call it on open too:
+  // the chip rides above every overlay, so one the page still shows would sit on the text.
+  OBR._hideAutoChip = function (only) {
+    if (only && only !== chipKind) return;
     clearTimeout(chipTimer);
     const prev = document.getElementById('obr-auto-chip-host');
     if (prev) prev.remove();
@@ -2367,6 +2412,7 @@
   OBR._showAutoChip = function (kind, host) {
     try {
       OBR._hideAutoChip();
+      chipKind = kind;
       const made = OBR.makeShadowHost('obr-auto-chip-host');
       const el = made.host, root = made.root;
       OBR.adoptStyles(root, CHIP_CSS);
@@ -2375,9 +2421,9 @@
       const msg = document.createElement('span');
       msg.className = 'msg';
       const gone = () => { clearTimeout(chipTimer); el.remove(); };
-      const withStop = kind === 'opened' || kind === 'closed';
+      const withStop = kind === 'opened';
       if (withStop) {
-        msg.textContent = kind === 'opened' ? OBR.t('autoChipOpened') : OBR.t('autoChipEnabled', [host || '']);
+        msg.textContent = OBR.t('autoChipOpened');
         const stop = document.createElement('button');
         stop.className = 'stop';
         stop.textContent = OBR.t('autoChipStop');
@@ -2394,6 +2440,13 @@
           });
         });
         chip.append(msg, stop);
+      } else if (kind === 'skipped') {
+        msg.textContent = OBR.t('autoChipSkipped');
+        const go = document.createElement('button');
+        go.className = 'stop';
+        go.textContent = OBR.t('autoChipOpenAnyway');
+        go.addEventListener('click', () => { gone(); OBR.sendSW({ type: 'obr-open-skipped', pageKey: OBR._autoPageKey() }); });
+        chip.append(msg, go);
       } else {
         msg.textContent = kind === 'stopped'
           ? OBR.t('autoChipStopped')

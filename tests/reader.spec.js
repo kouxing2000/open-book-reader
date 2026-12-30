@@ -1495,6 +1495,31 @@ test('the position key keeps the query that picks the page and drops campaign ta
   expect(await key('https://ex.test/search?utm_source=n&q=' + 'x'.repeat(5000))).toBe(long);
 });
 
+test('on a site routed by #/ each article keeps its own place', async ({ page }) => {
+  const key = (u) => page.evaluate((u) => globalThis.OBR.positionKey(new URL(u)), u);
+  const post = await key('https://ex.test/app#/post/secret-7');
+  expect(post).toMatch(/^https:\/\/ex\.test\/app#~[0-9a-z]{1,7}$/); // never the text: it can carry a token
+  expect(await key('https://ex.test/app#/post/8')).not.toBe(post);
+  expect(await key('https://ex.test/app#!/post/8')).not.toBe(await key('https://ex.test/app'));
+  expect(await key('https://ex.test/app?x=1#/post/8')).toMatch(/^https:\/\/ex\.test\/app\?~[0-9a-z]{1,7}#~[0-9a-z]{1,7}$/);
+  // The front page, and a hash that is a place on the page, stay under the plain address.
+  for (const h of ['#/', '#!/', '#comments', '#a/b']) expect(await key('https://ex.test/app' + h)).toBe('https://ex.test/app');
+
+  const spread = () => page.evaluate(() => OBR._diagReader().spread);
+  const at = async (hash) => {
+    await page.evaluate((h) => { location.hash = h; window.scrollTo(0, 0); }, hash);
+    await openReader(page);
+    return spread();
+  };
+  expect(await at('#/post/1')).toBe(0);
+  for (let i = 0; i < 2; i++) { await page.keyboard.press('ArrowRight'); await page.waitForTimeout(500); }
+  const left = await spread();
+  expect(left).toBeGreaterThan(0);
+  const next = async (hash) => { await page.evaluate(() => OBR.close()); await page.waitForTimeout(300); return at(hash); };
+  expect(await next('#/post/2')).toBe(0);
+  expect(await next('#/post/1')).toBe(left);
+});
+
 test('the position key holds its rules over generated addresses', async ({ page }) => {
   // Seeded, so a failure reproduces. Each case: distinct routing parameters with values that
   // need escaping, campaign tags spliced in, all in a shuffled order.

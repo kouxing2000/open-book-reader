@@ -204,6 +204,8 @@
   "autoChipStop": { "message": "Bu sitede otomatik açmayı durdur" },
   "autoChipStopped": { "message": "Bu site için otomatik açma kapatıldı" },
   "autoChipEnabled": { "message": "$HOST$ için otomatik açma etkin — içerik sayfaları kendiliğinden açılacak", "placeholders": { "host": { "content": "$1" } } },
+  "autoChipSkipped": { "message": "Otomatik açılmadı: bu, bir makaleye ya da resim sayfasına benzemiyor." },
+  "autoChipOpenAnyway": { "message": "Yine de aç" },
   "autoChipDismiss": { "message": "Kapat" },
 
   "colophonTheEnd": { "message": "— Son —" },
@@ -241,6 +243,7 @@
 
   "actionTitle": { "message": "Open Book — Okuyucu Görünümü (Alt+B)" },
   "actionCannotRunHere": { "message": "Open Book Reader bu sayfada çalışamaz — tarayıcı burada uzantıları engelliyor. Bir makale sayfasında deneyin." },
+  "actionSkipped": { "message": "Otomatik açılmadı: bu, bir makaleye ya da resim sayfasına benzemiyor. Yine de açmak için tıklayın." },
   "actionReloadNeeded": { "message": "Open Book Reader'ı kullanmak için bu sayfayı yeniden yükleyin — bu sekme açıkken uzantı güncellendi." },
   "noticeReload": { "message": "Open Book Reader güncellendi. Burada kullanmak için bu sayfayı yeniden yükleyin." },
   "noticeReloadBtn": { "message": "Sayfayı yeniden yükle" },
