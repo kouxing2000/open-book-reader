@@ -132,7 +132,8 @@ Non-goals (explicitly rejected or deferred)
   guard and the sentinel's overlay-open check make a second open of the same view a no-op. A
   site whose rule already exists keeps its mode: where that picks the gallery, the hand-off
   (text) and the sentinel (gallery) each close the other's view, so whichever opens last wins
-  on the shared article, and later visits auto-open galleries.
+  on the shared article (a gallery opened while the hand-off still waits for the text ends that
+  wait), and later visits auto-open galleries.
 - **Options page**: the site-rules table gains an `Auto` checkbox per rule (and on the
   add-rule row). Checking it calls `chrome.permissions.request` directly (extension page +
   click = valid gesture); a denied prompt reverts the checkbox. This is where **path-scoped**
@@ -198,6 +199,18 @@ extension. So when the last look leaves a page closed under Smart pick (`tellClo
 Why not a note on every closed page: on a survey of public pages, 11 of the 18 that would have shown one
 were lists, which people pass through all the time. Why not only on pages with one big picture or video:
 that test found 4 of 10 such pages, and fired on 3 of 19 lists.
+
+### 3.4 A page still being looked at says so
+A page the first look does not open is looked at for up to 5s more, and those seconds with nothing on
+screen read as a dead extension. So from the first look that opens nothing (`tellLooking` in
+`sentinel.js`) a message at the bottom says "Open Book is checking this page…", with a bar that is full at
+the last look, **Open now** (a click on the icon) and a ✕ that keeps this page closed, as closing a mode
+does (§3.2). It makes no promise to open: under Smart pick a list page goes through it each time and stays
+closed (product decision: shown on every such page, unlike the note of §3.3). A page that opens at the first
+look shows none, nor does one that a text box in use keeps closed (a Reader or Gallery rule, §4 step 1). It
+goes while the tab is hidden, as the looks do, and is back with the time that is left. An open takes it down; a last look that opens nothing
+takes it down or puts the note of §3.3 in its place. A shared link's own message
+(`docs/engagement.md`) wins over both, because that wait does end in an open.
 
 ## 4. Trigger decision (the ladder)
 
@@ -408,8 +421,8 @@ over all auto rules, filtered by `permissions.contains` per pattern.
 It loads settings, runs the ladder (§4), and on a pass sends `obr-auto-open
 { mode: 'text'|'images' }` (mode already resolved — `auto` rules resolve in the sentinel).
 It never touches the page DOM beyond reading it — with one exception: the auto-open chip, a small
-self-removing shadow-DOM toast. It confirms the enable gesture (§3.1), and is the note on the first page
-of a site that stays closed (§3.3).
+self-removing shadow-DOM toast. It confirms the enable gesture (§3.1), is the note on the first page
+of a site that stays closed (§3.3), and says that a page is still being looked at (§3.4).
 
 Registered content scripts and `chrome.scripting.executeScript` share the extension's ONE
 isolated world per frame, so the sentinel and the injected engine share `globalThis.OBR` —

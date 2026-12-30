@@ -12,8 +12,8 @@
  * user's own choice and opens on every page it matches; only Smart pick judges the page,
  * and there every ambiguity resolves toward NOT opening — a miss costs one manual click,
  * a wrong open costs trust.
- * It only READS the page; the one thing it ever adds is the enable-time confirmation
- * chip (its own shadow host, via OBR._showAutoChip).
+ * It only READS the page; the one thing it ever adds is a message at the bottom (its own shadow
+ * host, via OBR._showAutoChip): still looking, left closed, or auto-open just switched on.
  */
 (function () {
   const OBR = (globalThis.OBR = globalThis.OBR || {});
@@ -25,8 +25,8 @@
   OBR._autoSuppressed = OBR._autoSuppressed || new Set();
 
   // Probe schedule (ms after arm): forum posts and SPA content render late, so retry a
-  // few times — Smart pick re-runs veto then gate on every probe — then give up quietly
-  // (no badge, no toast). Overridable before injection for tests (OBR._sentinelDelays).
+  // few times — Smart pick re-runs veto then gate on every probe — then give up (tellClosed
+  // says so). Overridable before injection for tests (OBR._sentinelDelays).
   const DELAYS = OBR._sentinelDelays || [0, 1000, 2500, 5000];
 
   // Exact schema.org @type strings. A top-level list-ish node VETOES the open; a
@@ -145,7 +145,7 @@
   function whyClosed(outcome) {
     if (OBR._ctxDead()) return 'the extension was reloaded or updated since this page loaded; refresh the page';
     switch (outcome) {
-      case 'suppressed': return 'you closed reading mode on this page; a refresh allows it again';
+      case 'suppressed': return 'you closed reading mode, or the message about it, on this page; a refresh allows it again';
       case 'overlay-open': return 'reading or image mode is already open';
       case 'no-rule': return 'no auto-open rule matches this address';
       case 'typing': return 'a text box has the focus';
@@ -158,27 +158,6 @@
   function hostVisible(id) {
     const h = document.getElementById(id);
     return !!h && getComputedStyle(h).display !== 'none';
-  }
-
-  // Focus sits where the user types: a text field or an editor. Shadow roots are followed to
-  // the element that holds focus, and a same-origin frame is looked into (old forum reply boxes
-  // are iframe editors: a contenteditable body or a designMode document). A cross-origin frame
-  // cannot be looked into, and the frames that take focus on load there are ads and consent
-  // boxes, so it does not count: it must not keep the page closed.
-  function typingFocus(doc = document) {
-    let el = doc.activeElement;
-    while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
-    if (!el) return false;
-    if (el.isContentEditable) return true;
-    if (el === doc.body || el === doc.documentElement) return false;
-    const tag = el.tagName;
-    if (tag === 'IFRAME' || tag === 'FRAME') {
-      let inner = null;
-      try { inner = el.contentDocument; } catch (e) { /* cross-origin */ }
-      return !!inner && typingFocus(inner);
-    }
-    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-    return tag === 'INPUT' && !/^(button|submit|reset|checkbox|radio|range|color|file|image|hidden)$/i.test(el.type || '');
   }
 
   // One full ladder pass. Returns { mode } on a pass; otherwise a string outcome —
@@ -235,7 +214,7 @@
     // pages, print or change the theme), or cover the editor they are typing in. Earlier probes
     // retry; on the last one it is final.
     if (!smart) {
-      if (typingFocus()) return 'typing';
+      if (OBR._typingFocus()) return 'typing';
       const ready = look();
       return isFinal || ready.images || ready.article ? { mode: rule.mode } : 'gate';
     }
@@ -261,6 +240,7 @@
       if (globalThis.chrome && chrome.runtime && chrome.runtime.sendMessage) {
         chrome.runtime.sendMessage({ type: 'obr-auto-open', mode, pageKey: OBR._autoPageKey() }, (reply) => {
           const err = chrome.runtime.lastError;
+          if (err || (reply && !reply.ok)) stopTelling();
           if (err || (reply && !reply.ok)) say(' refused by the extension: ' + (err ? err.message : reply.why || 'no reason given'));
         });
       }
@@ -275,7 +255,8 @@
       say(`: ${location.host}${location.pathname} stays closed, ${whyClosed(outcome)}. `
         + `Last look (${state.probesDone} of ${DELAYS.length}) ${(performance.now() / 1000).toFixed(1)}s after the page began to load.`);
     }
-    tellClosed(outcome, !justEnabled);
+    const token = armToken;
+    tellClosed(outcome, !justEnabled).then(() => { if (outcome !== 'opened' && token === armToken) stopTelling(); });
     if (justEnabled) {
       // The user just enabled auto-open from this page and it did not open (a list page
       // under Smart pick, or a text box in focus at the last probe): confirm the switch
@@ -286,6 +267,20 @@
         try { OBR._showAutoChip('enabled', OBR.normalizeHost(location.href)); } catch (e) { /* */ }
       }
     }
+  }
+
+  // While there are looks left the page says so, or those seconds read as a broken extension. An open
+  // takes the message down, and so does a last look that opens nothing.
+  let telling = false;
+  async function tellLooking(token, ms) {
+    if (telling || OBR._ctxDead()) return;
+    telling = true;
+    await OBR.uiLanguageOnce();
+    if (telling && !state.done && token === armToken && !hostVisible('obr-host') && !hostVisible('obr-gallery-host')) OBR._showAutoChip('checking', ms);
+  }
+  function stopTelling() {
+    telling = false;
+    OBR._hideAutoChip('checking');
   }
 
   // A page left closed for want of an article or pictures says so, or auto-open reads as broken: a grey
@@ -299,14 +294,16 @@
     if (OBR._ctxDead()) return; // the line above says to refresh; nobody is there to mark the icon
     marked = true;
     const token = armToken;
-    const reply = await markIcon(mayNote && outcome !== 'vetoed');
+    const shared = OBR._chipUp() === 'waiting'; // a shared link is about to open this page: no note
+    const reply = await markIcon(mayNote && outcome !== 'vetoed' && !shared);
     if (!reply || !reply.ok) return say(': could not mark the toolbar icon, ' + (reply ? reply.why : 'the extension did not answer; refresh the page'));
     if (reply.first) {
       await OBR.uiLanguageOnce();
-      if (token !== armToken || hostVisible('obr-host') || hostVisible('obr-gallery-host')) return;
+      if (token !== armToken || hostVisible('obr-host') || hostVisible('obr-gallery-host') || OBR._diagReader?.().opening) return;
       OBR._showAutoChip('skipped');
     }
     say(': grey mark on the toolbar icon' + (reply.first ? ', and a note at the bottom of the page for 5s'
+      : shared ? '; no note, a shared link is about to open this page'
       : outcome === 'vetoed' ? '; no note on a page that declares itself a list'
         : mayNote ? '; no note, this site already had one since the browser or the extension started' : ', beside the message that auto-open is on'));
   }
@@ -336,8 +333,11 @@
   // `from` is the first look still to take, `last` what stands if none is left.
   async function runSchedule(token, from = 0, last = 'gave-up') {
     for (let i = from; i < DELAYS.length; i++) {
+      // Someone typing knows what they are doing here, and nothing will open over it.
+      if (last === 'typing') stopTelling(); else if (i) tellLooking(token, DELAYS[DELAYS.length - 1] - DELAYS[i - 1]);
       await wait(DELAYS[i] - (DELAYS[i - 1] || 0));
       if (token !== armToken) return;
+      if (document.hidden) stopTelling(); // the looks pause here and its bar would not
       await whenVisible();
       if (token !== armToken) return;
       let res;
@@ -371,6 +371,7 @@
     if (OBR._justEnabled) { justEnabled = true; OBR._justEnabled = false; } // set ahead of injection by the enable flow
     armToken++;
     unmark(); // an app-style page moved to another address, which Chrome does not count as leaving
+    stopTelling();
     state.armCount++;
     state.armedUrl = location.href;      // full href, for debug visibility in the SW console
     state.armedKey = OBR._autoPageKey(); // the re-arm comparison key

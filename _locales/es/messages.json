@@ -206,6 +206,9 @@
   "autoChipEnabled": { "message": "La apertura automática está activada en $HOST$ — las páginas de contenido se abrirán solas", "placeholders": { "host": { "content": "$1" } } },
   "autoChipSkipped": { "message": "No se abrió automáticamente: no parece un artículo ni una página de imágenes." },
   "autoChipOpenAnyway": { "message": "Abrir de todos modos" },
+  "autoChipWaiting": { "message": "El modo lectura se abrirá cuando el artículo esté listo…" },
+  "autoChipChecking": { "message": "Open Book está revisando esta página…" },
+  "autoChipOpenNow": { "message": "Abrir ahora" },
   "autoChipDismiss": { "message": "Cerrar" },
 
   "colophonTheEnd": { "message": "— Fin —" },

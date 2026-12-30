@@ -208,6 +208,9 @@
   "autoChipEnabled": { "message": "Auto-open is on for $HOST$ — content pages will open by themselves", "placeholders": { "host": { "content": "$1" } } },
   "autoChipSkipped": { "message": "Not opened automatically: this doesn't look like an article or a picture page." },
   "autoChipOpenAnyway": { "message": "Open anyway" },
+  "autoChipWaiting": { "message": "Reading mode opens when the article is ready…" },
+  "autoChipChecking": { "message": "Open Book is checking this page…" },
+  "autoChipOpenNow": { "message": "Open now" },
   "autoChipDismiss": { "message": "Dismiss" },
 
   "colophonTheEnd": { "message": "— The End —" },

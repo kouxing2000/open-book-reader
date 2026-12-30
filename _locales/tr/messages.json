@@ -206,6 +206,9 @@
   "autoChipEnabled": { "message": "$HOST$ için otomatik açma etkin — içerik sayfaları kendiliğinden açılacak", "placeholders": { "host": { "content": "$1" } } },
   "autoChipSkipped": { "message": "Otomatik açılmadı: bu, bir makaleye ya da resim sayfasına benzemiyor." },
   "autoChipOpenAnyway": { "message": "Yine de aç" },
+  "autoChipWaiting": { "message": "Makale hazır olunca okuma modu açılacak…" },
+  "autoChipChecking": { "message": "Open Book bu sayfayı kontrol ediyor…" },
+  "autoChipOpenNow": { "message": "Şimdi aç" },
   "autoChipDismiss": { "message": "Kapat" },
 
   "colophonTheEnd": { "message": "— Son —" },

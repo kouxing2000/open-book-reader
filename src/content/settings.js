@@ -268,7 +268,9 @@
    * site/read.html, which shows a friend without Open Book how to get it and a friend with it
    * how to open the article in it. The address and title ride after '#', which a browser
    * never sends to a server, so the site learns nothing of what is shared. Tracking tags and
-   * the page's own #fragment are dropped: they are the sharer's click trail, not the article. */
+   * the page's own #fragment are dropped: they are the sharer's click trail, not the article.
+   * A fragment that is a path (hashPath: #/post/7) IS the article's address, so it stays, less
+   * its own tags. */
   OBR.READ_URL = OBR.SITE_URL + 'read';
   // Campaign tags: also dropped from the reading-position key (OBR.positionKey).
   const TRACKING_PARAM = /^(utm_.*|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|_ga|_gl|source|smid|cmp|ref_src|mibextid)$/i;
@@ -277,9 +279,13 @@
   OBR.shareableArticleUrl = function (href) {
     if (!OBR.canShareArticle(href)) return null;
     const u = new URL(href);
-    u.hash = '';
     const drop = [...u.searchParams.keys()].filter((k) => TRACKING_PARAM.test(k));
     drop.forEach((k) => u.searchParams.delete(k)); // re-serializes the query only when needed
+    // In a route the tags can also follow a bare & or a second #: a mail tool adds them to the end of
+    // the address, whatever is there. Then the separators they leave behind.
+    const route = hashPath(u);
+    const clean = route.replace(/(?<=[?&#])([^=?&#]+)=[^?&#]*(&|(?=[?#])|$)/g, (pair, k) => (TRACKING_PARAM.test(k) ? '' : pair));
+    u.hash = clean === route ? route : clean.replace(/[?&#]+(?=[?#]|$)/g, '');
     return u.href;
   };
   OBR.sharedArticleLink = function (url, title) {
@@ -2235,6 +2241,41 @@
     return run;
   };
 
+  // The words on the page for the eye, whatever their tags, less what is around an article: links,
+  // menus, headers, footers, dialogs. It tells a page that has drawn its article from one still to do so
+  // (reader.js, openWhenReady), not an article from a list.
+  const AROUND = 'a, nav, header, footer, aside, dialog, [role="dialog"], [role="alertdialog"], button, select, textarea, label, script, style, noscript, template, svg';
+  OBR._visibleWords = function () {
+    const walk = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    let n = 0;
+    while (walk.nextNode()) {
+      const el = walk.currentNode.parentElement, w = OBR._countWords(walk.currentNode.data);
+      if (w && el && !el.closest(AROUND) && drawn(el)) n += w;
+    }
+    return n;
+  };
+
+  // Focus sits where the user types: a text field or an editor. Shadow roots are followed to
+  // the element that holds focus, and a same-origin frame is looked into (old forum reply boxes
+  // are iframe editors: a contenteditable body or a designMode document). A cross-origin frame
+  // cannot be looked into, and the frames that take focus on load there are ads and consent
+  // boxes, so it does not count: it must not keep the page closed.
+  OBR._typingFocus = function (doc = document) {
+    let el = doc.activeElement;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    if (el === doc.body || el === doc.documentElement) return false;
+    const tag = el.tagName;
+    if (tag === 'IFRAME' || tag === 'FRAME') {
+      let inner = null;
+      try { inner = el.contentDocument; } catch (e) { /* cross-origin */ }
+      return !!inner && OBR._typingFocus(inner);
+    }
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return tag === 'INPUT' && !/^(button|submit|reset|checkbox|radio|range|color|file|image|hidden)$/i.test(el.type || '');
+  };
+
   // A typed font value as CSS will take it — one family or a comma list, quoted or not —
   // or '' when CSS would reject it. Assigning a rejected value to style.fontFamily is a
   // silent no-op that KEEPS the previous font, so every stored font value goes through
@@ -2376,7 +2417,9 @@
   // confirmation, §3.1 of docs/auto-open-spec.md). kind: 'opened' (auto-opened; carries
   // the Stop button) | 'enabled' (auto-open armed but this page did not open) | 'skipped' (the first
   // page of a site that auto-open left closed; carries Open anyway) | 'stopped'
-  // (feedback after Stop). Closing either mode takes it down: no chip about reading mode stays on
+  // (feedback after Stop) | 'waiting' (a shared link's page still to draw its article: openWhenReady) and
+  // 'checking' (auto-open has looks left on this page), both with Open now and a bar that is full when
+  // the wait is over; `detail` is how long that is, in ms ('enabled': the site's name). Closing either mode takes it down: no chip about reading mode stays on
   // a page that no longer shows it. Best-effort UI: never throws into an open().
   // Shared bottom-chip shell (the auto-open chip and the engagement chip must look like
   // one family — same position, same skin).
@@ -2395,33 +2438,42 @@
     .alt:hover { background: rgba(255,255,255,.26); }
     .x { background: transparent; color: inherit; opacity: .6; padding: 4px 7px; }
     .x:hover { opacity: 1; }
+    .waits { overflow: hidden; }
+    .bar { position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; background: #7c6cff;
+      transform-origin: left; animation: obr-wait linear both; }
+    @keyframes obr-wait { from { transform: scaleX(0); } }
     .obr-share-fallback { display: flex; flex-direction: column; gap: 4px; opacity: .92; }
     .obr-share-field { width: min(560px, 80vw); font: inherit; color: inherit;
       background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.3);
       border-radius: 7px; padding: 5px 9px; }`;
 
-  let chipTimer = null, chipKind = '';
+  let chipTimer = null;
+  // The kind of chip that is up, or ''. It is kept on the chip: opening a mode runs this file again on
+  // the page, and a variable here would start over with the chip still up.
+  OBR._chipUp = () => document.getElementById('obr-auto-chip-host')?.dataset.kind || '';
   // Takes the chip down, if one is up (`only`: if it is of that kind). Both modes call it on open too:
   // the chip rides above every overlay, so one the page still shows would sit on the text.
   OBR._hideAutoChip = function (only) {
-    if (only && only !== chipKind) return;
+    if (only && only !== OBR._chipUp()) return;
     clearTimeout(chipTimer);
     const prev = document.getElementById('obr-auto-chip-host');
     if (prev) prev.remove();
   };
-  OBR._showAutoChip = function (kind, host) {
+  OBR._showAutoChip = function (kind, detail) {
     try {
+      // A shared link's wait ends in an open, so auto-open's own word on the same page would contradict it.
+      if ((kind === 'checking' || kind === 'skipped') && OBR._chipUp() === 'waiting') return;
       OBR._hideAutoChip();
-      chipKind = kind;
       const made = OBR.makeShadowHost('obr-auto-chip-host');
       const el = made.host, root = made.root;
+      el.dataset.kind = kind;
       OBR.adoptStyles(root, CHIP_CSS);
       const chip = document.createElement('div');
       chip.className = 'chip';
       const msg = document.createElement('span');
       msg.className = 'msg';
       const gone = () => { clearTimeout(chipTimer); el.remove(); };
-      const withStop = kind === 'opened';
+      const withStop = kind === 'opened', waits = kind === 'waiting' || kind === 'checking';
       if (withStop) {
         msg.textContent = OBR.t('autoChipOpened');
         const stop = document.createElement('button');
@@ -2440,27 +2492,43 @@
           });
         });
         chip.append(msg, stop);
-      } else if (kind === 'skipped') {
-        msg.textContent = OBR.t('autoChipSkipped');
+      } else if (kind === 'skipped' || waits) {
+        msg.textContent = OBR.t(kind === 'skipped' ? 'autoChipSkipped' : kind === 'waiting' ? 'autoChipWaiting' : 'autoChipChecking');
         const go = document.createElement('button');
         go.className = 'stop';
-        go.textContent = OBR.t('autoChipOpenAnyway');
-        go.addEventListener('click', () => { gone(); OBR.sendSW({ type: 'obr-open-skipped', pageKey: OBR._autoPageKey() }); });
+        go.textContent = OBR.t(waits ? 'autoChipOpenNow' : 'autoChipOpenAnyway');
+        go.addEventListener('click', () => {
+          gone();
+          if (kind === 'waiting') OBR.open({ trigger: 'shared' });
+          else OBR.sendSW({ type: 'obr-open-skipped', pageKey: OBR._autoPageKey() });
+        });
         chip.append(msg, go);
+        if (waits) {
+          const bar = document.createElement('span');
+          bar.className = 'bar';
+          bar.style.animationDuration = detail + 'ms';
+          chip.classList.add('waits');
+          chip.append(bar);
+        }
       } else {
         msg.textContent = kind === 'stopped'
           ? OBR.t('autoChipStopped')
-          : OBR.t('autoChipEnabled', [host || '']);
+          : OBR.t('autoChipEnabled', [detail || '']);
         chip.append(msg);
       }
       const x = document.createElement('button');
       x.className = 'x';
       x.textContent = '✕';
       x.setAttribute('aria-label', OBR.t('autoChipDismiss'));
-      x.addEventListener('click', gone);
+      x.addEventListener('click', () => {
+        gone();
+        if (waits) OBR._autoSuppress(); // no opening by itself on this page: whoever waits looks here
+      });
       chip.append(x);
       root.append(chip);
-      chipTimer = setTimeout(gone, withStop ? 6000 : 5000);
+      // Whoever waits takes its own message down. The spare seconds are for a mode still loading, and an
+      // open that never comes.
+      chipTimer = setTimeout(gone, waits ? detail + 5000 : withStop ? 6000 : 5000);
     } catch (e) { /* chip is best-effort — never break an open over it */ }
   };
 

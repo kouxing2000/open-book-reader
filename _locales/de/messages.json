@@ -206,6 +206,9 @@
   "autoChipEnabled": { "message": "Automatisches Öffnen für $HOST$ ist aktiv — Inhaltsseiten öffnen sich von selbst", "placeholders": { "host": { "content": "$1" } } },
   "autoChipSkipped": { "message": "Nicht automatisch geöffnet: Das sieht weder nach einem Artikel noch nach einer Bilderseite aus." },
   "autoChipOpenAnyway": { "message": "Trotzdem öffnen" },
+  "autoChipWaiting": { "message": "Der Lesemodus öffnet sich, sobald der Artikel da ist…" },
+  "autoChipChecking": { "message": "Open Book prüft diese Seite…" },
+  "autoChipOpenNow": { "message": "Jetzt öffnen" },
   "autoChipDismiss": { "message": "Schließen" },
 
   "colophonTheEnd": { "message": "— Ende —" },

@@ -35,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fixed: on sites with `#/` in their addresses, every article shared one saved place,** so the second one
   opened where you had stopped in the first. Each now keeps its own. Places saved on those sites before
   start over.
+- **Fixed: "Share this article" sent your friend to the front page on sites with `#/` in their addresses.**
+  The link now leads to the article.
+- **Fixed: a shared link could open in reading mode before the article was there,** and stay on "Loading".
+  If you let shared links open straight in reading mode, it now waits for the article, for up to 5 seconds.
+- **You can see that Open Book is waiting.** When a shared link's article is not there yet, or a site you
+  turned auto-open on for has a page that does not open at once, a small message at the bottom shows a
+  progress bar. "Open now" skips the wait, and ✕ leaves the page as it is.
 - **The page's console says why auto-open did not open a page:** how many words, how long a paragraph and how
   many pictures it found, how many it needs, and what you were shown.
 - **Remove what you don't want from an article.** Press ⊘ Remove (or `X`) in reading mode, then click

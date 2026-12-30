@@ -427,9 +427,9 @@ async function runInvoke(tabId, url, mode, opts) {
         let did = 'dispatched';
         try {
           if (trigger) {
-            // A named non-gesture open (a shared link handed over by read.html): open directly,
-            // under its own name so the page does not take it for the auto-open sentinel.
-            if (OBR.open) OBR.open({ trigger: trigger }); else did = 'NO open';
+            // A named non-gesture open (a shared link handed over by read.html): open once the page
+            // shows its text, under its own name so it is not taken for the auto-open sentinel.
+            if (OBR.openWhenReady) OBR.openWhenReady({ trigger: trigger }); else did = 'NO openWhenReady';
           } else if (auto) {
             // Sentinel-triggered: open directly (mode was resolved page-side).
             if (m === 'images') { if (OBR.openGallery) OBR.openGallery({ trigger: 'auto' }); else did = 'NO openGallery'; }
@@ -1515,7 +1515,7 @@ for (const event of [chrome.tabs.onUpdated, chrome.tabs.onRemoved]) {
   event.removeListener(noop);
 }
 // The shared article and the page that loaded: same host (www. aside) and path (a trailing
-// slash aside). The scheme may differ (http upgraded to https) and so may the query.
+// slash aside). The scheme may differ (http upgraded to https) and so may the query and the hash.
 function sameArticle(a, b) {
   const key = (u) => u.hostname.replace(/^www\./, '') + u.pathname.replace(/\/+$/, '');
   return key(a) === key(b);

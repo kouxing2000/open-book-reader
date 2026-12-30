@@ -202,7 +202,7 @@ sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js ne
   `chrome.downloads` works and the SW fetches cross-origin via `host_permissions`.
 - `reader.spec.js` — text engine: extraction, Shadow render, pagination, flipping, Home/End, theme,
   font size, progress/resume, page-scroll sync on open/close, close/toggle, settings persistence,
-  the double-injection guard, one story of a page that stacks several, the picture viewer, long pictures cut into strips, collapsible
+  the double-injection guard, a shared link's open waiting for a page that draws its article late, one story of a page that stacks several, the picture viewer, long pictures cut into strips, collapsible
   sections opened with their levels kept, the letter shortcuts, the picker from the keyboard, emphasis and left-bar quotes kept from inline styles, video and audio
   under page turns (inert turn clones, pause on turn/close, fullscreen keys).
 - `remove.spec.js` — ⊘ Remove: what each kind of rule takes out of an article, the menu on the page and its

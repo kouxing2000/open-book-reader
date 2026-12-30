@@ -1475,6 +1475,210 @@ test('a stored reading position keeps no text of the query, only its fingerprint
   expect(keys.join('\n')).not.toContain('thread-alpha-7');
 });
 
+// A shared link opens the reader when the page has loaded; an app-style site draws its article later.
+test.describe('a shared link waits for the article to be there', () => {
+  const LONG = '<p>' + 'late '.repeat(260) + '</p>';
+  // The page as such a site loads it (`shell`, then `article` drawn `ms` later, or at once), and the
+  // hand-off. `then` runs as the wait begins. Playwright's evaluate counts as a click, so whether the
+  // user has touched the page is set by hand. Answers whether the reader is opening already.
+  const share = (page, { ms = 0, article = LONG, shell = 'Loading', used = false, then = '' } = {}) => page.evaluate(({ ms, article, shell, used, then }) => {
+    Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { hasBeenActive: used } });
+    document.body.innerHTML = shell + '<div id="app"></div>';
+    const draw = () => { document.getElementById('app').innerHTML = article; };
+    if (ms) setTimeout(draw, ms); else draw();
+    const t0 = performance.now();
+    window.__waited = 0;
+    OBR.openWhenReady({ trigger: 'shared' }).then(() => { window.__waited = performance.now() - t0; });
+    const now = OBR._diagReader().opening;
+    if (then) new Function(then)();
+    return now;
+  }, { ms, article, shell, used, then });
+  const waited = async (page) => {
+    await expect.poll(() => page.evaluate(() => window.__waited), { timeout: 9000 }).toBeGreaterThan(0);
+    return page.evaluate(() => window.__waited);
+  };
+  const shown = async (page) => { const s = await readState(page); return !s.present || s.hostDisplay === 'none' ? null : s.contentText; };
+  // Drawn by now, so a closed reader is the wait's doing.
+  const drawn = (page) => page.evaluate(() => document.getElementById('app').textContent.includes('late late'));
+
+  for (const [what, article] of [['a long article', LONG], ['a short one', '<p>' + 'late '.repeat(80) + '</p>'],
+    ['a poem', ('<p>' + 'late '.repeat(6) + '</p>').repeat(20)], ['plain text', '<pre>' + 'late '.repeat(300) + '</pre>']]) {
+    test(what + ' already there opens at once', async ({ page }) => {
+      expect(await share(page, { article })).toBe(true);
+      await waited(page);
+      expect(await shown(page)).toContain('late late');
+    });
+  }
+
+  for (const [what, shell] of [['Loading', 'Loading'], ['a cookie notice', '<div>' + 'cookie '.repeat(45) + '</div>'],
+    ['a menu, a dialog and hidden text', '<nav>' + 'menu '.repeat(90) + '</nav><div role="dialog">' + 'consent '.repeat(90) + '</div><div style="display:none">' + 'hidden '.repeat(240) + '</div>']]) {
+    test('an article drawn later opens, not the page that shows ' + what, async ({ page }) => {
+      expect(await share(page, { ms: 1300, shell })).toBe(false);
+      const ms = await waited(page);
+      expect(ms).toBeGreaterThan(1300);
+      expect(ms).toBeLessThan(4500);
+      expect(await shown(page)).toContain('late late');
+    });
+  }
+
+  test('an article drawn in pieces opens whole', async ({ page }) => {
+    await share(page, { ms: 300, then: "for (const ms of [700, 1100, 1500]) setTimeout(() => { document.getElementById('app').insertAdjacentHTML('beforeend', '<p>' + 'more '.repeat(60) + (ms > 1400 ? 'the end' : '') + '</p>'); }, ms)" });
+    await waited(page);
+    expect(await shown(page)).toContain('the end');
+  });
+
+  test('a page with no text to find still opens, after 5s', async ({ page }) => {
+    await share(page, { article: '' });
+    expect(await waited(page)).toBeGreaterThan(4900);
+    expect(await page.evaluate(() => OBR._diagReader().active)).toBe(true);
+  });
+
+  test('reading mode opened and closed by hand meanwhile stays closed', async ({ page }) => {
+    await share(page, { ms: 300, then: 'OBR.open().then(() => { window.__byHand = OBR._diagReader().active; OBR.close(); })' });
+    await waited(page);
+    expect(await page.evaluate(() => window.__byHand)).toBe(true);
+    expect(await shown(page)).toBeNull();
+  });
+
+  test('image mode in use as the page finishes loading, then closed, ends the wait', async ({ page }) => {
+    await gotoFixture(page, 'images.html');
+    await injectAll(page);
+    await page.evaluate(() => OBR.openGallery());
+    expect(await page.evaluate(() => OBR._diagGallery().active)).toBe(true);
+    await share(page, { ms: 800, then: 'setTimeout(() => OBR.closeGallery(), 200)' });
+    await waited(page);
+    await expect.poll(() => drawn(page)).toBe(true);
+    await page.waitForTimeout(1200); // past the look that would have opened it
+    expect(await page.evaluate(() => [OBR._diagReader().active, OBR._diagGallery().active])).toEqual([false, false]);
+  });
+
+  test('a click on the icon that still weighs the pictures is answered first', async ({ page }) => {
+    await injectAll(page);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300"/></svg>';
+    await page.route('**/slow-*.svg', async (route) => {
+      await new Promise((r) => setTimeout(r, 1500)); // no size until past the look that would open the reader
+      await route.fulfill({ contentType: 'image/svg+xml', body: svg });
+    });
+    const shell = Array.from({ length: 12 }, (_, i) => `<img src="/slow-${i}.svg">`).join('');
+    await share(page, { ms: 300, article: '<p>' + 'late '.repeat(90) + '</p>', shell,
+      then: 'setTimeout(() => { OBR._autoToggle().then((mode) => { window.__picked = mode; }); }, 700)' });
+    await waited(page);
+    await expect.poll(() => page.evaluate(() => window.__picked)).toBe('images');
+    expect(await page.evaluate(() => [OBR._diagReader().active, OBR._diagGallery().active])).toEqual([false, true]);
+  });
+
+  const PUSH = "setTimeout(() => history.pushState({}, '', '?p=2'), 100)";
+  test('the user going to another page ends the wait', async ({ page }) => {
+    await share(page, { ms: 300, used: true, then: PUSH });
+    await waited(page);
+    await expect.poll(() => drawn(page)).toBe(true);
+    expect(await shown(page)).toBeNull();
+  });
+
+  for (const [what, then] of [['adding to the history', PUSH], ['jumping to a place on the page', "setTimeout(() => { location.hash = '#comments'; }, 100)"],
+    ['rewriting its address', "setTimeout(() => history.replaceState({}, '', '?p=3'), 100)"]]) {
+    test('the site ' + what + ' as it starts does not end the wait', async ({ page }) => {
+      await share(page, { ms: 300, then });
+      await waited(page);
+      expect(await shown(page)).toContain('late late');
+    });
+  }
+
+  test('a click on the page after the site moved its own address does not end the wait', async ({ page }) => {
+    await share(page, { ms: 1300, then: PUSH + "; setTimeout(() => { navigator.userActivation.hasBeenActive = true; }, 700)" });
+    await waited(page);
+    expect(await shown(page)).toContain('late late');
+  });
+
+  test('typing in a box on the page ends the wait; a box the page focused itself does not', async ({ page }) => {
+    const shell = '<input id="box">', then = "document.getElementById('box').focus()";
+    await share(page, { ms: 300, shell, then, used: true });
+    await waited(page);
+    await expect.poll(() => drawn(page)).toBe(true);
+    expect(await shown(page)).toBeNull();
+    await share(page, { ms: 300, shell, then });
+    await waited(page);
+    expect(await shown(page)).toContain('late late');
+  });
+
+  const chip = (page) => page.evaluate(() => document.getElementById('obr-auto-chip-host')?.shadowRoot.querySelector('.msg').textContent || '');
+  const press = (page, sel) => page.evaluate((sel) => document.getElementById('obr-auto-chip-host').shadowRoot.querySelector(sel).click(), sel);
+  const WAITING = 'Reading mode opens when the article is ready…';
+
+  test('the page says it is waiting, with a bar for the 5s, until the reader opens', async ({ page }) => {
+    await share(page, { ms: 1300 });
+    await expect.poll(() => chip(page)).toBe(WAITING);
+    expect(await page.evaluate(() => document.getElementById('obr-auto-chip-host').shadowRoot.querySelector('.bar').getAnimations()[0].effect.getTiming().duration)).toBe(5000);
+    await waited(page);
+    expect(await shown(page)).toContain('late late');
+    expect(await chip(page)).toBe('');
+  });
+
+  test('an article already there opens with no such message', async ({ page }) => {
+    await page.evaluate(() => { window.__chips = 0; const real = OBR._showAutoChip; OBR._showAutoChip = (...a) => { window.__chips++; real(...a); }; });
+    await share(page);
+    await waited(page);
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => window.__chips)).toBe(0);
+  });
+
+  test('a message whose language loads slowly does not land on the open article', async ({ page }) => {
+    await page.evaluate(() => { const late = new Promise((r) => setTimeout(r, 1800)); OBR.uiLanguageOnce = () => late; });
+    await share(page, { ms: 300 });
+    await waited(page);
+    expect(await shown(page)).toContain('late late');
+    expect(await chip(page)).toBe('');
+  });
+
+  test('Open now does not wait for the rest', async ({ page }) => {
+    await share(page, { article: '<p>' + 'brief '.repeat(30) + '</p>' });
+    await expect.poll(() => chip(page)).toBe(WAITING);
+    await press(page, '.stop');
+    await expect.poll(() => page.evaluate(() => OBR._diagReader().active)).toBe(true);
+    expect(await shown(page)).toContain('brief brief');
+    expect(await waited(page)).toBeLessThan(3000); // the wait itself is over too
+    expect(await page.evaluate(() => OBR._opensCompleted)).toBe(1);
+  });
+
+  test('closing the message keeps the page as it is', async ({ page }) => {
+    await share(page, { ms: 900 });
+    await expect.poll(() => chip(page)).toBe(WAITING);
+    await press(page, '.x');
+    await waited(page);
+    await expect.poll(() => drawn(page)).toBe(true);
+    expect([await chip(page), await shown(page)]).toEqual(['', null]);
+  });
+
+  // Auto-open's message can be closed while the page still loads, before the shared link's first look.
+  test('a page closed that way stays closed, though its article is there by the time it has loaded', async ({ page }) => {
+    await page.evaluate(() => OBR._autoSuppress());
+    await share(page);
+    await waited(page);
+    expect(await drawn(page)).toBe(true);
+    expect(await shown(page)).toBeNull();
+  });
+
+  test('a wait the user ends by typing takes its message down', async ({ page }) => {
+    await share(page, { ms: 3000, shell: '<input id="box">', used: true });
+    await expect.poll(() => chip(page)).toBe(WAITING);
+    await page.evaluate(() => document.getElementById('box').focus());
+    await waited(page);
+    expect(await chip(page)).toBe('');
+  });
+
+  test('a page auto-open had marked as left closed is unmarked once the reader opens', async ({ page }) => {
+    await page.evaluate(() => { window.__sent = []; OBR.sendSW = (msg) => { window.__sent.push(msg); return Promise.resolve(null); }; });
+    await share(page, { ms: 300 });
+    await waited(page);
+    expect(await page.evaluate(() => window.__sent)).toContainEqual({ type: 'obr-auto-skipped', off: true });
+    await page.evaluate(() => { OBR.close(); OBR._autoSuppressed.clear(); window.__sent = []; });
+    await share(page, { article: '' });
+    await expect.poll(() => chip(page)).toBe(WAITING);
+    await press(page, '.stop'); // Open now too
+    await expect.poll(() => page.evaluate(() => window.__sent)).toContainEqual({ type: 'obr-auto-skipped', off: true });
+  });
+});
+
 test('the position key keeps the query that picks the page and drops campaign tags', async ({ page }) => {
   const key = (u) => page.evaluate((u) => globalThis.OBR.positionKey(new URL(u)), u);
   const thread1 = await key('https://news.ycombinator.com/item?id=1');
@@ -5721,6 +5925,21 @@ test.describe('back-cover colophon', () => {
     expect((await shareMenu(page)).actions).toContain('✓ Link copied — paste it to a friend');
   });
 
+  test('on a site routed by #/ the copied link leads to the article, not the front page', async ({ page }) => {
+    await resetEngagement(page);
+    await stubShareSheet(page, 'none');
+    await stubClipboard(page, true);
+    await page.evaluate(() => { location.hash = '#/post/7'; });
+    await openReader(page);
+    await page.keyboard.press('End');
+    await clickShareArticle(page);
+    await clickMenuAction(page, 'Copy link');
+    await expect.poll(() => page.evaluate(() => window.__copied || '')).not.toBe('');
+    const { u } = readLinkParts(await page.evaluate(() => window.__copied));
+    expect(u).toBe(page.url());
+    expect(u).toMatch(/#\/post\/7$/);
+  });
+
   test('Copy link hands over the link, selected, when the page refuses the clipboard', async ({ page }) => {
     await resetEngagement(page);
     await stubShareSheet(page, 'none');
@@ -5760,6 +5979,11 @@ test.describe('back-cover colophon', () => {
         tracking: clean('https://a.test/story?id=7&utm_source=x&UTM_Medium=y&fbclid=f&gclid=g#frag'),
         untouched: clean('https://a.test/story?b=2&a=1'),
         onlyTracking: clean('https://a.test/story?utm_campaign=z'),
+        // A hash that is a path is the article's address on a site routed by it.
+        routes: ['#/post/7', '#!/post/7', '?utm_source=x#/post/7', '#/post/7?b=2&a=x%20y', '#/post/7?a=1&utm_source=x&fbclid=f', '#/post/7?utm_source=x',
+          // A mail tool adds its tags to the very end, whatever is there.
+          '?lang=en#/post/7&utm_source=x&utm_medium=y', '#/post/7&b=2&fbclid=f', '#/post/7#utm_source=x', '#/post/7?id=1?utm_source=x', '#/post/7?utm_source=x&a=1#sec', '#/guide#source', '#/search?q=what?', '#/search?q=C#',
+          '#a/b', '#comments', '#:~:text=x'].map((s) => clean('https://a.test/app' + s).slice('https://a.test/app'.length)),
         u: p.get('u'), t: p.get('t'),
         capped: new URLSearchParams(new URL(OBR.sharedArticleLink('https://a.test/', long)).hash.slice(1)).get('t').length,
         boundary: new URLSearchParams(new URL(OBR.sharedArticleLink('https://a.test/', 'a'.repeat(199) + '📚')).hash.slice(1)).get('t'),
@@ -5769,6 +5993,8 @@ test.describe('back-cover colophon', () => {
     expect(r.tracking).toBe('https://a.test/story?id=7');
     expect(r.untouched).toBe('https://a.test/story?b=2&a=1');
     expect(r.onlyTracking).toBe('https://a.test/story');
+    expect(r.routes).toEqual(['#/post/7', '#!/post/7', '#/post/7', '#/post/7?b=2&a=x%20y', '#/post/7?a=1', '#/post/7',
+      '?lang=en#/post/7', '#/post/7&b=2', '#/post/7', '#/post/7?id=1', '#/post/7?a=1#sec', '#/guide#source', '#/search?q=what?', '#/search?q=C#', '', '', '']);
     expect(r.u).toBe('https://a.test/p?q=1&r=a%26b#sec');
     expect(r.t).toBe('Rock & Roll #1: 长 = 100%');
     expect(r.capped).toBe(200);

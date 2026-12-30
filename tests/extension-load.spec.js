@@ -698,6 +698,7 @@ test('sentinel dispatch stays on the original document and route; shared and man
     if (suppress) OBR._autoSuppress();
     const opened = [];
     OBR.open = (opts) => opened.push(opts.trigger);
+    OBR.openWhenReady = (opts) => opened.push('when ready: ' + opts.trigger);
     OBR.toggle = () => opened.push('toggle');
     new Function('return (' + src + ')')()(...args);
     return opened;
@@ -707,7 +708,7 @@ test('sentinel dispatch stays on the original document and route; shared and man
   expect(await run(sentinel, pathname + '?page=2')).toEqual([]);
   expect(await run(sentinel, '/another-story.html')).toEqual([]);
   expect(await run(sentinel, pathname, true)).toEqual([]);
-  expect(await run(shared, pathname)).toEqual(['shared']);
+  expect(await run(shared, pathname)).toEqual(['when ready: shared']);
   expect(await run(manual, pathname)).toEqual(['toggle']);
 });
 

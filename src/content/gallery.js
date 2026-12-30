@@ -3336,7 +3336,7 @@
 
   // Debug-mode state snapshot — the gallery half of OBR._diagReader (see reader.js).
   OBR._diagGallery = function () {
-    return { active: active, opening: !!opening, unsure: !!opening && opening.unsure, built: built, openAt: openWhy, closeAt: closeWhy };
+    return { active: active, opening: !!opening, unsure: !!opening && opening.unsure, picking: !!picking, built: built, openAt: openWhy, closeAt: closeWhy };
   };
   OBR.closeGallery = close;
   OBR.toggleGallery = toggle;

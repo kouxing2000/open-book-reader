@@ -98,7 +98,8 @@ its last spread exactly) shares THE ARTICLE, through our site. Both fill their m
 builder (`fillShareMenu(menu, done)`), so the two can never offer different options.
 `OBR.sharedArticleLink(OBR.shareableArticleUrl(location.href), title)` builds
 `openbook.peach-studio.com/read#u=<address>&t=<title>`: tracking tags (`utm_*`, `fbclid`, `gclid`…)
-and the page's own fragment are dropped, the title is capped at 200 characters, and both ride after
+and the page's own fragment are dropped, except a fragment that is a path (`#/post/7`), which is the
+article's address on a site routed by it. The title is capped at 200 characters, and both ride after
 `#`, which a browser never sends to a server — the site host learns nothing of what is shared. The
 button opens a menu — a disclosure IN the colophon's flow, not a positioned popover, so it covers
 nothing; it is rebuilt on each open and closed by its button, any choice, Escape (before the
@@ -139,11 +140,22 @@ ask opens beside it. And
 article, the worker arms a one-shot listener on the SENDER's tab and the page then replaces itself
 with the article (so Back skips the share page); when that tab finishes a load that is not on the
 share site, the worker opens the reader as a `'shared'` open (not `'auto'`: the auto-open Stop has
-no rule to stop). All four answer TOP-LEVEL pages only (`sender.frameId === 0`), and read.html does
+no rule to stop). The reader first waits for the article (`OBR.openWhenReady`), because an app-style site draws
+it after the load. It goes by the words a person can see outside links, menus, headers, footers and dialogs
+(`OBR._visibleWords`): 75 at the load open at once, else it looks every half second until there are 75 and
+they have stopped changing, and after 5s it opens whatever is there. Over some 40 public pages, those that
+draw their article late showed at most 31 such words before it, and the shortest article that was there at
+the load had 79. A usual cookie notice stays under the bar (not a long one, nor one of two sentences in
+Chinese or Japanese, where each character counts as a word), and the bar sees `<pre>`, poems and tables,
+which the paragraph count does not. A page of pictures only, or of fewer than 75 words, waits the full 5s. The wait ends without opening when a
+mode is opened or closed by hand, and when someone who has clicked or typed on the page moves on to another
+or has the focus in a text box. While it lasts, a message at the bottom of the page says that reading mode
+opens when the article is ready, with a bar for the 5s, **Open now** (it skips the wait: a short post or a page
+of pictures need not sit it out) and a ✕ that leaves the page as it is. All four answer TOP-LEVEL pages only (`sender.frameId === 0`), and read.html does
 not talk to the extension from inside a frame: framed by another site, it could otherwise steer the
 host tab through the worker. The load listener is one shot: the first non-share-site page the tab
 finishes is opened only if it IS the shared article (`sameArticle`: host without `www.`, path without
-a trailing slash), and anything else — Back, a typed address, a redirect to another host — disarms
+a trailing slash; the query and the hash may differ), and anything else — Back, a typed address, a redirect to another host — disarms
 it. It lives only from the hand-off to that load or 60s — a permanent `tabs.onUpdated` would wake the
 worker on every navigation in every tab — and because a listener still armed when Chrome evicts the
 worker stays registered with Chrome, the worker adds and removes a no-op one at startup, which clears

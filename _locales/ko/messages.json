@@ -206,6 +206,9 @@
   "autoChipEnabled": { "message": "$HOST$에서 자동 열기가 켜졌습니다 — 콘텐츠 페이지가 저절로 열립니다", "placeholders": { "host": { "content": "$1" } } },
   "autoChipSkipped": { "message": "자동으로 열지 않았습니다. 기사나 이미지 페이지로 보이지 않습니다." },
   "autoChipOpenAnyway": { "message": "그래도 열기" },
+  "autoChipWaiting": { "message": "글이 준비되면 읽기 모드로 열립니다…" },
+  "autoChipChecking": { "message": "Open Book이 이 페이지를 확인하고 있습니다…" },
+  "autoChipOpenNow": { "message": "지금 열기" },
   "autoChipDismiss": { "message": "닫기" },
 
   "colophonTheEnd": { "message": "— 끝 —" },

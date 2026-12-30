@@ -239,7 +239,7 @@ test.describe('the console says why', () => {
   }
 
   for (const [what, setUp, line, shown = 0] of [
-    ['closed here before', (page) => page.evaluate(() => { OBR._autoSuppressed = new Set([location.origin + location.pathname]); }), 'you closed reading mode on this page; a refresh allows it again'],
+    ['closed here before', (page) => page.evaluate(() => { OBR._autoSuppressed = new Set([location.origin + location.pathname]); }), 'you closed reading mode, or the message about it, on this page; a refresh allows it again'],
     ['a list page', (page) => page.evaluate(() => { document.head.insertAdjacentHTML('beforeend', '<script type="application/ld+json">{"@type":"CollectionPage"}</script>'); }), 'the page declares itself a list: CollectionPage', 1],
     ['an old copy of the extension', (page) => page.evaluate(() => { OBR._hadCtx = true; delete chrome.runtime.id; }), 'the extension was reloaded or updated since this page loaded; refresh the page'],
   ]) {
@@ -933,6 +933,106 @@ test('an ordinary (registered) load never shows the confirmation chip', async ({
   expect(await page.evaluate(() => !!document.getElementById('obr-auto-chip-host'))).toBe(false);
 });
 
+/* ------------------------------------------------- while it is still looking */
+
+test.describe('while auto-open has looks left on a page', () => {
+  const SLOW = { delays: [0, 700, 1400, 2100] };
+  const chip = (page) => page.locator('#obr-auto-chip-host');
+  const up = (page) => page.evaluate(() => document.getElementById('obr-auto-chip-host')?.shadowRoot.querySelector('.msg').textContent || '');
+  const press = (page, sel) => page.evaluate((sel) => document.getElementById('obr-auto-chip-host').shadowRoot.querySelector(sel).click(), sel);
+  const start = async (page, { file = 'forum-list.html', rule = AUTO_AUTO, setUp } = {}) => {
+    await gotoFixture(page, file);
+    await seedSettings(page, rule);
+    if (setUp) await page.evaluate(setUp);
+    await injectSentinel(page, SLOW);
+  };
+
+  test('a message says so, with a bar that is full at the last look, and goes when nothing opens', async ({ page }) => {
+    await start(page);
+    await expect(chip(page)).toContainText('Open Book is checking this page…');
+    expect(await page.evaluate(() => {
+      const bar = document.getElementById('obr-auto-chip-host').shadowRoot.querySelector('.bar');
+      const [a] = bar.getAnimations();
+      return [a.effect.getTiming().duration, bar.getBoundingClientRect().height > 0];
+    })).toEqual([2100, true]);
+    expect((await waitSentinelDone(page)).outcome).toBe('gate');
+    await expect.poll(() => up(page)).toBe('');
+  });
+
+  // Asking image mode for its opinion injects the engine, whose first file is settings.js again.
+  test('it goes at the last look even after the engine was injected under it', async ({ page }) => {
+    await start(page);
+    await expect(chip(page)).toContainText('checking');
+    await injectAll(page);
+    await waitSentinelDone(page);
+    await expect.poll(() => up(page)).toBe('');
+  });
+
+  test('it goes while the tab is hidden, and is back with the time that is left', async ({ page }) => {
+    await start(page);
+    await expect(chip(page)).toContainText('checking');
+    const hide = (on) => page.evaluate((on) => { Object.defineProperty(document, 'hidden', { configurable: true, value: on }); document.dispatchEvent(new Event('visibilitychange')); }, on);
+    await hide(true);
+    await expect.poll(() => up(page)).toBe('');
+    expect(await page.evaluate(() => OBR._sentinelState.done)).toBe(false);
+    await hide(false);
+    await expect(chip(page)).toContainText('checking');
+    expect(await page.evaluate(() => document.getElementById('obr-auto-chip-host').shadowRoot.querySelector('.bar').getAnimations()[0].effect.getTiming().duration)).toBeLessThan(2100);
+  });
+
+  test('a page that opens at the first look shows none', async ({ page }) => {
+    await start(page, { file: 'forum-topic.html' });
+    expect((await waitSentinelDone(page)).probesDone).toBe(1);
+    await page.waitForTimeout(300);
+    expect(await up(page)).toBe('');
+  });
+
+  test('Open now does what a click on the icon does', async ({ page }) => {
+    await start(page);
+    await expect(chip(page)).toContainText('Open now');
+    await press(page, '.stop');
+    expect(await up(page)).toBe('');
+    expect(await sentMessages(page)).toContainEqual({ type: 'obr-open-skipped', pageKey: page.url() });
+  });
+
+  test('closing it keeps the page closed, even once the article is there', async ({ page }) => {
+    await start(page);
+    await expect(chip(page)).toContainText('checking');
+    await press(page, '.x');
+    await page.evaluate(() => { document.body.innerHTML = '<p>' + 'word '.repeat(260) + '</p>'; });
+    expect((await waitSentinelDone(page)).outcome).toBe('suppressed');
+    expect(await autoOpenMessages(page)).toEqual([]);
+    expect(await up(page)).toBe('');
+  });
+
+  test('none while a text box is in use, which keeps the page closed', async ({ page }) => {
+    await start(page, { rule: AUTO_TEXT, setUp: () => { document.body.insertAdjacentHTML('afterbegin', '<textarea id="t"></textarea>'); document.getElementById('t').focus(); } });
+    await page.waitForTimeout(400);
+    expect(await page.evaluate(() => OBR._sentinelState.probesDone)).toBe(1); // it is looking
+    expect(await up(page)).toBe('');
+  });
+
+  test('an app-style page that moves on takes it along', async ({ page }) => {
+    await start(page);
+    await expect(chip(page)).toContainText('checking');
+    await page.evaluate(() => { history.pushState({}, '', '/topic/2'); document.body.innerHTML = '<p>' + 'word '.repeat(260) + '</p>'; });
+    expect((await waitSentinelDone(page, 2)).outcome).toBe('opened');
+    expect(await up(page)).toBe('');
+  });
+
+  test('a shared link waiting on the same page has the word: it will open', async ({ page }) => {
+    await start(page);
+    await expect(chip(page)).toContainText('checking');
+    await page.evaluate(() => { OBR._showAutoChip('waiting', 5000); OBR._showAutoChip('checking', 5000); OBR._showAutoChip('skipped'); });
+    expect(await up(page)).toBe('Reading mode opens when the article is ready…');
+    await waitSentinelDone(page);
+    await page.waitForTimeout(200);
+    expect(await up(page)).toBe('Reading mode opens when the article is ready…');
+    // The site's one note is not spent on a page that opens.
+    expect((await sentMessages(page)).filter((m) => m.type === 'obr-auto-skipped')).toEqual([expect.objectContaining({ note: false })]);
+  });
+});
+
 /* ------------------------------------------------- a page left closed says so */
 
 test.describe('a page Smart pick left closed', () => {
@@ -978,6 +1078,7 @@ test.describe('a page Smart pick left closed', () => {
   for (const [what, setUp, sent] of [
     ['declares itself a list: the mark alone', () => { document.head.insertAdjacentHTML('beforeend', '<script type="application/ld+json">{"@type":"CollectionPage"}</script>'); }, [false]],
     ['was just switched on here: the mark beside the confirmation', () => { (globalThis.OBR = globalThis.OBR || {})._justEnabled = true; }, [false]],
+    ['has the reader opening on it already: the mark, no note over the text', () => { (globalThis.OBR = globalThis.OBR || {})._diagReader = () => ({ opening: true }); }, [true]],
     ['was closed by you before: nothing', () => { (globalThis.OBR = globalThis.OBR || {})._autoSuppressed = new Set([location.origin + location.pathname]); }, []],
   ]) {
     test(`that ${what}`, async ({ page }) => {
@@ -1004,7 +1105,7 @@ test.describe('a page Smart pick left closed', () => {
     await expect.poll(() => note(page)).toBe(NOTE);
     await page.evaluate(() => { history.pushState({}, '', '/forum-list.html?page=2'); document.body.append('more'); });
     await expect.poll(async () => (await told(page))[1]).toEqual({ type: 'obr-auto-skipped', off: true });
-    expect(await note(page)).toBe('');
+    expect(await note(page)).not.toBe(NOTE); // the new page is looked at afresh, and says so
   });
 
   test('gets its mark back when Back brings it from memory', async ({ page }) => {

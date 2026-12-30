@@ -206,6 +206,9 @@
   "autoChipEnabled": { "message": "已为 $HOST$ 开启自动打开 — 内容页面将自动进入阅读模式", "placeholders": { "host": { "content": "$1" } } },
   "autoChipSkipped": { "message": "没有自动打开：这个页面不像文章，也不像图片页。" },
   "autoChipOpenAnyway": { "message": "仍然打开" },
+  "autoChipWaiting": { "message": "文章出来后就打开阅读模式…" },
+  "autoChipChecking": { "message": "Open Book 正在检查这个页面…" },
+  "autoChipOpenNow": { "message": "现在就打开" },
   "autoChipDismiss": { "message": "关闭" },
 
   "colophonTheEnd": { "message": "— 全文完 —" },

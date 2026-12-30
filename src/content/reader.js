@@ -6043,10 +6043,52 @@
     } finally { if (opening === attempt) opening = null; }
   }
 
+  // A shared link's open (openShared in background.js) comes when the page has finished loading, and
+  // an app-style site draws its article after that. A page with READY_WORDS to see has its article and
+  // opens at once; else look every half second until it has them and they stay the same. This only
+  // times the open: after 5s it opens whatever is there. READY_WORDS sits between what such sites
+  // show at the load and the shortest articles (docs/engagement.md has the numbers).
+  // The wait gives way to the user: a mode opened or closed by hand, or a page in use. An address a
+  // site changes before the user has clicked or typed is its own doing, so the page is still the same.
+  // While it lasts, a message at the bottom of the page says so, with a bar and a way to skip or stop it.
+  const READY_WORDS = 75, READY_LOOK_MS = 500, READY_LOOKS = 10;
+  OBR.openWhenReady = async function (opts) {
+    const entry = () => globalThis.navigation?.currentEntry?.key;
+    const gen = openGen;
+    const say = (text) => { try { console.info('[OpenBookReader] shared link: ' + text); } catch (e) { /* */ } };
+    let page = entry(), words = -1, looks = 0, waiting = true;
+    for (;; looks++) {
+      const used = navigator.userActivation?.hasBeenActive;
+      if (!used) page = entry();
+      const images = OBR._diagGallery ? OBR._diagGallery() : {};
+      const closed = OBR._autoSuppressed?.has(OBR._autoPageKey());
+      const why = closed ? 'you closed the message, or a mode, on this page'
+        : gen !== openGen || images.active ? 'a mode was opened or closed meanwhile'
+        : used && (page !== entry() || OBR._typingFocus()) ? 'you were already using the page' : '';
+      const before = words;
+      words = OBR._visibleWords();
+      const ready = words >= READY_WORDS && (!looks || words === before);
+      if (why && (closed || looks || !ready)) {
+        waiting = false;
+        OBR._hideAutoChip('waiting');
+        return say('the wait is over, ' + why);
+      }
+      // A click on the icon that is still weighing the page's pictures is answered first.
+      if ((ready || looks >= READY_LOOKS) && !images.picking) break;
+      if (!looks) OBR.uiLanguageOnce().then(() => { if (waiting) OBR._showAutoChip('waiting', READY_LOOK_MS * READY_LOOKS); });
+      await new Promise((r) => setTimeout(r, READY_LOOK_MS));
+    }
+    waiting = false; // open() takes the message down
+    if (looks) say(`opened ${looks * READY_LOOK_MS / 1000}s after the page loaded, with ${words} words to see`);
+    return open(opts);
+  };
+
   async function openInner(opts, autoKey) {
     if (active) return;
     const trigger = opts && opts.trigger;
     autoOpened = trigger === 'auto';
+    // While a shared link waited, auto-open may have marked the page as left closed.
+    if (trigger === 'shared') OBR.sendSW({ type: 'obr-auto-skipped', off: true });
     if (OBR._hideAutoChip) OBR._hideAutoChip(); // the chip rides above every overlay; it would sit on the text
     // The page-turn diagnostics describe the article being read, and `why` carries tag/class
     // strings lifted from its DOM — leaving them set would report the PREVIOUS article (on a

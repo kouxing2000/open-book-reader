@@ -263,6 +263,25 @@ test('opted in: the page leaves for the article and the worker opens the reader 
   expect(await serviceWorker.evaluate(() => globalThis.__invoked)).toBeNull();
 });
 
+// Every page of such a site has the same path, so only the hash says which article was shared.
+test('a site routed by #/: the friend lands on the article itself, and the reader opens there', async ({ context, page, extensionId, serviceWorker }) => {
+  const post = 'https://example.com/app#/post/7?part=2';
+  await serviceWorker.evaluate(() => {
+    chrome.permissions.contains = (_need, cb) => cb(true);
+    globalThis.__invoked = null;
+    invokeReader = (...args) => { globalThis.__invoked = args; };
+  });
+  await seeTabUrls(serviceWorker);
+  await loading(serviceWorker, post);
+  await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
+  await page.goto(readLink(LIVE_READ, post, 'Story'));
+  await expect.poll(() => readState(page)).toBe('installed');
+  expect(await page.locator('#dest').textContent()).toBe(post);
+  await page.locator('#read-now').click();
+  await page.waitForURL(post);
+  await expect.poll(() => serviceWorker.evaluate(() => globalThis.__invoked && globalThis.__invoked[1])).toBe(post);
+});
+
 // Any site could embed the share page in a frame. Neither the page (it does not talk to Open
 // Book from a frame) nor the worker (it answers top-level pages only) may let that frame steer
 // the tab around it. The second frame skips the page's own check and messages the worker
