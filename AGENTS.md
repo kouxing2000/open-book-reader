@@ -198,6 +198,10 @@ npx playwright install chromium                # first run only
 sudo apt-get install fonts-noto-cjk            # Linux only: vertical.spec.js needs a CJK font with vertical metrics (CI installs it)
 ```
 
+**On a Mac, run at most 2 tests at a time** (`--workers=2`), and never two runs at once. Nearly every
+test starts its own browser, and even a headless one connects to WindowServer; starting too many too
+quickly can make macOS log the user out.
+
 - `extension-load.spec.js` — loads, SW registers, shipped manifest correct; plus a real-SW test that
   `chrome.downloads` works and the SW fetches cross-origin via `host_permissions`.
 - `reader.spec.js` — text engine: extraction, Shadow render, pagination, flipping, Home/End, theme,
