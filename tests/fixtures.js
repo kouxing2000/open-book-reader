@@ -155,10 +155,24 @@ export const test = base.extend({
   // context.route makes that call throw "Target page, context or browser has been closed".
   page: async ({ context }, use) => {
     const page = context.pages()[0] || (await context.newPage());
+    let welcomeLoaded;
+    const welcome = new Promise((r) => { welcomeLoaded = r; });
     const frontOfWelcome = async (p) => {
       if (p === page) return;
       await p.waitForLoadState('domcontentloaded').catch(() => {});
-      if (p.url().includes('/src/welcome.html')) await page.bringToFront().catch(() => {});
+      if (!p.url().includes('/src/welcome.html')) return;
+      welcomeLoaded();
+      await page.bringToFront().catch(() => {});
+    };
+    // THE FAKE CLOCK WAITS FOR THAT TAB. clock.install() puts a clock object into every open tab of
+    // the context, then starts it. A tab still opening at that moment is passed over and never gets
+    // the object, so the first clock call to reach it, this one or a later one, throws "Cannot read
+    // properties of undefined (reading 'controller')". All pages share the context's one clock, so
+    // this covers a second page too. The bound is for a welcome tab that never comes.
+    const install = context.clock.install.bind(context.clock);
+    context.clock.install = async (options) => {
+      await Promise.race([welcome, new Promise((r) => setTimeout(r, 3000))]);
+      return install(options);
     };
     const onPage = (p) => { frontOfWelcome(p); };
     context.on('page', onPage);
