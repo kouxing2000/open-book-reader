@@ -302,7 +302,6 @@
   "reportThanksHeading": { "message": "ありがとうございます" },
   "reportThanksBody": { "message": "報告を送信しました。このタブを閉じても大丈夫です。" },
   "permPageTitle": { "message": "Open Book Reader — 権限" },
-  "permWhyDefault": { "message": "この機能には追加の権限が必要です。" },
   "permWhyZip": { "message": "保存するファイルにこれらの画像を入れるには、画像が存在するサイトから取得する権限が必要です。ファイルはお使いのデバイスにのみ保存され、他のどこにも送信されません。" },
   "permWhySharedLinks": { "message": "友だちが共有した記事を直接読書モードで開くには、Open Book Reader があなたのために開くページを読み取る権限が必要です。この権限を使うのは、共有リンクを開いたとき、画像や EPUB を保存したとき、自動オープンを有効にしたサイトを開いたときだけです。すべてあなたの端末内で処理され、何も収集・送信されません。Open Book の設定の「サイトへのアクセス」からいつでもオフにできます。" },
   "permWhyDownloads": { "message": "Open Book Reader がファイルをダウンロードフォルダに保存するには権限が必要です。" },

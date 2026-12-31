@@ -892,6 +892,7 @@
       // shows the state and can retry.
       const origins = OBR.originsForRule(match);
       if (!origins.length) return finish(false);
+      if (broadGrantHeld) return finish(true); // asking would add a redundant entry, as in the row checkbox above
       return requestOrigins(origins, (granted) => finish(granted));
     }
     finish(false);

@@ -32,19 +32,32 @@ localize();
 OBR.loadSettings().then(function (s) { return OBR.useUiLanguage(s.uiLanguage); })
   .then(localize, function () { /* Chrome's language stands */ });
 
-// Diagnostics ride the URL #fragment — first-party, never sent to any server on load.
+// The worker leaves the diagnostics in memory (openReportPage in background.js) and names their key
+// after the #. Read once, then removed, so a reload of this page starts without them.
 var meta = {};
-try { meta = JSON.parse(decodeURIComponent((location.hash || '').slice(1)) || '{}'); } catch (e) { meta = {}; }
 
 var descEl = document.getElementById('desc');
 var emailEl = document.getElementById('email');
 var send = document.getElementById('send');
 
-// Show exactly what will be included (transparency).
-document.getElementById('diag').textContent = JSON.stringify(meta, null, 2);
-
-function refresh() { send.disabled = !descEl.value.trim(); }
+// Show exactly what will be included (transparency). Nothing can be sent before it is known.
+var ready = false;
+function showDiagnostics(found) {
+  meta = found || {};
+  document.getElementById('diag').textContent = JSON.stringify(meta, null, 2);
+  ready = true;
+  refresh();
+}
+function refresh() { send.disabled = !ready || !descEl.value.trim(); }
 descEl.addEventListener('input', refresh);
+(function () {
+  var key = location.hash.slice(1);
+  if (key.indexOf(OBR.REPORT_PREFIX) !== 0) { showDiagnostics(null); return; }
+  chrome.storage.session.get(key, function (d) {
+    showDiagnostics(chrome.runtime.lastError ? null : d && d[key]);
+    chrome.storage.session.remove(key, function () { void chrome.runtime.lastError; });
+  });
+})();
 
 // Build the [feedback-meta v1] body — mirrors settings.js _buildReportMailto EXACTLY so email
 // and form reports are byte-identical. `withReporter` adds reporterEmail to the JSON (the form
@@ -90,6 +103,7 @@ function done() {
 
 document.getElementById('mailLink').addEventListener('click', function (e) {
   e.preventDefault();
+  if (!ready) return;
   window.location.href = mailtoHref();
   done();
 });

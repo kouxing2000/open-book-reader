@@ -302,7 +302,6 @@
   "reportThanksHeading": { "message": "Merci" },
   "reportThanksBody": { "message": "Votre signalement est en route. Vous pouvez fermer cet onglet." },
   "permPageTitle": { "message": "Open Book Reader — autorisation" },
-  "permWhyDefault": { "message": "Cette fonctionnalité nécessite une autorisation supplémentaire." },
   "permWhyZip": { "message": "Pour inclure ces images dans le fichier que vous enregistrez, Open Book Reader a besoin de l'autorisation de les récupérer depuis les sites qui les hébergent. Le fichier est enregistré uniquement sur votre appareil — rien n'est envoyé ailleurs." },
   "permWhySharedLinks": { "message": "Pour ouvrir directement en mode lecture les articles que vos amis vous partagent, Open Book Reader a besoin de l’autorisation de lire la page qu’il ouvre pour vous. Il ne l’utilise que lorsque vous ouvrez un lien partagé, enregistrez des images ou un EPUB ou visitez un site pour lequel vous avez activé l’ouverture auto. Tout reste sur votre appareil — rien n’est collecté ni envoyé — et vous pouvez le désactiver à tout moment dans l’accès aux sites des réglages d’Open Book." },
   "permWhyDownloads": { "message": "Open Book Reader a besoin de l'autorisation d'enregistrer des fichiers dans votre dossier Téléchargements." },

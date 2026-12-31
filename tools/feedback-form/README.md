@@ -28,7 +28,7 @@ report.html / uninstall.html  --POST body-->  collector form  --onFeedbackSubmit
    collector form, installs the `onFeedbackSubmit` trigger, and trashes the old 2-field uninstall
    form (recoverable from Drive Trash for 30 days).
 3. Copy the logged `GFORM_ACTION` + `GFORM_ENTRY_REPORT` into the `CONFIG` blocks of
-   `src/report.html` and `site/uninstall.html`.
+   `src/report.js` and `site/uninstall.html`.
 
 `migrate()` is one-time; `onFeedbackSubmit` is the ongoing trigger. To change the form or bridge
 later, edit here and re-run.

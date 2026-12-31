@@ -302,7 +302,6 @@
   "reportThanksHeading": { "message": "Gracias" },
   "reportThanksBody": { "message": "Tu informe está en camino. Puedes cerrar esta pestaña." },
   "permPageTitle": { "message": "Open Book Reader — permiso" },
-  "permWhyDefault": { "message": "Esta función necesita un permiso adicional." },
   "permWhyZip": { "message": "Para incluir estas imágenes en el archivo que guardas, Open Book Reader necesita permiso para obtenerlas de los sitios donde están alojadas. El archivo se guarda solo en tu dispositivo — no se envía nada a ningún otro lugar." },
   "permWhySharedLinks": { "message": "Para abrir directamente en modo lectura los artículos que te comparten tus amigos, Open Book Reader necesita permiso para leer la página que abre por ti. Solo lo usa cuando abres un enlace compartido, guardas imágenes o un EPUB o visitas un sitio en el que activaste la apertura automática. Todo se queda en tu dispositivo —no se recopila ni se envía nada— y puedes desactivarlo cuando quieras en el acceso a sitios de los ajustes de Open Book." },
   "permWhyDownloads": { "message": "Open Book Reader necesita permiso para guardar archivos en tu carpeta de Descargas." },

@@ -4,8 +4,8 @@
  * content script would load them (and seeds rules through the storage shim), because
  * headless Playwright can't drive a real registerContentScripts round-trip or a
  * permission prompt. Everything past injection is the production ladder, unmodified.
- * The SW-side slices (registration sync, the obr-auto-open handler) are covered by the
- * manual checklist in docs/auto-open-spec.md §10.
+ * The SW-side slices (registration sync, the obr-auto-open handler) are in extension-load.spec.js;
+ * the native permission prompt is in the manual checklist, docs/auto-open-spec.md §10.
  */
 
 import { test, expect } from './fixtures.js';

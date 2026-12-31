@@ -427,9 +427,8 @@
   // STREAMS each phase AS IT COMPLETES, not just a summary at the end — this is deliberate: if a
   // load HANGS mid-way, a summary-only line would never print and you'd never learn which phase
   // stuck. With streaming, the LAST line you see is the last phase that finished, so the stall is
-  // in whatever runs next (phase order: reader = settings->build->extract->render->resume->layout;
-  // gallery = settings->build->render->watch; sw = probe->inject->dispatch). A missing FIRST line
-  // ('… start' absent) means the hang is before the timer even ran (e.g. the SW never woke).
+  // in whatever runs next (docs/background-worker.md has the phase order). A missing FIRST line ('… start' absent)
+  // means the hang is before the timer even ran (e.g. the SW never woke, or a wait for the page).
   OBR._timer = function (label) {
     var on = !!OBR._debug;
     var lbl = label || '[OBR timing]';
@@ -1148,6 +1147,12 @@
         : (u.protocol === 'file:' ? '(local file)' : '(' + u.protocol.replace(':', '') + ' URL)');
     } catch (e) { return String(src || '').split(/[?#]/)[0]; }
   };
+
+  // The worker keeps a report's diagnostics in storage.session under this plus a random id, for the
+  // report page to pick up (openReportPage in background.js, report.js).
+  OBR.REPORT_PREFIX = 'obr_report_';
+  // The same for what a permission window asks (openPermPopup in background.js, permission.js).
+  OBR.PERM_PREFIX = 'obr_perm_';
 
   OBR._buildReportMeta = function (ctx) {
     ctx = ctx || {};

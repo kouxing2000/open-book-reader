@@ -304,7 +304,6 @@
   "reportThanksHeading": { "message": "Thank you" },
   "reportThanksBody": { "message": "Your report is on its way. You can close this tab." },
   "permPageTitle": { "message": "Open Book Reader — permission" },
-  "permWhyDefault": { "message": "This feature needs an additional permission." },
   "permWhyZip": { "message": "To put these pictures in the file you are saving, Open Book Reader needs permission to fetch them from the sites they live on. The file is saved only to your device — nothing is sent anywhere else." },
   "permWhySharedLinks": { "message": "To open the articles friends share with you straight in reading mode, Open Book Reader needs permission to read the page it opens for you. It uses this permission only when you open a shared link, save images or an EPUB, or visit a site you turned auto-open on for. Everything stays on your device — nothing is collected or sent anywhere — and you can turn it off any time in Open Book’s Site access settings." },
   "permWhyDownloads": { "message": "Open Book Reader needs permission to save files to your Downloads folder." },

@@ -1,7 +1,7 @@
 /* Options-page UX: the how-to-use guide, shortcut docs, and first-run open.
  * Uses the REAL unpacked extension (options runs in a genuine extension context
  * with real chrome.storage / chrome.runtime — no shim needed). */
-import { test, expect } from './fixtures.js';
+import { test, expect, seedPrompt } from './fixtures.js';
 import { openReaderInExtension, openReader, clickInReader, readState } from './helpers.js';
 
 const optionsUrl = (id) => `chrome-extension://${id}/src/options/options.html`;
@@ -145,9 +145,15 @@ test('the report page runs its external (CSP-safe) script: diagnostics fill + Se
   // regresses to inline, the script silently never runs — the diagnostics box stays empty and
   // the Send button never enables. This test reproduces exactly that failure surface.
   const meta = { app: 'open-book-reader', version: '9.9.9', mode: 'text', pageUrl: 'https://example.com/a' };
-  await page.goto(`chrome-extension://${extensionId}/src/report.html#` + encodeURIComponent(JSON.stringify(meta)));
+  await page.goto(optionsUrl(extensionId)); // any page of the extension can leave them where the worker does
+  const key = await page.evaluate(async (m) => {
+    const k = OBR.REPORT_PREFIX + 'test';
+    await chrome.storage.session.set({ [k]: m });
+    return k;
+  }, meta);
+  await page.goto(`chrome-extension://${extensionId}/src/report.html#${key}`);
 
-  // Script ran → diagnostics populated from the #fragment.
+  // Script ran → diagnostics picked up from memory by the key after the #.
   await expect(page.locator('#diag')).toContainText('"version": "9.9.9"');
   // Send starts disabled and enables once a description is typed.
   await expect(page.locator('#send')).toBeDisabled();
@@ -1243,7 +1249,27 @@ test('under a broad grant, per-site rows read as redundant and Auto-open asks fo
   await expect.poll(() => page.evaluate(() => new Promise((res) =>
     chrome.storage.sync.get('obr_settings', (d) => res(d.obr_settings.siteRules[0].auto)))))
     .toBe(true);
+  // Neither must adding a rule with Auto-open ticked.
+  await page.locator('#siteHost').fill('added.test');
+  await page.locator('#siteAuto').check();
+  await page.locator('#siteAddBtn').click();
+  await expect.poll(() => page.evaluate(() => new Promise((res) =>
+    chrome.storage.sync.get('obr_settings', (d) => res(d.obr_settings.siteRules.find((r) => r.match === 'added.test')))))).toMatchObject({ auto: true });
   expect(await page.evaluate(() => window.__requested)).toEqual([]); // no redundant grant created
+});
+
+test('without a broad grant, adding a rule with Auto-open ticked asks for that site, and a refusal leaves it off', async ({ page, extensionId }) => {
+  await stubGrants(page, []);
+  await page.goto(optionsUrl(extensionId));
+  await openSections(page);
+  await page.evaluate(() => { window.__requested = [];
+    chrome.permissions.request = (need, cb) => { window.__requested.push(need); cb(false); }; });
+  await page.locator('#siteHost').fill('added.test');
+  await page.locator('#siteAuto').check();
+  await page.locator('#siteAddBtn').click();
+  await expect(page.locator('.site-row')).toHaveCount(1); // the rule is kept
+  await expect(page.locator('.site-row .site-auto input')).not.toBeChecked();
+  expect(await page.evaluate(() => window.__requested)).toEqual([{ origins: ['*://added.test/*', '*://www.added.test/*'] }]);
 });
 
 // The ZIP prompt now names the exact origins it will fetch from, with a quiet opt-out to a
@@ -1251,11 +1277,10 @@ test('under a broad grant, per-site rows read as redundant and Auto-open asks fo
 // `[hidden] { display: none }` (equal specificity, later rule), so the hidden attribute alone
 // did NOT hide the all-sites button — it leaked into the auto-open flow, which must never
 // offer it. The `hidden` attribute is load-bearing here; assert both flows.
-test('the permission prompt lists the ZIP origins and offers all-sites only for ZIP', async ({ page, extensionId }) => {
-  const permUrl = (qs) => `chrome-extension://${extensionId}/src/permission.html?${qs}`;
-  const zip = encodeURIComponent(['https://i.cdn.test/*', 'https://img.other.test/*'].join(','));
+test('the permission prompt lists the ZIP origins and offers all-sites only for ZIP', async ({ page, extensionId, serviceWorker }) => {
+  const permUrl = (ask) => seedPrompt(serviceWorker, extensionId, ask);
 
-  await page.goto(permUrl(`origins=${zip}`));
+  await page.goto(await permUrl({ origins: ['https://i.cdn.test/*', 'https://img.other.test/*'] }));
   await expect(page.locator('#origins li')).toHaveCount(2);
   await expect(page.locator('#origins')).toContainText('i.cdn.test');
   await expect(page.locator('#origins')).toContainText('img.other.test');
@@ -1265,11 +1290,11 @@ test('the permission prompt lists the ZIP origins and offers all-sites only for 
 
   // Auto-open asks for ONE site and names it in the prose — no list, and crucially no
   // one-tap upgrade to every site.
-  await page.goto(permUrl(`reason=auto-open&host=example.com&origins=${encodeURIComponent('*://example.com/*')}`));
+  await page.goto(await permUrl({ reason: 'auto-open', host: 'example.com', origins: ['*://example.com/*'] }));
+  await expect(page.locator('#why')).toContainText('example.com'); // drawn: the rest is hidden before that too
   await expect(page.locator('#origins')).toBeHidden();
   await expect(page.locator('#allowAll')).toBeHidden();
   await expect(page.locator('#allowAllHint')).toBeHidden();   // no broad-grant pitch in the auto-open flow
-  await expect(page.locator('#why')).toContainText('example.com');
 });
 
 // The ZIP flow mints host patterns, and Chrome's own Site access box (plus older installs) can

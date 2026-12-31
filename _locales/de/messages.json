@@ -302,7 +302,6 @@
   "reportThanksHeading": { "message": "Vielen Dank" },
   "reportThanksBody": { "message": "Ihre Meldung ist unterwegs. Sie können diesen Tab schließen." },
   "permPageTitle": { "message": "Open Book Reader — Berechtigung" },
-  "permWhyDefault": { "message": "Diese Funktion benötigt eine zusätzliche Berechtigung." },
   "permWhyZip": { "message": "Um diese Bilder in die Datei aufzunehmen, die Sie speichern, benötigt Open Book Reader die Berechtigung, sie von den Websites abzurufen, auf denen sie liegen. Die Datei wird nur auf Ihrem Gerät gespeichert — nichts wird woanders hingesendet." },
   "permWhySharedLinks": { "message": "Damit Artikel, die Freunde mit Ihnen teilen, direkt im Lesemodus öffnen, benötigt Open Book Reader die Berechtigung, die für Sie geöffnete Seite zu lesen. Sie wird nur genutzt, wenn Sie einen geteilten Link öffnen, Bilder oder ein EPUB speichern oder eine Website besuchen, für die Sie Auto-Öffnen aktiviert haben. Alles bleibt auf Ihrem Gerät – nichts wird gesammelt oder gesendet – und Sie können es jederzeit in den Einstellungen unter „Website-Zugriff“ ausschalten." },
   "permWhyDownloads": { "message": "Open Book Reader benötigt die Berechtigung, Dateien in Ihrem Downloads-Ordner zu speichern." },

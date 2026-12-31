@@ -29,10 +29,12 @@ device, with no tracking and no analytics, so you can read every line and verify
 
 | Action | Keys |
 |---|---|
-| Next / prev page | `→` `↓` `Space` `PageDown` `L` / `←` `↑` `PageUp` `J` |
+| Next / prev page | `→` `↓` `Space` `PageDown` `L` / `←` `↑` `Shift+Space` `PageUp` `J` |
 | First / last | `Home` / `End` |
 | Font size | `+` / `−` |
 | Theme | `T` |
+| Full screen | `F` |
+| Print or save as PDF | `P` |
 | Pick the content on the page | `I` |
 | Remove a piece from the article | `X`, then click it on the page |
 | Vertical / horizontal text | `V` / `H` (Chinese and Japanese articles; in vertical text `←` is the next page) |
@@ -42,7 +44,10 @@ device, with no tracking and no analytics, so you can read every line and verify
 The reader **resumes where you left off** — reopen an article and you land on the same page —
 and shows a slim progress bar plus an estimated reading time as you go.
 
-Settings (font, theme, width, spine, line height) live on the options page and sync via
+The ⋯ menu saves the article as an **EPUB** (pictures included) or a **Markdown** file, and shares a
+link to it.
+
+Settings (language, font, theme, width, page turn and the rest) live on the options page and sync via
 `chrome.storage.sync`. Per-article reading positions are kept locally (`chrome.storage.local`),
 not synced.
 
@@ -56,6 +61,7 @@ src/content/
   readability.js         bundled Mozilla Readability (Apache-2.0)
   reader.style.js        reader stylesheet (OBR._readerCSS) — injected before reader.js
   qrcode.js              bundled qrcode-generator (MIT) — the print branding QR
+  turndown.js            bundled Turndown (MIT) — the Markdown export's converter
   reader.js              text engine: extract → paginate → navigate (Shadow DOM)
   zip.js                 minimal ZIP writer (OBR._buildZip)
   epub.js                an article as an EPUB, its pictures inside (OBR._buildEpub)
@@ -71,7 +77,7 @@ icons/                   16/32/48/128
 
 Two modes: **text** (Alt+B) and **image gallery** (Alt+Shift+B). The gallery offers a
 masonry **Wall** for browsing and an **Ordered** layout that reads images in sequence
-(webtoons/manga — one page at a time at max size), plus a per-site filter that hides
+(webtoons/manga — one page at a time at max size), plays the page's plain video files, and has a per-site filter that hides
 avatars and other repeated noise. The engine is injected **only when invoked** — nothing
 runs against any page otherwise (the exceptions are opt-in: per-site auto-open, below, and
 shared links; see Permissions). Styles use
@@ -98,7 +104,7 @@ Installed with a minimal set — nothing scary at install time:
 
 Requested **only on first use, never at install** (optional permissions):
 
-- `downloads` — save images you explicitly download from the gallery
+- `downloads` — save pictures and videos you explicitly download from the gallery
 - host access to **the sites the images live on** — fetch image bytes cross-origin to bundle a
   ZIP, or fill an EPUB, you request. Least privilege: the prompt lists those hosts and asks only
   for them; it never asks for all sites by default
@@ -116,8 +122,9 @@ Any of these grants that covers a site also lets a shared article on that site o
 in reading mode when you follow a share link to it.
 
 No data collection, no telemetry; nothing reaches the developer unless you choose to send a
-problem report. The extension makes network requests **only when you explicitly download
-images or save an article as an EPUB** (the browser fetches those image URLs to save them) or
+problem report. Pictures and videos load from the sites they live on, as they do on the page. Beyond
+showing them, the extension makes network requests **only when you explicitly download
+them or save an article as an EPUB** (the browser fetches those files to save them) or
 send a report through the Report page's web form. Core reading/extraction is fully local —
 auto-open included: the sentinel reads the page locally to decide, and transmits nothing.
 
@@ -152,20 +159,8 @@ Web Store listing copy (description, permission justifications, privacy answers,
 and the localized descriptions) is kept in the project's private `.meta/` — deliberately
 out of this public repo — since it's publishing/ops material, not code. Listing fields are
 dashboard-only; the API (`npm run deploy`) only uploads/publishes the package.
-
-## Before publishing (checklist)
-
-- [x] Set `homepage_url` in `manifest.json` to the live site
-- [x] Host the privacy policy publicly — https://openbook.peach-studio.com/privacy.html
-- [x] Capture 1280×800 screenshots + 440×280 promo tile — `npm run screenshots`
-- [ ] Data-disclosure form: **no data collected**; network requests happen only on a user action:
-      an image download, an article saved as an EPUB, or a problem report sent through the
-      Report page's web form. `downloads` and host access are optional and requested when a
-      download or an EPUB first needs them (host access scoped to the image hosts, not
-      `<all_urls>`), so install asks for none of them.
-- [ ] Confirm single-purpose description matches behavior
-- [ ] Bump `version` per release
-- [ ] Update the "Add to Chrome" link in `site/index.html` once the store listing is live
+The release steps are in [`AGENTS.md`](AGENTS.md) under Publishing; the one-time setup is in
+[`scripts/README-release.md`](scripts/README-release.md).
 
 ## Contributing
 
@@ -176,9 +171,12 @@ report a vulnerability privately.
 
 ## Credits
 
-Article extraction by [Mozilla Readability](https://github.com/mozilla/readability) (Apache-2.0,
-see `src/content/READABILITY-LICENSE.md`).
+- Article extraction by [Mozilla Readability](https://github.com/mozilla/readability) (Apache-2.0,
+  `src/content/READABILITY-LICENSE.md`)
+- Markdown export by [Turndown](https://github.com/mixmark-io/turndown) (MIT, `src/content/TURNDOWN-LICENSE.md`)
+- Print footer QR code by [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT,
+  `src/content/QRCODE-LICENSE.md`)
 
 ## License
 
-[MIT](LICENSE). Bundled Mozilla Readability is Apache-2.0 (`src/content/READABILITY-LICENSE.md`).
+[MIT](LICENSE). The bundled libraries keep their own licenses, listed under Credits.

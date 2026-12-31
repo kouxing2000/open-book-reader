@@ -309,7 +309,7 @@
   // best full-res variant (>= url) for downloads, and for the lightbox unless a narrower one fills the
   // screen (bigFile); `ask` is how the page asks for the picture (askAs) and in which sizes, `lazy`
   // that the URL came from a lazy attribute. Single source of truth for "what (if anything) does this
-  // <img> yield", reused by eachGalleryImg and the <picture> de-duplication below.
+  // <img> yield", reused by eachGalleryMedia and the <picture> de-duplication below.
   function galleryImgEntry(img) {
     const min = MIN();
     const nw = img.naturalWidth, nh = img.naturalHeight;
@@ -439,7 +439,6 @@
     return { url, w, h, poster: video.poster || '', loop: video.loop };
   }
 
-  function eachGalleryImg(fn) { eachGalleryMedia(fn, null); }
   // The <img> walk, plus every <video> when `onVideo` is given, in document order, so a video
   // tile keeps its place among the pictures (the Ordered layout's reading order).
   function eachGalleryMedia(fn, onVideo) {
@@ -462,7 +461,7 @@
   }
 
   // <picture><source srcset> URLs, calling fn(url, img) for each — but SKIPPING sources whose
-  // <picture> has an <img> that eachGalleryImg already collects (galleryImgEntry != null,
+  // <picture> has an <img> that eachGalleryMedia already collects (galleryImgEntry != null,
   // via its real src or a rescued lazy URL). That <img> represents the picture; its
   // <source> siblings are the SAME photo at other formats/widths, so counting them too
   // would show one image as several tiles. A <source> is only collected when the picture's
@@ -556,7 +555,7 @@
 
   // Lightweight count of gallery-worthy images, for the toolbar auto-pick and the reader's
   // "Images · N" badge. Reuses the SAME <img> walk, tiny-image filter and per-site filter
-  // as collect() (via eachGalleryImg) plus the <source srcset> pass, but deliberately
+  // as collect() (via eachGalleryMedia) plus the <source srcset> pass, but deliberately
   // SKIPS the per-element getComputedStyle background-image scan (the expensive part
   // of collect()) — a slight undercount on CSS-image galleries is fine for a hint;
   // full fidelity only matters once the gallery actually opens. Computed fresh each

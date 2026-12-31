@@ -47,7 +47,7 @@ helper, the packaging allowlist, the test-harness shim). Adding a language is no
      which is absent from the German title) — so put the long-tail vocabulary here (webtoon,
      manga, gallery, download) rather than bloating the name.
    - Both limits are enforced by `npm run verify:locales` (runs as `pretest`).
-5. **Detailed description:** translate `.meta/LISTING.md`'s Description into `.meta/listings/<loc>.txt` (keep the 22 bullets, the GitHub URL, and the keyboard shortcuts verbatim; weave the local reader-mode terms; ASO, not literal).
+5. **Detailed description:** translate `.meta/LISTING.md`'s Description into `.meta/listings/<loc>.txt` (keep every bullet, the GitHub URL, and the keyboard shortcuts verbatim; weave the local reader-mode terms; ASO, not literal).
 6. **Verify:** `npm run verify:locales` (parity, placeholders, tokens, char limits, src/manifest coverage). Then `npm test` — it runs the verify as `pretest` AND exercises the localized UI. **Read the exit code / full summary, never a `tail`.**
 7. **Eyeball it:** `./scripts/test-locale.sh <loc>` launches an isolated Chrome for Testing in that language with the extension + a test article (check `de`/`ru` for toolbar overflow — long words).
 8. **Ship:** `npm run bump -- patch` → `git push origin master`, wait for its CI to pass → `git push origin vX.Y.Z`. After it's live, the store's per-language dropdown appears — paste `.meta/listings/<loc>.txt` into that locale's Description.

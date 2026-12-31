@@ -4,10 +4,13 @@
  * the extension doesn't yet hold. A content script can't call permissions.request,
  * and a message to the SW loses the user gesture — but the click on "Allow" here is a
  * genuine gesture, so this page can request the permission, then report back. */
-(function () {
-  const params = new URLSearchParams(location.search);
-  const perms = (params.get('perms') || '').split(',').filter(Boolean);
-  const origins = (params.get('origins') || '').split(',').filter(Boolean);
+(async function () {
+  // The worker leaves what to ask for in memory under this page's request number (openPermPopup in
+  // background.js). The buttons start disabled in the HTML until it is read.
+  const key = OBR.PERM_PREFIX + new URLSearchParams(location.search).get('request');
+  const ask = await chrome.storage.session.get(key).then((d) => d[key], () => null);
+  if (!ask) return finish(false); // answered already, or reopened from the history
+  const { permissions: perms = [], origins = [], reason = '', host = '' } = ask;
 
   const request = {};
   if (perms.length) request.permissions = perms;
@@ -17,8 +20,6 @@
   // the hardcoded English in the HTML is the fallback. Painted at once, then again in the
   // Language setting's language once it has loaded.
   const msg = (k, fb, subs) => { const m = OBR.t(k, subs); return m && m !== k ? m : fb; };
-  const reason = params.get('reason') || '';
-  const host = params.get('host') || '';
   function paint() {
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       const m = msg(el.getAttribute('data-i18n'), ''); if (m) el.textContent = m;
@@ -46,10 +47,13 @@
   OBR.loadSettings().then((s) => OBR.useUiLanguage(s.uiLanguage)).then(paint, () => { /* Chrome's language stands */ });
 
   function finish(granted) {
-    const report = () => chrome.runtime.sendMessage({ type: 'obr-perms-result', granted: !!granted }, () => {
-      void chrome.runtime.lastError;
-      window.close();
-    });
+    const report = () => {
+      chrome.storage.session.remove(key, () => void chrome.runtime.lastError); // the worker that asked may be gone
+      chrome.runtime.sendMessage({ type: 'obr-perms-result', granted: !!granted }, () => {
+        void chrome.runtime.lastError;
+        window.close();
+      });
+    };
     // Auto-open's rule is written HERE on Allow, and only here. The worker that asked routinely
     // dies while the prompt is up, so this page has to write it; a worker that survives only reads
     // storage back, because a worker write would turn a failed save here followed by Cancel into a
@@ -105,6 +109,7 @@
   }
 
   document.getElementById('cancel').addEventListener('click', () => finish(false));
+  document.querySelectorAll('.actions button').forEach((b) => { b.disabled = false; });
 
   // Size the popup to its content. The SW opens a FIXED-height window (it can't know the
   // content height before load), so a multi-origin picture prompt overflowed it and clipped the

@@ -302,7 +302,6 @@
   "reportThanksHeading": { "message": "谢谢" },
   "reportThanksBody": { "message": "你的报告已在发送中，可以关闭此标签页了。" },
   "permPageTitle": { "message": "Open Book Reader — 权限" },
-  "permWhyDefault": { "message": "此功能需要一项额外权限。" },
   "permWhyZip": { "message": "要把这些图片放进你保存的文件，Open Book Reader 需要获得从图片所在网站获取它们的权限。文件只会保存到你的设备 — 不会发送到其他任何地方。" },
   "permWhySharedLinks": { "message": "要让朋友分享给你的文章直接以阅读模式打开，Open Book Reader 需要获得读取它为你打开的页面的权限。它只会在你打开分享链接、保存图片或 EPUB，或访问已开启自动打开的网站时使用这项权限。一切都在你的设备上完成，不收集、不发送任何数据；你随时可以在 Open Book 设置的“网站访问权限”中关闭。" },
   "permWhyDownloads": { "message": "Open Book Reader 需要获得将文件保存到你的下载文件夹的权限。" },

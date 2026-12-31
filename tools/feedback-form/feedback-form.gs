@@ -26,7 +26,7 @@ var CONFIG = {
 function migrate() {
   // Idempotency guard: if a collector bridge is already installed, BAIL. Re-running would create
   // a NEW form (new entry IDs) and move the trigger to it, orphaning the live form that
-  // report.html / uninstall.html hardcode - submissions would still return 200 and show
+  // src/report.js and site/uninstall.html hardcode - submissions would still return 200 and show
   // "Thank you" but never reach the inbox. To truly recreate, delete the onFeedbackSubmit
   // trigger by hand first. (Guard is per-project - it only sees this project's triggers.)
   var already = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'onFeedbackSubmit'; });

@@ -6,14 +6,13 @@
 
 Everything specific to image mode: how images are collected from a lazy page, the two
 layouts and why each exists, the lightbox, plain-source videos, the avatar/noise filter, and
-the ZIP download path (saving pictures, here or into an EPUB, is one of the extension's two
-network features; the other is the Report page's web form).
+the ZIP download path.
 
 ## Lazy / progressive images
 
 **Lazy / progressive images** (`gallery.js`): collection is placeholder-aware — an `<img>` showing
 only a placeholder with a `data-*` lazy URL contributes the lazy URL and skips the size filter
-(`eachGalleryImg`, shared by `collect()` / `imageCount()`). The named lazy attributes come first
+(`eachGalleryMedia`, shared by `collect()` / `countMedia()`). The named lazy attributes come first
 (`lazyAttrUrl`, the gallery's own priority); past them it takes the reader's attribute scan,
 `OBR.attrImageUrl` (`settings.js`): any other attribute holding an image-file URL (`data-echo`,
 `data-actualsrc`, a forum's `file=`), read only while the picture has no srcset or `<picture>`
@@ -21,9 +20,12 @@ source and its src has shown itself a stand-in: none, inline data, or loaded und
 filter. A src still loading may be the real picture even when its name reads like a placeholder
 (`gray-hoodie.jpg`), and would land as a second tile once it loads. That is what recovers a picture the page's own loader never swaps in, the
 same set the reader recovers. A `MutationObserver` + delayed re-collects
-live-merge later images (`mergeNewImages`): added nodes, and a `src`/`srcset` swap on an existing
-`<img>`, since a site's loader often swaps the URL in after a sweep step's merge has run. Since the gallery scroll-locks the page, its lazy loaders
-won't fire, so `hydratePage()` scrolls the *real* page in small dwelling steps to trigger native
+live-merge later images (`mergeNewImages`): added pictures and videos, and a change to `src`, `srcset` or a
+lazy attribute (`LAZY_ATTRS`, `OBR.LAZY_IMAGE_SRCSET_ATTRS`) on an existing `<img>`, since a site's loader
+often fills the URL in after a sweep step's merge has run. The gallery scroll-locks the page, so its lazy
+loaders won't fire on their own: `hydratePage()` takes the lock off for the length of a sweep (under it a
+viewport-height body can become a scroll box of its own) and scrolls the *real* page in small dwelling
+steps to trigger native
 `loading=lazy` / IntersectionObserver / virtualized rows — on demand (progressive near the grid end,
 gated by `galleryAutoLoad`; `fillAhead` re-checks after every chunk or merge that grew the grid, not only on scroll, because a grid
 shorter than the 1.5-screen buffer has nothing to scroll and would stop after its first chunk. Once the grid's
@@ -145,7 +147,7 @@ stands in for the API; how the bar and macOS's own menu bar share the top edge i
 ## The auto-pick must not land on nothing
 
 The toolbar icon counts pictures before anything is on screen (`countMedia(true)`), and a count can
-promise what the grid cannot show. The first two rules below are the icon's. The third is also
+promise what the grid cannot show. The second rule below is the icon's alone. The first and third are also
 auto-open's under Smart pick, whose sentinel decides before a page's pictures have come. None applies
 where the mode was named, by a shortcut or a site's Reader or Gallery rule. The last covers every way in.
 
@@ -204,7 +206,8 @@ row; Wall's arrows keep their 80px nudge. **The Size slider picks a column COUNT
 (`columnCount`/`maxCols`/`syncSizeSlider`, layout-aware: Wall spans 2..max via `galleryColumns`, Ordered
 1..max via `galleryOrderedCols`): inverted (fuller bar = larger = fewer columns), clamped to `maxCols`
 (what fits at `MIN_TILE` px, never more than `MAX_COLS`, the options sliders' `max`, so a wide monitor is not offered 16 columns). **Layout + column count are remembered per-site** (`obr_gallery` map in
-`storage.sync`, mirrors `obr_picks` — bounded/LRU; `OBR.loadGalleryPref`/`saveGalleryPref`); Wall is the
+`storage.sync`, mirrors `obr_picks` — bounded/LRU; `OBR.loadGalleryPref`/`saveGalleryPref`; Options' Reset
+to defaults leaves it as it is); Wall is the
 default, a host opens Ordered only if it was left that way. **A relayout moves the tiles it has instead of
 remaking them** (`tileFor`): a Size step, a layout switch, a resize and a hide all rebuild the columns
 or rows around the same `<img>` elements. New ones would have to get their pictures from the browser's
@@ -281,10 +284,10 @@ embeds, which the overlays keep out.
   back from the tile just started. The big view, close and a re-layout stop every tile (a
   re-layout spares the one a "Play N videos" run is on): the first two pause them all explicitly
   (`pauseTiles`), since the overlay is only covered or hidden, and the browser pauses a tile that
-  a re-layout removes. The big view starts where the
-  tile stopped (`tileTime`).
+  a re-layout removes.
 - **Big view:** `.lb-video`, with native controls, replaces `.lb-img` (`showLbMedia`) and starts
-  from the beginning with sound; a refused play (no user gesture, as on a slideshow advance)
+  where the tile's player stopped, else at the beginning (`tileTime`), with sound unless the user has muted
+  the videos (`galleryVideoMuted`); a refused play (no user gesture, as on a slideshow advance)
   retries muted (it joins `autoMuted`, so the next video has its sound again). It sits above
   the prev/next click bands and stops short of the filmstrip, both of which would otherwise cover
   its controls; Fit width does not apply to it, since filling the width would push its control bar
@@ -331,10 +334,10 @@ embeds, which the overlays keep out.
   merge keeps an entry of the other kind without counting it as found, so auto-load under "Videos
   only" on an endless feed of pictures still stops at `END_SWEEP_MAX`. To keep the bar on one row
   they can cost the Wall/Ordered switch its words (`fitBar`).
-- **Counted by the toolbar's auto-pick only** (`countMedia(true)`): a page of videos opens in the
-  gallery from the icon. The reader's "Images · N" badge (kept current while the reader is open: `watchImages` in
-  `reader.js`) names pictures, so it counts pictures,
-  and so does the auto-open sentinel's own image gate. The gallery's total (the N in
+- **Counted wherever the mode is picked** (`countMedia(true)`, and the sentinel's `countImages` before it):
+  a page of videos opens in the gallery from the icon and by auto-open under Smart pick. The reader's
+  "Images · N" badge (kept current while the reader is open: `watchImages` in
+  `reader.js`) names pictures, so it counts pictures only. The gallery's total (the N in
   "0 / N selected") includes video tiles.
 - **Downloads:** a single video goes through `chrome.downloads` like a picture (no bytes through
   the worker; a URL without an extension saves as `.mp4`). A ZIP leaves selected videos out and
@@ -421,7 +424,7 @@ around a small near-square image** — deliberately NOT size-based (album art / 
 squares too). The lazy URL matters because a forum's below-the-fold avatars and emoticons are lazy
 `<img>`s with only `data-src`, and a rescued lazy image skips the size filter; two URL shapes cover
 them: an avatar CDN host (`//avatar2.site/…`) and an emoticon folder (`/emotion/`, `/smilies/`).
-Pinned by `tests/fixtures/forum-lazy-noise.html`. It runs inside `eachGalleryImg`, so `collect()` AND the badge `imageCount()` exclude the
+Pinned by `tests/fixtures/forum-lazy-noise.html`. It runs inside `eachGalleryMedia`, so `collect()` AND `countMedia()` exclude the
 same set — auto-filtered images are TAGGED, never silently vanished: they ride the same "N hidden"
 count/reveal, and Unhide on one stores a per-image **`+<target>` allow entry** that overrides the
 auto-filter from then on (the false-positive recovery path). (2) a manual **⊘ Hide** control on each
@@ -430,7 +433,7 @@ recommendation — it's what discriminates when URLs can't (content and avatars 
 a CSS selector stored as a `css:`-prefixed entry (`selectorScopeFor`: the image's own semantic class →
 a stable ancestor class + ` img` → `OBR._cssPathFor` unique-path fallback, which needs `reader.js` —
 always loaded before `gallery.js` in the real injection order, guarded for the gallery-only harness),
-matched element-level via `img.matches()` in `eachGalleryImg` (`<img>` only; background/`<source>`
+matched element-level via `img.matches()` in `eachGalleryMedia` (`<img>` only; background/`<source>`
 entries stay URL-filtered). Below it, three URL scopes (`OBR.hidePatternsFor`: this image / its
 folder — snapped to a known avatar path token when present / its whole host) — **absent for
 data:/blob: images** (their "pathname" is the whole base64 payload, a sync-quota poison; the element
@@ -441,7 +444,7 @@ host count AND serialized bytes (`HIDDEN_MAX_BYTES`, mirrors `obr_picks`; plus a
 cap); entry prefixes: none = URL glob (matched by the shared `globToRegExp` over `host+pathname`),
 `css:` = element selector, `+` = per-image allow — `urlMatchesHidden` skips the prefixed kinds.
 `collect()` drops matches (tagging them `hidden` while peeking), and `countMedia()` — the toolbar
-auto-pick and the reader's badge — drops the same ones through the shared `urlHidden`/`imgTagged`.
+auto-pick, auto-open's check and the reader's badge — drops the same ones through the shared `urlHidden`/`imgTagged`.
 The patterns live in storage and the gallery loads them on open, so each count caller runs
 `loadImageFilter()` first; a count taken without it ignores the site's Hide rules and Unhide allows. A **"N hidden · Show"** toolbar
 toggle (kept fresh by `mergeNewImages` too, for lazy-hydrating pages) reveals them dimmed with an
@@ -453,7 +456,8 @@ gallery is filtered; the reader is untouched.
 ## Gallery downloads
 
 **Gallery downloads** (with the reader's EPUB, whose pictures take the same path, one of two network
-features; the other is the Report page's web form): content scripts can't call `chrome.downloads` or
+features beyond loading the pictures and videos an overlay shows; the other is the Report page's web
+form): content scripts can't call `chrome.downloads` or
 fetch cross-origin, so `gallery.js` messages `background.js` — `obr-download-one` →
 `chrome.downloads.download` (no host perm needed); `obr-fetch-bytes` → SW `fetch` (needs
 `host_permissions`, sent with `credentials:'omit'` so no logged-in content is captured; an image
@@ -468,18 +472,27 @@ keeps the shape identical to `originsForRule`) — note `permissions.contains` d
 ported pattern, so the strip is about consistency, not API validity. `<all_urls>` stays in the manifest as the declared maximum (images can live anywhere)
 and remains reachable as a deliberate "Allow all sites instead" opt-out in `permission.html` — never
 the default. This is what keeps the options **Site access** card meaningful: a broad grant subsumes
-every per-site row, so silently escalating to it made the card useless.
+every per-site row, so taking one silently would leave them all redundant.
+
+**The permission window's address names no site.** Chrome keeps every address in the browsing history, an
+incognito tab's request included, so the worker leaves what to ask for in `chrome.storage.session` under
+`OBR.PERM_PREFIX` plus the random `request` number, and only that number is in the address. The entry stays
+until the window is answered, closed or withdrawn, so a reload still knows what to ask. When the worker has
+stopped and the window is closed unanswered, nothing sees it go, and the entry stays in memory until the
+browser quits.
 
 **A ZIP's bytes travel one picture per message.** Chrome refuses an extension message over 64 MiB
-(measured in `gallery.spec.js`), so a whole selection returned as one base64 reply never arrived
-past about 48 MB of pictures, and the page read the silent channel as a permission wait. The ZIP
-first sends `{ askOnly: true }` over every URL: the permission ask, which fetches nothing and is
+(measured in `gallery.spec.js`): a large selection sent back as one base64 reply would never arrive, and the
+page would take the silence for a permission wait. The ZIP
+first sends `{ askOnly: true }` over every http(s) URL: the permission ask, which fetches nothing and is
 the only send that can open the prompt, so the only one whose `null` waits (`retryUntilAnswered`).
 The two steps are `OBR.askForPictures` and `OBR.fetchPictures` in `settings.js`, shared with the EPUB.
 The second asks for each picture with `noPrompt`, `FETCH_LANES` at a time, and turns its
-bytes into a `Uint8Array` as it lands; a `null` there is that picture failing. The worker's
-`fitReply` fails any picture that would push a reply past `REPLY_MAX` (background.js), so a
-picture too big to travel alone lands in the failed count instead of breaking the reply. The
+bytes into a `Uint8Array` as it lands; a `null` there is that picture failing. The worker stops
+reading a picture that would pass `REPLY_MAX` as base64 (`fetchBytesBase64` in `background.js`), so one
+too big to travel alone lands in the failed count instead of breaking the reply; `fitReply` holds a
+reply of several to the same limit. A `data:` or `blob:` picture skips the worker: the page reads it
+itself (`OBR.readFromPage`), which needs no permission. The
 archive is built in the page's memory and `zip.js` is not ZIP64, so a selection past
 `OBR.ZIP_MAX_BYTES` stops with `galleryZipTooLarge` and saves nothing.
 

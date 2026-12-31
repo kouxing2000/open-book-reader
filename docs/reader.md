@@ -163,7 +163,8 @@ Korean) goes by its place on the keyboard (`e.code`), and so does the Turkish `�
 letter that does; not while typing in a field, nor with Alt or AltGr. Every other key is what it
 says: the letters of Dvorak and AZERTY, an `è`, and the arrows and Esc that Neo puts on letter keys.
 
-Paging is keyboard (`ArrowRight`/`Down`/`PageDown`/space and their reverses) **and** pointer. The
+Paging is keyboard (`ArrowRight`/`Down`/`PageDown`/Space forward, `ArrowLeft`/`Up`/`PageUp`/Shift+Space
+back) **and** pointer. The
 click handler in `build()` splits the viewport by width: below `EDGE_FRAC` (0.28) turns back,
 above `1 - EDGE_FRAC` turns forward, and the middle band toggles the auto-hidden chrome **on touch
 only**. A tap needs no touch listener to page — Chromium synthesizes a `click` carrying `clientX`,
@@ -194,11 +195,12 @@ so a session's first tap is already in touch mode by click time. `coarsePrimary`
 constant used for the footer hint's *wording* only, so a phone does not open showing keyboard
 shortcuts. `pen` is deliberately not touch — a stylus hovers, so it wants the mouse behaviour.
 
-`tests/reader-touch.spec.js` pins all of it, and is the only spec that runs below
-`singlePageBelow` (720) — i.e. the only coverage of the one-column layout a phone gets.
+`tests/reader-touch.spec.js` pins all of it: the only spec that drives the reader by touch. Other
+specs also open the one-column layout below `singlePageBelow`, with a mouse.
 
 **A picture the page draws smaller than its own pixels opens in the picture viewer instead of
-turning the page** (`zoomTarget` → `openZoom`, ahead of every other branch of the click handler).
+turning the page** (`zoomTarget` → `openZoom`, ahead of the click handler's links and page turns; only
+dismissing an open popover comes before it).
 The viewer shows it at its own width, never enlarged: a picture more than two screens tall at
 that width scrolls, anything shorter is fitted to the window. It loads the largest file on
 offer: the file a picture links to (most CMSs link the original), else the widest `srcset`
@@ -229,9 +231,9 @@ same spread. The rules, each pinned in `reader.spec.js` / `reader-touch.spec.js`
 - **The viewer is the overlay's sibling, never its child.** Inside the overlay, a backdrop click
   would bubble into the page-turn handler: in an edge band it would close the viewer AND turn the
   page.
-  Being outside also keeps its mousemove from waking the chrome. While open it holds focus, so
-  the document keydown handler only takes Esc and leaves every other key to the viewer's native
-  scrolling.
+  Being outside also keeps its mousemove from waking the chrome. While open it holds focus. The
+  document keydown handler takes Esc (close), Tab (kept inside the viewer) and Cmd/Ctrl+P (close, then
+  the reader's own print), and leaves every other key to the viewer's native scrolling.
 
 **Video and audio in an article play in place, and a video plays only on the spread you see.**
 `applySpread()` ends in `pauseHiddenVideos()`, so every route to a new spread (turn, Home/End, a
@@ -270,15 +272,17 @@ Three rules keep the feature from fighting the player, each pinned in `reader.sp
 edge clicks and taps alike). The book nudges about 10px the way the turn would have gone, and the
 footer comes up with the indicator reading "End of article" / "Start of article" ahead of the page
 count. The label lasts until the next `applySpread()` rewrites the indicator. A full last spread
-gets no colophon (it only fills a blank page), so without this it looks like any other spread and a
-next-key press reads as broken. Reduced motion, or a turn still in flight, skips the nudge but
-keeps the label.
+gets no colophon (it only fills a blank page), only the inline end mark (`ensureEndMarkEl`,
+`docs/engagement.md`), and that is left out where it would take a page of its own. Without this answer
+such an end looks like any other spread and a next-key press reads as broken. Reduced motion, or a
+turn still in flight, skips the nudge but keeps the label.
 
 ## The toolbar — Aa, ⋯, and a width fit instead of breakpoints
 
 The topbar is the mode switch, the title, and then **Aa · ◐ · ⛶ · [Pick] [Remove] [Print] [Markdown] · ⋯ · ✕**. Aa
-is a popover with text size, reading font, theme, columns and Max book width (the `+` `−` `T` keys
-reach size and theme; the columns row is hidden at one page per view, where the count does nothing); ◐
+is a popover with text size, reading font, theme, columns, the vertical-text switch (on a mostly
+Chinese or Japanese article) and Max book width (the `+` `−` `T` keys reach size and theme; the columns
+row is hidden at one page per view, where the count does nothing); ◐
 cycles the theme in one tap, as `T` does; ⋯ is a menu with everything else. The Aa and ⋯ popovers
 are hand-rolled (`togglePop` / `closePop`) because the `popover` attribute needs Chrome 114 and the
 manifest's floor is 102. They live inside `.obr-topbar`, so the
@@ -301,7 +305,8 @@ a small window or with four columns a page can be narrower than one long word (a
 command). `overflow-wrap: break-word` on `.obr-content` breaks such a word across lines; without it
 the word runs past the page edge, where the page clips it.
 
-⋯ always holds **⤓ EPUB**, Share, Settings and Report. EPUB has no inline button at any width: the bar
+⋯ always holds **⤓ EPUB**, Settings and Report, and Share on a web page (`OBR.canShareArticle`: a
+local file's path is private). EPUB has no inline button at any width: the bar
 is full, and a saved book is an occasional act.
 
 **Pick, Remove, Print and Markdown are `FLEX_ACTS`**: inline while the bar has room, in ⋯ when it does not —
@@ -313,8 +318,9 @@ the inline actions from the right, then the reading-time meta, then the mode swi
 step: it always shows, because on a phone (no `T` key) it is the only one-tap theme switch. The
 price is the title on the narrowest bars, which can fall below `TITLE_MIN` — about 60px at 360px
 wide, less when the images badge shows. `fitControls` runs when the host is first shown, after
-every render (title and meta change width), on resize, and when the picker ends — a resize during a pick is skipped while the host is hidden, and a cancelled pick re-renders
-nothing, so without that call a narrowed window leaves ✕ off-screen. **The bar is
+every render (title and meta change width), on resize, when the images count or a setting changes, and
+when the picker ends — a resize during a pick is skipped while the host is hidden, and a cancelled
+pick re-renders nothing, so without that call a narrowed window leaves ✕ off-screen. **The bar is
 never allowed to wrap**: a second row sits in the bar's transparent gradient tail with the article
 showing through the buttons. `syncTypePop` keeps the Aa readout and marked segments true on every path
 that changes them, including an Options-page change and the OS flipping an 'auto' theme.
@@ -382,9 +388,9 @@ print.
   the page in its own). The dropdown also lists the font in effect when it is no longer on the
   list, so it never names a font the reader isn't using.
 - **More fonts…** relays `{ type: 'obr-open-options', focus: 'font' }`; background.js stashes
-  `obr_options_focus` the way the ⚙ scope rides `obr_options_site`, and options.js opens the
-  Reader card (it may have been left collapsed) and scrolls to the font row, in a fresh tab or one
-  already open.
+  `obr_options_focus` the way the ⚙ scope rides `obr_options_site` (Content override), and options.js
+  opens the Reader card (it may have been left collapsed) and scrolls to the font row, in a fresh tab or
+  one already open. The status pill's "Edit rules for <site>…" sends `'removed'` the same way.
 - **This site's font** copies the computed `font-family` of the page's largest prose block
   (`OBR._proseStats`'s `maxEl`, a leaf `p`/`blockquote`/`li` of 20+ words; else `<body>`), once per
   open. It is copied because the host's `all: initial` cuts inheritance. The page's web fonts still
@@ -422,9 +428,9 @@ spine; `curl` = the leaf sliced into a nested chain of vertical strips that each
 `layout()` and in Home/End/`close()`, so any relayout/close aborts an in-flight turn and snaps to the
 (already-correct) end — re-entrancy is fast-forward, guarded by `activeFlip.layer === layer` on the WAAPI
 `finished` callback. Only runs for **even** columns-per-spread (needs a center spine); odd/single-page/
-reduced-motion/`slide`/`off` take the plain translateX path. **GOTCHA — the turning leaf must be sized to
-the full PAPER PAGE (text column + the paper's white margins), not the viewport text area**, or it renders
-visibly smaller than the laid page from the first frame; `pageGeom()` computes the page-relative spine /
+reduced-motion/`slide`/`off` and vertical text take the plain translateX path. **GOTCHA — the turning
+leaf must be sized to the full PAPER PAGE (text column + the paper's white margins), not the viewport
+text area**, or it renders visibly smaller than the laid page from the first frame; `pageGeom()` computes the page-relative spine /
 page width / margins and every panel (`makePagesClone(tx, ty)` with the `padY` margin offset) is built
 from it. **GOTCHA (curl) — the bow must relax to FLAT by edge-on, keep its net free-edge rotation
 (leaf angle + cumulative bow) under ~90°, and live only in the half where the strips face the reader**
@@ -441,7 +447,7 @@ MEASURE element rects (`offsetWidth`/`getBoundingClientRect`) before blaming a t
 Every panel is positioned by index math — column *k* sits at `k * stride` — which is only true
 while **(1)** the cached pagination still describes the live strip and **(2)** the clones paginate
 exactly like it. Both stop being true on their own, and when they do the turn animates content from
-somewhere else in the article: the long-running "the flip sometimes takes the wrong image" report.
+somewhere else in the article.
 
 - **(1) Stale pagination.** The browser re-flows the multicol strip whenever content changes size,
   and only some of those reflows announce themselves. `watchMedia()` hears `img` load/error and
@@ -450,9 +456,8 @@ somewhere else in the article: the long-running "the flip sometimes takes the wr
   column silently (hence the `loadingdone` listener beside it). `flip()` therefore does not trust
   `mediaTimer`: it compares `liveColumnCount()` (measured off `scrollWidth`) against `totalColumns`
   and re-runs `layout(true)` on any disagreement — one cheap read, and `pageGeom()` forces layout a
-  moment later anyway. `endActiveFlip()` runs before that `layout(true)` on purpose: the old
-  `!activeFlip` guard skipped the re-measure whenever a turn was in flight, which made the SECOND
-  tap of a fast double-flip the one that went wrong.
+  moment later anyway. `endActiveFlip()` runs before that `layout(true)` on purpose: a turn in flight
+  must not skip the re-measure, or the second tap of a fast double-flip turns from stale columns.
 - **(2) A clone that re-paginates.** A cloned `<img>` does **not** inherit the original's loaded
   state — it re-runs source selection, and with nothing to size it from it lays out at 0 until the
   bytes arrive. With `.obr-pages img { height: auto }` and `column-fill: auto`, one collapsed image
@@ -466,15 +471,11 @@ somewhere else in the article: the long-running "the flip sometimes takes the wr
   measure-once point: cloning `pagesEl` per panel would be equally coherent (a turn is one
   synchronous task, so the tree cannot change mid-turn) but would re-measure for all 19.
 
-  > **The pin MUST be an inline style — `width`/`height` attributes do nothing here.** It is tempting
-  > to "fix it at the source" by stamping attributes from `naturalWidth`/`naturalHeight`, so any
-  > future clone sizes itself. That does not work in this codebase: `reader.style.js` sets
-  > `width: auto` (`:183`, deliberately, to release legacy `<img width>`) and `height: auto` (`:173`)
-  > as AUTHOR rules, which outrank the attributes' presentational hint. Only `aspect-ratio` survives,
-  > and a ratio cannot size a replaced element when neither side is definite. Measured in real
-  > Chromium under exactly those rules, an un-loaded `<img>`: **`0x0` with the attributes, `0x0`
-  > without them**, `40x1400` once `width: auto` is dropped. An attribute-based version looks like a
-  > root-cause fix, tests green on "the attributes were written", and leaves the bug fully in place.
+  > **The pin MUST be an inline style — `width`/`height` attributes do nothing here.** Stamping them
+  > from `naturalWidth`/`naturalHeight` looks like the root-cause fix and leaves the bug in place:
+  > `reader.style.js` sets `width: auto` and `height: auto` on the pictures as AUTHOR rules, which
+  > outrank the attributes' presentational hint. Only `aspect-ratio` survives, and a ratio cannot size
+  > a replaced element when neither side is definite, so an un-loaded picture is `0x0` either way.
 
 **Media in the snapshot is inert.** A cloned `<video>`/`<audio>` is a NEW player that fetches,
 buffers and decodes its source by itself, and a curl turn copies the snapshot ~20 times, so
@@ -501,24 +502,18 @@ carrying a load-dependent box that the pin does not cover, which is cheaper than
 machinery — and `mediaCensus().unpinned` counts exactly those: `canvas`, `audio`.
 (Not `iframe` or `form` — `sanitizeContentHTML` strips both, so they can never be in the flow.)
 
-> **Two ways to write this guard that LOOK right and detect nothing. Both were written, and both
-> passed review, before either was found inert.**
+> **Two ways to write this guard look right and detect nothing:**
 > - *Equal `scrollWidth` as a fast path.* It is quantised to whole columns, so a divergence smaller
->   than the slack in the final column shifts every subsequent column while the column *count* stays
->   identical — measured, ~1 layout in 6 lands in that hole with 30-40 blocks displaced.
-> - *Comparing `.obr-content > *` heights.* Readability wraps the whole article in one
->   `<div id="readability-page-1">`, so that list is `[h1, byline, wrapper, colophon]` — and a block
->   fragmented across columns has an `offsetHeight` that **saturates at the fragmentainer height**.
->   Measured on `/tall-figures.html`: live and a clone with *half* the column count both report
->   `[36, 26, 748]` against a `clientHeight` of 748. The walk compared three constants and returned
->   "fine" for every animated range.
+>   than the slack in the final column displaces blocks while the column *count* stays identical.
+> - *Comparing `.obr-content > *` heights.* Readability wraps the whole article in one `<div>`, and a
+>   block fragmented across columns has an `offsetHeight` that **saturates at the column height**, so
+>   the walk compares constants.
 >
-> The lesson is not "avoid those two". It is that a guard nothing can reach looks identical to a guard
-> that works. **`OBR._pinPass = false`** (same shape as `OBR._fitPass`) exists for exactly this: it
-> pins the snapshot's media to ZERO — the real failure — so the suite drives `flipOverlayValid` for
-> real. It pins to zero rather than skipping because a merely un-pinned clone re-fetches from cache
-> and sizes itself perfectly well, detecting nothing. The test is red against an inert guard; verify
-> that, not just that it passes.
+> A guard nothing can reach looks identical to a guard that works. **`OBR._pinPass = false`** (same
+> shape as `OBR._fitPass`) pins the snapshot's media to ZERO — the real failure — so the suite drives
+> `flipOverlayValid` for real. It pins to zero rather than skipping because a merely un-pinned clone
+> re-fetches from cache and sizes itself perfectly well. After changing the guard, check that this
+> test goes red against an inert one, not just that it passes.
 
 Every detection increments `flipDesyncs` / `lastFlipDesync`, surfaced through `OBR._diagReader()`
 and warned to the console under `OBR.debugTiming(true)` — so the next field report is a number
@@ -527,8 +522,9 @@ instead of a maybe. Purely local, nothing is sent anywhere.
 ## Print / Save as PDF
 
 **Print / Save as PDF** (`reader.js`: `OBR.printReader` + the pure, testable `OBR._buildPrintDoc`): the
-🖨 Print action (inline in the topbar or in its ⋯ menu, and the `P` key) reuse the article Readability already parsed (`lastArticle`, captured
-in `open()`) to build a clean, flat, **vertically-flowing** document and hand it to the browser's print
+🖨 Print action (inline in the topbar or in its ⋯ menu, and the `P` key) takes `lastArticle`, the article on
+screen (set by the open, a pick, "Use full page" and every ⊘ Remove change, so a removed piece is not
+printed), and builds a clean, flat, **vertically-flowing** document for the browser's print
 dialog — which is also where "Save as PDF" lives, so print and PDF are one feature, no library. The
 print doc is always a white paper theme (honors font family + line-height, but NOT the screen px size or
 dark/sepia theme — paper wants white) and deliberately drops ALL `column-*`/`translateX`/`overflow`
@@ -598,7 +594,7 @@ converted by the **vendored** `turndown.js` (Turndown, MIT — injected before `
 Images stay remote links, so the file is small and the images load from their origin when a
 Markdown viewer renders them. **Every URL in `lastArticle.content` must be absolute**, or the
 saved file carries dead links: Readability's path already absolutizes (`_fixRelativeUris`), and
-`rawFallback` (selections, and picks Readability rejects) does the same through `absolutizeUrls`,
+`rawFallback` (selections, and picks it takes over: Content override) does the same through `absolutizeUrls`,
 leaving a `#frag` link relative by Readability's own rule. Inside the reader the difference is
 invisible (same base), which is why the regression test asserts on the exported file.
 
@@ -701,7 +697,9 @@ sync quota) as one bounded, LRU-pruned map `obr_positions` keyed by `OBR.positio
 pathname, plus `?~` + an `OBR.fingerprint` of the query when there is one, because query-routed
 sites put every thread on one pathname (`news.ycombinator.com/item?id=`, phpBB
 `viewtopic.php?t=`). A stacked story other than the first keys by its headline instead (`wholeKey`,
-see Stacked stories). Campaign tags (the shared `TRACKING_PARAM` list) are dropped and the rest
+see Stacked stories), and a saved pick by the address key plus `#pick` (`pickKey`). A selection and a
+pick not saved for the site have no key, so no position is kept; an auto-open writes none until a page
+is turned (`untouchedAutoOpen`). Campaign tags (the shared `TRACKING_PARAM` list) are dropped and the rest
 sorted before the fingerprint, so one article reached through different links keeps one
 position. The key holds only the fingerprint, never the query text, at any length: a query can
 carry a session or sign-in token, and the map is only ever looked up, never read back as
@@ -744,12 +742,12 @@ before. With debug timing on, a `[OBR reader] close` line says which way the pag
 on the page).
 
 Measure a change here with the real-site sweep through `npm run test:manual`: scroll each page in
-`tests/fixtures/sweep-sites.json` to 25%, 50% and 75% of its height. A sweep that scrolls to a
-known paragraph cannot fail this way, which is how the scrolled-past gap first went unseen.
+`tests/fixtures/sweep-sites.json` to 25%, 50% and 75% of its height. Never scroll to a known paragraph
+instead: that always puts a paired one in view, so it cannot test a screen that has none.
 
 - **"Has not moved" is a fingerprint, `p`, saved with the position.** It is an FNV-1a hash of the
-  top paragraph's key, so the map never stores article text. It is written at open and again
-  after a close scrolls the page. Two cases need it:
+  top paragraph's key, so the map never stores article text. It is taken at open, again after a close
+  scrolls the page, and saved with every position write. Two cases need it:
   - **Close then reopen must be exact.** The paragraph close scrolls to usually STARTS a spread
     earlier than the one being read, so treating it as a fresh scroll would reopen one spread
     early and save that.
@@ -802,10 +800,10 @@ known paragraph cannot fail this way, which is how the scrolled-past gap first w
   mid-animation. It subtracts the site's `scroll-padding-top`, which is how a site declares its
   sticky header's height.
 - **An open placed by the page's scroll is not a finish.** It opens on a spread, and opening
-  records that spread as the position. But landing on the last spread that way does not mark the
-  article finished. Only reading or resuming to it does, so the colophon's lifetime count and the
-  auto-open ask guard stay honest. A press past the end (`bumpEdge`) counts as reading to it,
-  exactly as End does.
+  records that spread as the position (an auto-open waits for a page turn). But landing on the last
+  spread that way does not mark the article finished. Only reading or resuming to it does, so the
+  colophon's lifetime count and the auto-open ask guard stay honest. A press past the end (`bumpEdge`)
+  counts as reading to it, exactly as End does.
 - **Where the screen began is measured with the caret under its top edge** (`caretRangeFromPoint`
   on the live page), never with the block's rect. Where something else covers the edge (a sticky
   header), the hidden share of the block's height stands in, which is coarser by a line or two.
@@ -893,7 +891,7 @@ Judge any change to it on real pages, A/B on the SAME frozen DOM (two live loads
 themselves — ads, consent walls, A/B tests): where it touches nothing the parse is identical by
 construction, so only pages where it removes or unwraps something need comparing.
 
-Readability also renames every in-article `<h1>` to `<h2>` (`readability.js:720`), so a page using
+Readability also renames every in-article `<h1>` to `<h2>` (`_prepArticle`), so a page using
 `h1` sections over `h2` subsections loses a level. That one is left alone: vendored code, and no
 page in the sweep showed it. The Markdown export closes the other kind of hole — a page that jumps
 `h1` → `h3` — by renumbering body headings to start at `##` with no gap (`renumberHeadings`); the
@@ -989,8 +987,8 @@ through, and mutates `lastArticle` so print and the Markdown export read the sam
 the FIRST `h1`–`h3` only when no text precedes it and its normalized text (NFKC, lowercase,
 whitespace and punctuation stripped) equals the whole title or one separator-delimited PART of it.
 A whole part, never a substring: that is what keeps a section heading that merely shares a word
-with the title. On English pages it is a subset of what Readability already removed; its new
-reach is CJK reads and picks/selections, which never pass through Readability.
+with the title. On an English page or pick it is a subset of what Readability already removed. What it
+adds is CJK reads, and selections and raw-block picks, whose body Readability did not write.
 
 ## Collapsible sections (`<details>`) open, and keep their levels
 
@@ -1032,20 +1030,21 @@ without the restore.
 
 **Content override — when extraction picks the WRONG block** (`reader.js`, plus pick storage in
 `settings.js`). Readability is a guesser; the manual override has three escalating layers, all
-zero-new-permission. (1) **Selection** — if text is selected when the reader opens (and the
-`readSelection` setting is on, default), read EXACTLY that selection (**A selection is copied, not
-parsed**, below). (2) **Element picker** — the ⌖ Pick
-toolbar action (and the status pill's "Wrong content?" menu) starts `startPicker()`: a uBlock-style hover-to-
-highlight over the REAL page in a SEPARATE shadow host (`#obr-pick-host`), with the reader hidden and
+zero-new-permission. (1) **Selection** — if at least 40 characters are selected when the reader opens
+(`currentSelection`; fewer read as a stray drag) and the `readSelection` setting is on (the default),
+read EXACTLY that selection (**A selection is copied, not parsed**, below). (2) **Element picker** — the
+⌖ Pick toolbar action (and the status pill's "Wrong content?" menu) starts `startPicker()`: a
+uBlock-style hover-to-highlight over the REAL page in a SEPARATE shadow host (`#obr-pick-host`), with the reader hidden and
 page scroll unlocked (the same toggles `open()`/`close()` and the gallery's `hydratePage` use); a
 click re-renders in place via `endPicker(node)` → `extractFromNode`. The reader keydown handler gates
 on `pickerActive` so the picker owns its keys while it's up (**From the keyboard**, below). The status pill's "Wrong content?" does NOT
-appear on every whole-page open — only when the extraction looks **suspect** (`wholeExtractionSuspect`:
-it failed/returned the placeholder, OR — on a page with **≥200 prose words** (`proseWordCount`) — the
-extracted text totals **< half** that prose, the "grabbed a sidebar / teaser / truncated" cases). A
-confident or same-size-wrong parse stays quiet; the ⌖ Pick toolbar action (inline, or in ⋯ on a
-narrow window) is the always-available affordance, and an explicit "Use full page" (`reExtractWholePage`) clears the suspect
-flag so it won't second-guess the user's choice. It's a heuristic — a short post on a comment-heavy page
+appear on every whole-page open — only when the extraction looks **suspect** (`wholeExtractionSuspect`):
+on a page with **≥200 prose words** (`pageWordsFor`) the extracted text totals **< half** that prose, the
+"grabbed a sidebar / teaser / truncated" cases. A page with no article at all gets the **empty state** in
+place of the text (`renderContent`), with the same two offers, pick a block and report, so the pill stays
+silent there. A confident or same-size-wrong parse stays quiet; the ⌖ Pick toolbar action (inline, or
+in ⋯ on a narrow window) is the always-available affordance, and an explicit "Use full page"
+(`reExtractWholePage`) clears the suspect flag so it won't second-guess the user's choice. It's a heuristic — a short post on a comment-heavy page
 can false-positive (acceptable: non-blocking hint, ⌖ Pick always there). (3) **Saved pick** — "Save for this
 site" stores a CSS selector per host in `chrome.storage.SYNC` (`obr_picks`, bounded/LRU to `PICKS_MAX`,
 follows the user across devices like the site mode-rules). `OBR._cssPathFor` builds the selector
@@ -1075,22 +1074,21 @@ Picked block / Saved pick), what ⊘ Remove left out, then auto-open, each with 
 popover state (`openPop === 'status'`, so Esc and an outside click close it). It sits in the 26px band
 `layout()` leaves under the text (paper = window minus 24px, centred, 14px padding), so it covers no word
 and never auto-hides; the footer reserves its measured width (`--obr-status-w`, `fitStatus`). Pinned at
-1280, 900 and 412px wide by the `status pill placement` tests. The Options page lists saved picks (`#picks`, via `OBR.loadPicks`/`OBR.clearPick`)
-with an **editable CSS-selector field** (auto-save like every other setting: live ✓/✗ syntax check,
-valid edits re-save via `OBR.savePick`; **Esc** cancels an in-progress edit, and a per-row **↶ Revert**
-— shown only when changed — restores the selector from when the page opened) and per-row remove;
-"Reset to defaults" clears them too. The reader/gallery **⚙ pass the current host** to
-`OBR.openOptions(host)`; the SW **stashes the host in `chrome.storage.session` then calls
-`openOptionsPage()`** (so an already-open options tab is FOCUSED, not duplicated — we can't dedupe via
-`tabs.query` without the forbidden `tabs` perm) and `options.js` consumes the stash on load + re-scopes
-live via `storage.onChanged`, which **scopes the site-rules + saved-picks lists to that one site** (a
-"Show all" chip clears it; global settings stay visible) — a context deep-link, not a search box. (A
-direct `options.html?site=<host>` URL still scopes too, for tests / hand-built links.) Precedence: **selection ▶ saved pick ▶ whole
-page**. The shared core
-is `parseBaseDoc(documentClone)` (whole page) and `scopedBaseDoc(el)` (full-doc clone whose body is a
-CLONE of `el`, so baseURI/relative-URL resolution survives and the live page is never mutated), with
-`rawFallback(el)` (the node's own script-stripped HTML) when Readability rejects a small root, and
-for every selection. Tests:
+1280, 900 and 412px wide by the `status pill placement` tests.
+
+**Options, scoped to a site.** Options lists the saved picks, each with an editable selector (`#picks`).
+The reader/gallery **⚙ pass the current host** to `OBR.openOptions(host)`; the worker **stashes it in
+`chrome.storage.local`** (`obr_options_site`) **and calls `openOptionsPage()`**, so an already-open
+Options tab is FOCUSED, not duplicated (finding it through `tabs.query` would take the forbidden `tabs`
+permission). `options.js` reads and clears the stash on load and on `storage.onChanged`, and scopes every per-site list to that site; "Show all" clears the
+scope, and global settings stay visible. A direct `options.html?site=<host>` URL scopes too.
+
+**Precedence: selection ▶ saved pick ▶ whole page.** The whole page goes through `parseWholePage` and
+then `parseBaseDoc`; a pick goes through `scopedBaseDoc(el)` (a full-doc clone whose body is a
+CLONE of `el`, so baseURI/relative-URL resolution survives and the live page is never mutated) and the
+same `parseBaseDoc`. `rawFallback(el)`, the node's own HTML through the sanitizer, serves every
+selection, and takes over a pick (`extractFromNode`) when Readability returns nothing or throws, or when
+it keeps none of a block's four or more pictures: what the user pointed at outranks the parse. Tests:
 `tests/fixtures/wrong-content.html` (a genuine `#real-article` vs a larger `#decoy`) drives the
 selection / picker / saved-pick specs in `reader.spec.js`.
 
@@ -1118,11 +1116,11 @@ fallback fired). `K` is every picture the reader shows, each output picture clai
 pictures sharing a URL stay two. Every picture in the block lands in one bucket: kept as-is,
 `swapped=` (kept but showing another URL, normally Readability upgrading a not-yet-loaded lazy
 picture, naming the attribute it came from), `lost=[{src, size, why}]`, or `notCollected=` (a CSS
-or `data-bg` background, or an iframe — the reader collects `<img>` only). On a raw-block path
-Readability never ran, so a loss there is put down to the sanitizer only. Readability removes nodes without a trace, so
-`logPickImages` re-derives each `why` from the rules it applies, read off the vendored prototype
-(`REGEXPS`, `UNLIKELY_ROLES`, `_isProbablyVisible`) on the picture's ancestors up to the picked
-block: hidden, page-chrome class or role, byline, share block, `<aside>`/`<footer>`/`<form>`/`<iframe>`,
+or `data-bg` background, or an iframe — the reader collects `<img>` only). On a raw-block path the body
+is not Readability's, so a loss there is put down to the sanitizer only. Readability removes nodes
+without a trace, so `logPickImages` re-derives each `why` from the rules it applies, read off the
+vendored prototype (`REGEXPS`, `UNLIKELY_ROLES`, `_isProbablyVisible`) on the picture's ancestors up to
+the picked block: hidden, page-chrome class or role, byline, share block, `<aside>`/`<footer>`/`<form>`/`<iframe>`,
 a placeholder src, or else "scoring or cleanup" with the nearest classed ancestor. A rule match is
 the probable cause, not a trace — Readability re-parses without its class-name strip when the first
 pass comes out short. The render pass that drops placeholder-src pictures logs its own
@@ -1184,7 +1182,8 @@ a piece says how far each choice reaches, and one visit can take several pieces.
 **Whatever can go this time can go for good.** The last two lasting choices are for a piece that has no name
 of its own (`plainRules`): a box called `content-box`, a picture, a link, a drawing. They are offered only
 when neither of the first two takes the whole piece, and only one of them, the first whose trial takes the
-whole piece. Where that trial takes more than one piece, it is called "This kind of box".
+whole piece. It is called "This kind of box" where that trial takes more than one piece, and for a words rule
+on a box of several paragraphs.
 
 1. **The file of its picture**, for a picture, alone or with its caption. The rule holds the file name and its
    folder, since `original.jpg` can be any picture, and never the query, which can hold a token: rules sync.
@@ -1248,8 +1247,9 @@ says which one and offers the list in Options. A short post under a long promo b
 
 **The menu offers only what it has tried** (`cutOptions` → `tryCut`, the same `leaveOut`): the number and
 the red marks are the pieces the reader would drop, so a match in the sidebar is not counted. The class for
-"this kind of box" comes from `boxSelector`: the element or a wrapper that holds nothing more, the longest
-single class that matches no more of the page than all its classes together, else its id. A name that
+"this kind of box" comes from `boxSelector`: the element or a wrapper that holds nothing more, and the longest
+of its classes that matches no more of the page than all of them together, else all of them joined. With no
+class to go by, its id. A name that
 holds a state, or only words of layout, is passed over (`namesKind`): WordPress's `alignnone` on one
 unwanted picture is on every picture of the next article. A class that would take more than half of the
 article is the site's name for a paragraph and is not offered.
@@ -1327,11 +1327,7 @@ checks have no fixture of their own (the last is also covered by the duplicate-p
 
 A pick or a selection is never merged — it is exactly what the user pointed at. Debug mode
 (`OBR.debugTiming(true)`) logs each decision as `split body: merged N part(s)` or `none`, with the
-kept/missing block counts, the signature, dropped duplicate/empty pieces and the verdict. The
-full-open tests first assert what bare Readability kept and missed, so they cannot pass
-vacuously; the wrappers, stream, cards and pull-quote fixtures call `OBR._splitBodyParts` with a read that kept
-exactly the story, because Readability's own sibling rules already climb to the shared wrapper on
-those synthetic pages.
+kept/missing block counts, the signature, dropped duplicate/empty pieces and the verdict.
 
 ## Stacked stories — a page that appends the next articles as you scroll
 
@@ -1389,34 +1385,31 @@ Known limits:
 
 - **Tall images force blank pages — fixed per-FIGURE, not by the CSS cap alone.** A portrait image
   (a phone screenshot, a scan) taller than the space left in its column can't share that column under
-  `break-inside: avoid` (`reader.style.js`), so it bumps to the next one and strands the remainder blank
-  — the "left page ends after two paragraphs, right page is just the image" report. The CSS
+  `break-inside: avoid` (`reader.style.js`), so it bumps to the next one and strands the remainder
+  blank. The CSS
   `max-height: calc(--obr-colh * var(--obr-imgcap))` ceiling is only the coarse BACKSTOP: it is a global
   penalty for a LOCAL collision (it shrinks images that never collide) and can't fit a figure to the
   exact slack. The real fix is `reader.js`'s **`fitTallFigures()`**, run inside `layout()` right before
   the `totalColumns` measure so pagination, the colophon fit (`docs/engagement.md`) and the anchor
-  restore all see corrected geometry. It measurably cuts BOTH column count and stranded blank tails on
-  `tests/fixtures/tall-figures.html` — re-measure there rather than trusting any number quoted here,
-  since the values move with font metrics, viewport height and Chromium version.
+  restore all see corrected geometry. Measure a change on `tests/fixtures/tall-figures.html`, by column
+  count and stranded blank tails: the values move with font metrics, viewport height and Chromium
+  version.
   Load-bearing details, each probe-verified — change none of them casually:
   - The multicol fragmenter can't be asked "space remaining before element X", so slack is measured
     POST-layout. A block fragmented across a column break has a USELESS union `getBoundingClientRect`
-    (measured 1168px across a 544px column) — find the flow end with a **Range's per-fragment
-    `getClientRects()`**, whose last rect is the true end. Range start is the PREVIOUS figure, keeping
-    the sweep O(content) instead of O(content x figures).
-  - Measure everything RELATIVE to `pagesEl`'s rect; that cancels the horizontal `translateX`
-    (verified identical at `translateX(0)` and `translateX(-3744px)`).
+    — find the flow end with a **Range's per-fragment `getClientRects()`**, whose last rect is the true
+    end. Range start is the PREVIOUS figure, keeping the sweep O(content) instead of O(content x figures).
+  - Measure everything RELATIVE to `pagesEl`'s rect; that cancels the horizontal `translateX`.
   - Reserve the figure's **margins** explicitly: `getBoundingClientRect` is the BORDER box, so
-    `block - image` covers `<figcaption>` but NOT `margin: 1em 0`. Missing them under-reserves ~2em, the
-    figure still bumps, and you've shrunk the image for nothing — the measured result was total waste
-    going UP while images got smaller, a pure loss. Then **verify-or-revert**: after each shrink, confirm the figure actually moved up a
-    column, else restore it. That is what makes the pass never a net loss.
+    `block - image` covers `<figcaption>` but NOT `margin: 1em 0`. Without them the figure still bumps,
+    and the image was shrunk for nothing. Then **verify-or-revert**: after each shrink, confirm the
+    figure actually moved up a column, else restore it. That is what makes the pass never a net loss.
   - A readability **FLOOR, not a ceiling** (`FIT_MIN_PX` / `FIT_MIN_FRAC`): when the slack is too small
     to leave a usable image, keep the blank — a postage-stamp screenshot is worse. So it stays partial
     by nature, but on a principled floor. Gate the floor on the RESULTING IMAGE HEIGHT (`target`),
     NEVER on `slack`: `target` is always smaller (it pays figcaption + margins), so gating `slack`
     lets the fractional floor be violated on any ordinary tall desktop window.
-  - **Do NOT raise `--obr-imgcap` expecting the pass to compensate** — tried and measured as wrong. A
+  - **Do NOT raise `--obr-imgcap` expecting the pass to compensate.** A
     higher ceiling leaves images too tall to fit ANY realistic slack, so the pass declines them (its
     floor) and goes inert exactly when it is needed, leaving MORE blanks than the lower cap. Sweep the
     variable and re-measure if you revisit it; don't reason about it from the armchair.
@@ -1440,68 +1433,56 @@ Known limits:
     and plating it puts two half-height pictures on one page. Natural size falls back to the
     `width`/`height` attributes so a plate is decided at the FIRST layout instead of waiting
     for the settle window.
-  - **"How many pictures are here" is asked in four places and must have ONE answer —
-    `pictures()`.** Decoration is an image too, and answering it inconsistently broke plating in
-    both directions at once: a 48x48 badge counted as a second picture, so a lone chart seized a
-    page from the paragraph explaining it; and a 20x20 zoom glyph counted against the
-    one-picture-per-box rule, so a genuine run of figures carrying that glyph stopped plating
-    altogether — measured at 0 of 12, silently, every picture back at the 0.72 cap.
-    - `isFurniture()` judges the **short** edge, because a 760x8 divider rule clears any
-      long-edge threshold; and the **intrinsic** size, because that is the only input here the
-      plate feature does not itself move. Two inputs it must never read, each of which has
-      already shipped a silent total outage:
-      - The `width`/`height` **attributes**. They are equally legal as a layout instruction and
-        `parseFloat` cannot tell the two apart — it reads `width="100%"` as the number 100, so
-        a whole run of photographs falls under the floor. Real articles only; every fixture here
-        was hand-authored with honest integers. `real-world-attrs.html` reproduces it (the same
-        420x880 file nine times under `width="100%"`, a lazy loader's leftover `width="1"`, and
-        no attributes). `attrPx()` is the guarded form — bare integers only, reached just for an
-        image with no intrinsic size yet, so the first layout still decides.
+  - **"How many pictures are here" must have ONE answer — `pictures()`.** Decoration is an image too.
+    Counted, a badge beside a lone chart makes a run, and the chart takes a page away from the paragraph
+    explaining it; a zoom glyph inside each figure of a real run breaks the one-picture-per-box rule, and
+    none of them plates.
+    - `isContent()` says what a picture is: at least `FURNITURE_MAX` on its **short** edge, because a
+      long, thin divider rule clears any long-edge threshold; and by its **intrinsic** size, the only
+      input here the plate feature does not itself move. A bare inline `<svg>` that passes counts as a
+      neighbour like a bare `<img>` (`isPictureContainer`). Two inputs it must never read:
+      - The `width`/`height` **attributes** as written. They are equally legal as a layout instruction
+        and `parseFloat` cannot tell the two apart — it reads `width="100%"` as the number 100, so a
+        whole run of photographs falls under the floor (`real-world-attrs.html`). `attrPx()` is the
+        guarded form: bare integers only, reached just where the file gives no size to trust. That is an
+        image still loading, so the first layout still decides, an SVG file with only a `viewBox`, and an
+        inline `<svg>`, which has no file.
       - The **rendered box**. The un-plated cap `max-height: --obr-colh * --obr-imgcap` binds on
-        height, so the taller the aspect the narrower the box: past roughly 3:1 a photograph
-        measures under the floor and a webtoon or manga run gets nothing (`webtoon-run.html`,
-        300x1200, measured 0 of 30 plated at three viewports). Worse, `.obr-plate` replaces that
-        cap, so the same picture measures wider plated than unplated — the class feeding the
-        measurement that picks the class, with two stable fixed points. A reader who maximised
-        the window once saw plates; the same article at the same size did not, for someone who
-        had not. `the same viewport renders the same document whatever the resize history` pins
+        height, so the taller the aspect the narrower the box, and a webtoon or manga run measures
+        under the floor (`webtoon-run.html`). Worse, `.obr-plate` replaces that cap, so the same picture
+        measures wider plated than unplated: the class would feed the measurement that picks the class,
+        with two stable fixed points, and the page would depend on how the window was resized before.
+        `the same viewport renders the same document whatever the resize history` pins
         it, and the convergence test varies **height** for the same reason — a width-only wobble
         leaves `--obr-colh` fixed and never drives the loop.
     - **`intrinsic()` returns a THIRD answer — `known: false` — and that is the feature's
       scope, not an edge case.** Chrome cannot report "this resource has no size of its own":
       an SVG declaring only a `viewBox` gets the CSS **default object size** (300x150 fitted to
-      its ratio), so `naturalWidth`/`naturalHeight` come back concrete, small and fictional.
-      Since `w = min(300, 150a)` and `h = min(150, 300/a)`, one axis always lands exactly on
-      the bound — reliable as a tell, and **not** reliable in reverse: a genuine 760x150 or
-      300x80 SVG trips it too, one pixel either way. So the size is never guessed at.
-      **Both guesses have shipped a defect**, which is why standing aside is the answer:
-      - read as decoration → every responsive SVG is an icon. That is the standard
-        Figma / Illustrator / D3 export and what `![](diagram.svg)` emits: a 100% failure for a
-        whole content type (`responsive-svg-run.html`, measured 0 of 6).
-      - read as content → a `viewBox`-only 16x16 glyph took a whole page at **686x686** and
-        handed the chart beside it a run it should not have, seizing that page from the
-        paragraph explaining it (`plate-furniture.html`, SIZELESS and BANNER bands).
+      its ratio), so `naturalWidth`/`naturalHeight` come back concrete, small and fictional. One axis
+      always lands exactly on the bound, but a genuine 760x150 or 300x80 SVG trips that tell too, so the
+      size is never guessed at. Read as decoration, every responsive SVG would be an icon: the standard
+      Figma / Illustrator / D3 export, and what `![](diagram.svg)` emits (`responsive-svg-run.html`).
+      Read as content, a `viewBox`-only 16x16 glyph would take a whole page and make a run of the chart
+      beside it (`plate-furniture.html`, SIZELESS and BANNER bands).
       An unknown size is therefore neutral everywhere: `pictures()` excludes it, so it neither
-      CREATES a run nor DESTROYS one, and the plate gate rejects it outright. The cost is
-      stated plainly — **a run of responsive SVG diagrams gets no full pages** — and is pinned
-      as a deliberate limit rather than left to rot as a silent outage.
+      CREATES a run nor DESTROYS one, and the plate gate rejects it outright. The cost, pinned as a
+      deliberate limit: **a run of responsive SVG diagrams gets no full pages**, unless each states a
+      whole-number `width` and `height`.
     - Intrinsic size is not a *constant*, only uncontaminated: `srcset` makes it
-      viewport-dependent (300x1200 at a wide window, 110x440 at a narrow one). It round-trips
-      and matches what the reader draws, so it is not the feedback loop above.
-    - **The standing risk.** This predicate has now had four separate "the number I read is not
-      the number I think it is" defects — `parseFloat` on a percentage, a rect clamped by the
-      feature's own cap, that rect forming a feedback loop, and the default object size — and
-      each passed a full green suite before review found it. The root cause is that every
-      number available here is *derived*; none is *observed*. The one observed size is the box
-      the author gave the image on their own page, which `.obr-pages img { width: auto }`
-      deliberately discards. If a fifth instance turns up, **do not add a fifth guard**: measure
-      that box during extraction, where `parseBaseDoc` still holds the live laid-out document
-      beside its clone, stamp it on the clone, and delete `intrinsic()` and this whole section.
+      viewport-dependent. It round-trips and matches what the reader draws, so it is not the
+      feedback loop above.
+    - **Every number available here is *derived*; none is *observed*.** The one observed size is the box
+      the author gave the image on their own page, which `.obr-pages img { width: auto }` deliberately
+      discards. If this predicate misjudges a size again, **do not add another guard**: measure that box
+      during extraction, while the live laid-out document still stands beside the clone, stamp it on the
+      clone as `noteSmallWidth` does for a selection, and let `isContent()` and the plate gate read it.
+      Keep `intrinsic()`: the picture viewer and `cutLongPictures` need the file's own size.
     - **Consequence, accepted: a @2x icon counts as a picture when its FILE clears the floor.**
-      Page CSS does not cross the shadow boundary and inline `style` is stripped, so a 192x192
-      file authored at 64x64 renders at 192 here. Exposure is small — a 2x asset needs a ≥160px
+      Page CSS does not cross the shadow boundary and Readability strips inline `style`, so a 192x192
+      file authored at 64x64 renders at 192 here (a selection draws it at 64, but still judges it by its
+      file). Exposure is small — a 2x asset needs a ≥160px
       file, i.e. a ≥80px displayed icon, which is picture-sized anyway.
-    - It is deliberately NOT the plate gate. The gate asks "does this need a page of its own",
+    - The floor is deliberately NOT the plate gate. The gate asks "does this need a page of its own",
       the floor asks "is it a picture at all", and they are different thresholds. Merging them
       is tempting — the gate is computed one line away — but it costs a real picture its page
       whenever its NEIGHBOUR is merely too small for a page: on `consecutive-figures.html`,
@@ -1542,9 +1523,9 @@ Known limits:
     box makes one picture's growth reach the next page, so every second one is handed back. A
     page-count backstop reverts everything on any honest length change. A gallery in one `<p>`
     collapses 23 pictures into 3 fragmented blocks whose union rects mean nothing. Seven
-    distinct failures, every one of them shipped and found by a reader; none can happen to a
-    class. The cheap version of this argument: a measuring pass has to ask whether a picture
-    is alone on its page, and a one-column-tall unbreakable box makes that unaskable.
+    distinct failures, and none of them can happen to a class. The cheap version of this argument: a
+    measuring pass has to ask whether a picture is alone on its page, and a one-column-tall unbreakable
+    box makes that unaskable.
   - The fixtures are one per shape from that list, so none is redundant: `figure-run.html`
     (captioned, back to back), `p-wrapped-plates.html` (one wordless `<p>` each),
     `contagious-plates.html` (a wrapper that also carries a line box), `gallery-in-one-p.html`
@@ -1555,13 +1536,10 @@ Known limits:
     illustration). The specs assert what a reader sees — the height the picture PAINTS, and
     what else is on that page — never the class, so the next implementation of the same promise
     still passes.
-  - **Measure the PAINT, and bound it on BOTH sides.** `object-fit: scale-down` means the
-    element box is not what the reader sees: paint is
-    `min(rect.height, rect.width * naturalH/naturalW, naturalHeight)`. A box measurement
-    reports a full page for a letterboxed sliver, and dropping the natural-size term reports a
-    full page for a picture merely centred in it. A lower bound alone is just as blind: `frac >
-    0.9` is satisfied by a picture 1.85x its page, cropped top and bottom, which is how the
-    wrapped-picture defect above stayed green. Assert `over <= 2` as well.
+  - **Measure the PAINT, and bound it on BOTH sides.** Under `scale-down` the element box is not what
+    the reader sees: paint is `min(rect.height, rect.width * naturalH/naturalW, naturalHeight)`. A box
+    measurement passes a letterboxed sliver as a full page, and a lower bound alone passes a picture
+    taller than its page.
 
 ## GOTCHA — a long picture is cut into page-height strips
 
@@ -1613,14 +1591,11 @@ Known limits:
 ## GOTCHA — an `<img width>` attribute survives extraction and pins images small
 
 - **An `<img width>`/`height` ATTRIBUTE survives extraction and pins images small.** Readability
-  strips `style` everywhere and strips `width`/`height` only on `TABLE/TH/TD/HR/PRE`
-  (`DEPRECATED_SIZE_ATTRIBUTE_ELEMS`) — an `IMG`'s own size attributes pass through untouched. A
-  forum/BBS post shipping `<img width="220">` therefore rendered a 1200px-wide photo at 220px, 40%
-  of the column, with the rest of the line wasted at any reader width (measured; a `<td width>`
-  wrapper does not help since only the TD is cleaned). Fixed in `reader.style.js` with
-  `.obr-pages img { width: auto }` — an author rule outranks an HTML presentational hint, while
-  `max-width: 100%` still bounds it to the column and `auto` resolves to the NATURAL width, so a
-  genuinely small image is never upscaled (verified: 90x60 source with `width="200"` stays 90x60).
+  strips `style` everywhere but `width`/`height` only on `DEPRECATED_SIZE_ATTRIBUTE_ELEMS` (tables,
+  `hr`, `pre`), so a forum post's `<img width="220">` would hold a wide photo at 220px at any reader
+  width. `.obr-pages img { width: auto }` in `reader.style.js` releases it — an author rule outranks an
+  HTML presentational hint, while `max-width: 100%` still bounds it to the column and `auto` resolves to
+  the NATURAL width, so a genuinely small image is never upscaled.
 
 ## Tables
 

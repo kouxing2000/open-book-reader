@@ -12,21 +12,34 @@ capping rules before adding any new ask.
 ## First-run activation
 
 **First-run activation** (`src/welcome.html`, `background.js` `onInstalled`): on first install the SW opens
-a one-screen WELCOME page (pin the icon, the two shortcuts, a "try it" sample article) — NOT the options
-page it used to. A settings form is a poor first impression for a tool the user hasn't used yet; welcome
-is activation, not configuration.
+a one-screen WELCOME page (pin the icon, the two shortcuts, a "try it" sample article), not the options
+page: activation comes before configuration, and a settings form is a poor first impression of a tool the
+user has not tried. A browser in Traditional Chinese that can lay vertical pages out
+(`OBR.verticalSupported`) also gets a card offering vertical text; either answer sets `verticalAsked`,
+and the card never shows again.
 
 ## Report a problem
 
 **Report a problem** (`settings.js`: `OBR.reportBroken` + `OBR._buildReportMeta` / the pure, testable
-`OBR._buildReportMailto`): the ⚠ Report button no longer opens a raw `mailto:` — it relays to the SW
-(`obr-open-report`), which opens the **bundled report page** (`src/report.html`; first-party + offline,
-diagnostics ride the URL `#fragment` so they never touch a third-party page). There the user writes a
+`OBR._buildReportMailto`): the ⚠ Report button relays to the SW
+(`obr-open-report`), which opens the **bundled report page** (`src/report.html`; first-party + offline).
+The worker leaves the diagnostics in `chrome.storage.session` and puts only their key in the page's address
+(`openReportPage` in `background.js`): Chrome keeps every address in the browsing history, and replacing it on
+load leaves the first one there. The page removes them as it reads them, so a reload starts without them. There the user writes a
 description (+ an OPTIONAL reply email) and sends it two ways: **email** (their mail client) or a **web
 form** — the latter is the fix for users with no mail client, where a `mailto:` silently fails. Both build
 the SAME `[feedback-meta v1]` body (`pageUrl` = `origin+pathname` only; no telemetry — it would flip the
 Web Store data disclosure off "none"). `reportBroken` falls back to a direct `mailto:` when messaging is
 unavailable (e.g. the test harness). The extension only OPENS the page; nothing is sent until the user submits.
+
+**More ways in than the two toolbars.** In the reader: the "no article here" page, the status pill when the
+extracted text looks wrong, and Send feedback on the back cover and the engagement chip. Three more work
+without a reader on screen: the right-click item (`obr-report-page`, which needs no content script), the
+blocked-page popup (`src/blocked.html`, only where the block is not Chrome's own rule: `isHardBlock`) and the
+banner for a reader the page covers or removed (`paintCheck`). Each names itself in `reportSource`. Where the
+cause is known, the report carries it as
+`failure` (`{state, by}`): the paint check's `covered` (with the element in front) or `host-removed`,
+`no-article`, `suspect-extraction` (with the words kept), or the popup's `inject-failed`.
 
 ## Rate/share engagement — the colophon + the one-time chip
 
@@ -42,8 +55,8 @@ column flow (`break-before: column`, sized to one page) AFTER measuring the cont
 fills the final spread's ALREADY-blank page. It is appended ONLY when it fits that spare page —
 the pure `OBR._colophonFitsLastSpread(contentColumns, pagesPerSpread)` gate: content must NOT
 divide evenly into spreads (an even column count at 2-up would push the colophon onto a fresh
-spread with a blank facing page — the "546 words → blank page" report — re-introducing the very
-blanks pagination fights; single-page mode has no facing page, so it always fits). When it's
+spread with a blank facing page, re-introducing the very blanks pagination fights; single-page
+mode has no facing page, so it always fits). When it's
 skipped, the engagement chip on close still carries the ask (one channel at a time). Every
 article still ends visibly. A free last page ALWAYS gets the back cover: the full one for a
 substantial article, a **light** one (`colophonLight`, `.obr-colo-light`: The End and Share — no
@@ -61,7 +74,9 @@ there only a substantial article gets the back cover as a page of its own and a 
 the mark; the reader's "no article here" empty state gets neither. The back cover never
 covers text, never auto-navigates, fades in once (reduced-motion: instant). (2) **Engagement chip** (reuses the auto-chip shell CSS): shown
 only by `_maybeEngageAsk` on a USER-initiated close (reader or gallery; `suppress:false` paths
-never ask), gated by the pure `_shouldAskEngage`: ≥5 opens across ≥2 distinct days, max 2 asks
+never ask). Closing what auto-open opened may be turning away something unwanted, so there the reader asks
+only once the article was finished and a page turned, and the gallery, which has no finish to go by,
+never does. The ask is gated by the pure `_shouldAskEngage`: ≥5 opens across ≥2 distinct days, max 2 asks
 lifetime ≥90 days apart, skipped entirely once the colophon ask has reached the user (one channel
 at a time). **Retirement**: ANY interaction with the colophon ask (Rate/Share/Feedback/✕) sets
 `done:true` in SYNCED `obr_engage` — no surface ever asks again, on any device; 10 unacted
@@ -74,7 +89,7 @@ what it flushed before then is held (`heldMs`) and goes out with the first flush
 and an auto-open closed untouched drops it. Storage: `obr_lifetime`/`obr_usage` LOCAL (chatty, per-device is
 honest), `obr_engage` SYNC (outcomes must follow the user). Zero telemetry — everything stays in
 extension storage, consistent with the "collects nothing" disclosure. Rate links point at
-`OBR.STORE_REVIEWS_URL` (canonical store URL now lives in settings.js beside the print-QR's).
+`OBR.STORE_REVIEWS_URL`, built in `settings.js` from the same `OBR.STORE_URL` the print QR uses.
 Passive rate/star links also sit in the welcome + options footers.
 
 **Share** (colophon ask, engagement chip, and a permanent "Share with a friend" in the welcome +
@@ -102,14 +117,16 @@ and the page's own fragment are dropped, except a fragment that is a path (`#/po
 article's address on a site routed by it. The title is capped at 200 characters, and both ride after
 `#`, which a browser never sends to a server — the site host learns nothing of what is shared. The
 button opens a menu — a disclosure IN the colophon's flow, not a positioned popover, so it covers
-nothing; it is rebuilt on each open and closed by its button, any choice, Escape (before the
-reader's own Escape), turning away from the colophon spread, and every re-render. Its rows:
+nothing; it is rebuilt on each open and closed by its button, a choice that finishes the share, Escape
+(before the reader's own Escape), turning away from the colophon spread, and every re-render. Copy link
+leaves it open to confirm in place, and so does a sheet that failed, which copies the link instead. Its rows:
 **Share via…** (`navigator.share`, the OS sheet: Windows, ChromeOS, macOS from Chrome 128 — shown
 only where it exists), **Copy link** (else the selected fallback field), **Email** (a `mailto:`),
 then one link per `OBR.SHARE_TARGETS` network (`settings.js`): each platform's own public share URL,
 taking only the fields that platform honours (Facebook and LinkedIn take the URL alone), the title
 wherever one is accepted because every read link unfurls as the same generic card. Regional networks
-join by UI language through `OBR.shareTargetsFor` (LINE for ja / zh-TW, Weibo for zh-CN, VK for ru).
+join by Chrome's own language (`chrome.i18n.getUILanguage()`, not the Options Language menu) through
+`OBR.shareTargetsFor` (LINE for ja / zh-TW, Weibo for zh-CN, VK for ru).
 Icons are Simple Icons paths (CC0), drawn in `currentColor`. No share-button library: they all look
 for their buttons in the main document, which cannot see into the reader's shadow root, and editing
 one would break the vendored-code rule; the URL table is the part worth having. Closing the sheet
@@ -121,19 +138,22 @@ window) would otherwise spill into a column the spread count never sees and push
 (anyone can craft one of these links, so the page must never vouch for the destination), refuses
 anything but http(s), and talks to the extension — `externally_connectable` admits only
 `https://openbook.peach-studio.com/*`, and `onMessageExternal` in `background.js` answers four
-messages from that origin: `obr-ping` with the article's URL → `{ok, autoRead}` (autoRead = a grant
+messages from that origin: `obr-ping` with the article's URL → `{ok, autoRead, pending}` (autoRead = a grant
 covers THAT article: the all-sites grant or any grant for that site (auto-open, or a ZIP's
 or EPUB's) — the same origin `openShared` tests,
-read from permission state, never stored), `obr-allow-shared-links` → the permission page asks for
+read from permission state, never stored; pending = this worker still holds a permission question from this tab),
+`obr-allow-shared-links` → the permission page asks for
 all sites (`reason=shared-links`), `obr-auto-open-site` → auto-open turned on for the article's site
 through the context menu's own flow (`enableAutoOpen`: the permission page asks for that site only,
 then the rule is written with `auto: true`). Neither reply says whether access was granted (the
 worker routinely dies across the prompt), so the page re-pings until the grant shows; the rule is
 written by the permission page on its own Allow (`OBR.storeAutoRule`), so it does not depend on the
-worker outliving the prompt. `obr-auto-open-site` is refused (`{ok:false}`) when a grant already
+worker outliving the prompt. While `pending` is set, coming back to the tab does not count as a no, and a
+page waiting on `obr-auto-open-site` stays even if the grant has come another way, since leaving would
+cancel the queued question and the rule with it. `obr-auto-open-site` is refused (`{ok:false}`) when a grant already
 covers the article: the page never offers the choice then, and a rule must never be written without
 Chrome's prompt. A second ask while the first one's window is still up replaces that window
-(`requestSharePerm`), so the window asks what the page says it asks — as long as the worker that
+(`cancelPerms`), so the window asks what the page says it asks — as long as the worker that
 opened the first window is still running; a restarted worker does not know that window, and the new
 ask opens beside it. And
 `obr-open-shared` → only with a grant covering the
@@ -180,8 +200,8 @@ Book runs in Chrome on a computer", since a store button there is a dead end. Th
 article (pinned in `landing.spec.js`). `site/404.html` is the fallback when the read page itself is
 missing (undeployed, renamed): GitHub Pages serves it for `/read` with the fragment intact, and it
 goes straight on to the article — only on that path and only to http(s), so every other missing
-path stays a 404 and the site never forwards wherever a link says. There is deliberately no
-auto-open of the reader: Chrome grants a page to an extension only on the user's own gesture
+path stays a 404 and the site never forwards wherever a link says. Without a grant the reader
+never opens by itself: Chrome grants a page to an extension only on the user's own gesture
 (icon, shortcut, context menu, omnibox), and a message from a website is not one. A page loaded
 before the install cannot reach the new extension, so after "not installed" the page reloads when the
 tab becomes visible again — the way back from the store tab is what turns it into the guide.
@@ -194,8 +214,9 @@ page) each build a `[feedback-meta v1]` body and POST it to ONE
 shared "feedback collector" Google Form (single field). An `onFeedbackSubmit` Apps Script bridge
 (`tools/feedback-form/feedback-form.gs`) emails each submission verbatim to the developer's feedback inbox
 (address in `.meta/feedback.json`), so form feedback lands in the same inbox as a `mailto:` report. Reporter
-identity travels IN the marker (`reporterEmail`: `null` = anonymous/no-reply for the uninstall survey; the
-user's optional email for a repliable report; absent on a mailto → a reply goes to the envelope From).
+identity travels IN the marker (`reporterEmail`: the reply address, when the user typed one. Left empty it is
+`null` in a form post and in the survey's own email, and absent from a problem report sent by email, where a
+reply goes to the envelope From).
 **The survey's site field.** The extension appends exactly one thing to the survey URL: `#url=<page>`, the
 last page the reader was opened on (`background.js`: `uninstallSurveyUrl`, re-stamped by `invokeReader` on
 every trigger, and saved in `storage.local` as `obr_uninstall_stamp` so `restoreUninstallSurvey` can
@@ -204,10 +225,7 @@ there is one definition of what an address may carry off the device. It rides th
 reaches the server; the survey shows it only for the two site-specific reasons, as a checked, editable
 "Report the problem site" box, and sends it as `pageUrl` only on submit with the box on. Incognito and
 non-web pages keep the previous stamp, and so does a trigger that passes no `incognito` flag — the
-stamp fails closed, firing only on an explicit `incognito: false`. `onInstalled` resets to the bare URL on install and extension update only (a browser update fires
-it too, as `chrome_update`, and must not wipe the stamp), so an extension update clears the stamp
-until the next read. Disclosed in `site/privacy.html` (Uninstall survey + the on-device list) — keep the
-two in step.
-**GOTCHA** — Apps Script strings must be ASCII or `\uXXXX`-escaped; a raw em dash/curly quote/CJK mangles to
-`â??` mojibake when pasted into the Apps Script editor.
+stamp fails closed, firing only on an explicit `incognito: false`. `onInstalled` sets the URL on install and
+extension update only: a browser update fires it too, as `chrome_update`, and must leave the stamp alone.
+Disclosed in `site/privacy.html` (Uninstall survey + the on-device list) — keep the two in step.
 

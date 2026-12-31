@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Shift+Space goes back a page** in reading mode, as it does on a web page. It went forward, like Space.
+- **Fixed: names of sites left in your browsing history, from incognito windows too.** The report page's own
+  address named the page you reported, and the address of the window that asks for access named the sites.
+  Neither does now.
+- **Drawings in a row get a page each.** Large SVG drawings that an article puts one after another now get
+  the room that photos in a row do.
+- **A new site rule with Auto-open ticked no longer asks for access** when you already allowed all sites.
 - **Image mode's toolbar gets out of the way.** It slides away as you scroll down, and the pictures take
   its room. Scroll up, move the mouse to the top edge, press Tab, or swipe down by touch to bring it
   back. In full screen it also leaves after a moment of being left alone.

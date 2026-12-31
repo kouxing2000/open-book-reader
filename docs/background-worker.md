@@ -5,19 +5,18 @@
 > actually working on this area.
 
 The worker is the only always-loaded script and the one place MV3 lifecycle bugs live.
-Two listener-registration races that have already shipped red Errors badges, plus the
-local-only debug tracing you use to answer "did my click even reach the worker?".
+Two jobs that overlapping startup events would break, plus the local-only debug tracing you use to
+answer "did my click even reach the worker?".
 
 ## Context-menu builds must stay SERIALIZED
 
 - **Context-menu builds must stay SERIALIZED** (`background.js`: `createMenus` + the `menuBuild` chain).
   `onInstalled` and `onStartup` BOTH fire in one worker activation when Chrome applies an update while
   the browser was closed, so `createMenus()` can run twice back-to-back. The obvious fire-and-forget
-  shape (`removeAll(cb)` → 8 un-awaited `create()`s) is broken: two overlapping calls queue BOTH
-  `removeAll`s before EITHER batch creates anything, so the second batch collides with the first's live
-  items → 8 `Cannot create item with duplicate id obr-*` unchecked-lastError entries and a red **Errors**
-  badge on the extension card. Don't "simplify" it back. Failures log via `console.warn`, never
-  `console.error`. What that buys is precise, and it is less than it sounds: the chrome://extensions
+  shape (`removeAll(cb)` → un-awaited `create()`s) is broken: two overlapping calls queue BOTH
+  `removeAll`s before EITHER batch creates anything, so every id in the second batch collides (`Cannot
+  create item with duplicate id obr-*`) and the card gets a red **Errors** badge. Don't "simplify" it
+  to that. Failures log via `console.warn`, never `console.error`. What that buys is precise, and it is less than it sounds: the chrome://extensions
   Errors page collects BOTH levels, from the worker AND from content scripts, and tells them apart by
   icon (a filled `!` for an error, a `⚠` triangle for a warning). So `warn` does not keep a message off
   that page — it keeps the card's RED error badge off, which is the thing that makes a benign no-op look
@@ -25,8 +24,10 @@ local-only debug tracing you use to answer "did my click even reach the worker?"
   chasing an entry off it by lowering the level further just makes the state unexplainable.
   The menu is **state-aware**: `createMenus()` reads `siteRules` and scopes the "Stop auto-opening" and
   "Clear rule" rows with `documentUrlPatterns` so they appear only on the matching site (auto rules /
-  whole-site rules respectively), and it re-runs on the `storage.onChanged` `siteRules` delta (alongside
-  `syncSentinelRegistration`), plus `onInstalled`/`onStartup`. Chrome has no `onShown` event and we hold
+  whole-site rules respectively). It re-runs when `siteRules` or `uiLanguage` changes
+  (`storage.onChanged`), plus `onInstalled`/`onStartup`. Its titles are in the Options language, so it
+  awaits `uiReady()` first, as anything that draws a string in the worker must: a click that woke the
+  worker would otherwise paint in Chrome's language. Chrome has no `onShown` event and we hold
   no `tabs` permission, so this declarative per-site scoping is the ONLY way to reflect state — and
   patterns can only ADD a row, never HIDE the always-present generic one (no negative match patterns),
   so "Stop" sits BESIDE "Auto-open on this site" (a pair), it doesn't replace it. The same scoped-add
@@ -39,13 +40,17 @@ local-only debug tracing you use to answer "did my click even reach the worker?"
 ## `syncSentinelRegistration()` must stay SERIALIZED
 
 - **`syncSentinelRegistration()` must stay SERIALIZED on its promise chain** — the exact
-  `onInstalled`+`onStartup` double-fire that broke the context menu applies, and two overlapping
-  syncs would race the register/update/unregister diff. Registration mechanics that are easy to
+  `onInstalled`+`onStartup` double-fire that breaks the context menu applies, and two overlapping
+  syncs would race the register/update/unregister diff. It also runs on `permissions.onAdded` /
+  `onRemoved` and on a `siteRules` change; every one of those listeners is registered synchronously at
+  the worker's top level, or the event cannot wake it. Registration mechanics that are easy to
   get wrong: zero auto rules must UNREGISTER (an empty `matches` array is invalid); one INVALID
   pattern rejects a whole `registerContentScripts` call (hence `originsForRule`'s `[]` guard);
-  a valid-but-ungranted pattern registers fine and silently never injects. Gate the
+  a valid-but-ungranted pattern registers fine and silently never injects, so the
+  `permissions.contains` filter is hygiene, not correctness. Gate the
   `storage.onChanged` trigger on an actual `siteRules` delta — every font nudge and debounced
-  gallery persist writes `obr_settings` and would otherwise wake a pointless re-diff.
+  gallery persist writes `obr_settings` and would otherwise wake a pointless re-diff. Failures log via
+  `console.warn`, as above.
 
 ## Debug timing — "why is opening slow?"
 
@@ -56,10 +61,13 @@ reader + gallery log per-phase `performance.now()` deltas to the console. It STR
 it completes (a `… start` line, then one line per phase, then a `… done  …  total=Nms` summary) —
 NOT a single end-of-run line — specifically so a mid-load HANG is localizable: the last streamed
 line is the last phase that finished, so the stall is in whatever runs next (order: reader =
-settings→build→extract→render→resume→layout; gallery = settings→build→render→watch; sw =
+settings→build→extract→render→anchor→resume→layout; gallery = settings→check→build→render→watch, with
+`check` only where auto-open or the icon's pick asked for image mode; sw =
 probe→inject→dispatch). A summary-only design would print nothing at all on a hang. A MISSING
-`… start` line means the stall is before the timer ran (e.g. the SW never woke — the cold-start /
-orphan cases). Enable from a console where `OBR` exists (`OBR.debugTiming(true)`; `(false)` off) — persisted in
+`… start` line means the stall is before the timer ran: the SW never woke (the cold-start / orphan
+cases), the icon's pick is waiting for pictures that have no size yet (`PICK_WAIT_MS` in `gallery.js`),
+or a shared link is waiting for its article (`openWhenReady` in `reader.js`). Enable from a console
+where `OBR` exists (`OBR.debugTiming(true)`; `(false)` off) — persisted in
 storage, so it's then on everywhere. EASIEST path: the **Options page** (it loads settings.js into
 its own window, so `OBR` is in that page's main world — F12 → Console → run it, no context switch).
 `OBR` is NOT in a normal article page's default console (content scripts run in an ISOLATED world —
@@ -75,16 +83,18 @@ resolved flag into the `open()`/`openGallery()` dispatch so a cold first invoke 
 instrumented call sites cost ~nothing in the normal path. The SW additionally traces every TRIGGER
 entry point via `swLog()` (toolbar icon / keyboard command / context menu, plus the reasons a
 trigger silently does nothing: no tab, restricted page, hidden `tab.url`, injection failure) — the
-answer to "did my click even reach the worker?". Each line carries **`swAge`** = `performance.now()`
-in the worker, i.e. ms since IT started: `swAge` under ~200ms means that trigger COLD-STARTED the
-worker (MV3 evicts it after ~30s idle), which is the usual reason a first press feels dead and the
-next is instant; a large `swAge` rules cold start out. Independent of debug mode, `invokeReader`
+answer to "did my click even reach the worker?". Each line carries **`swAge`** (`performance.now()`
+in the worker, i.e. ms since IT started), **`boot`** (how long the worker took to be ready for a trigger)
+and `import` (the `importScripts` part of that). Read `swAge` against `boot`: close to it, the line says
+**`COLD-START`**, meaning that trigger waited out the worker's start (within 250ms; MV3 evicts it after ~30s
+idle), which is the usual reason a first press feels dead and the next is instant; far above it, the worker was
+already warm. `swAge` alone settles nothing, because on a starved machine `boot` itself runs to
+seconds. Independent of debug mode, `runInvoke`
 shows a **"working" badge** on the toolbar icon (`showWorking`/`clearWorking`, `chrome.action`, no
 permission needed) — the only feedback surface once the worker is up but no content script exists
 yet to draw an in-page toast. It is DELAYED by `BADGE_DELAY_MS` so a normal fast open never flashes
 it, and cleared in a `finally` on every exit path. (Not an absolute guarantee: if the worker is
-evicted mid-timer the `finally` never runs, which is why auto-open skips the badge entirely — see
-the `invokeReader` comment in `background.js`.)
+evicted mid-timer the `finally` never runs, which is why auto-open skips the badge entirely.)
 
 ## The two FAILURE states (badge `!` + tooltip)
 
@@ -116,9 +126,11 @@ Three structural rules, each of which the code would be wrong without:
 
 **The grey `–` is not a failure.** It marks a page auto-open left closed (`showSkipped`,
 `docs/auto-open-spec.md` §3.3) and relies on the same expiry. Unlike the two states above it can stop being
-true without a load, so `clearSkipped` takes it down when an app-style page changes address or a mode
-opens. It compares the badge first, so it never wipes another state's (the tooltip follows the
-language in Options, so it would miss a mark set before a switch).
+true without a load, so `clearSkipped` takes the mark and its tooltip down when an app-style page changes
+address or a mode opens. It compares the badge first, so it never wipes another state's (the tooltip follows
+the language in Options, so it would miss a mark set before a switch). It asks for the badge before it waits
+for anything: an open by hand blanks the badge at once (`showWorking`), and a later look would find no mark
+and leave the tooltip up.
 
 **The badge cannot be the only channel** — it is invisible to anyone who has not PINNED the icon
 (an unpinned extension lives behind the puzzle menu) and its message needs a hover nobody performs.
@@ -127,6 +139,7 @@ So each state also gets a surface that survives that, chosen by what the page pe
 | state | page | second surface |
 | --- | --- | --- |
 | `blocked` | nothing of ours can run | `action.setPopup` armed for THAT TAB → `src/blocked.html`, so the click has an answer; plus that page opened once per profile as a tab (`obr_blocked_seen`) |
+| `reload` | a normal page — the probe just ran there | `showReloadNotice()` injects `src/content/notice.js` and draws an in-page banner with a **Reload page** button: unmissable, and one click fixes it |
 
 **`blocked` has two causes and the popup must not conflate them.** The URL guard means the browser
 refused; the catch-all around `executeScript` means injection *failed*, which on an ordinary page is
@@ -138,13 +151,13 @@ one line apart. A soft block arms `src/blocked.html?soft=1&u=<origin+pathname>` 
 link; a hard block gets the explanation alone. It fails CLOSED (Report offered) for anything the URL
 cannot classify, e.g. a transient failure on a page that is scriptable in principle.
 
-**A report never carries a local path.** `_buildReportMeta` allowlists `http(s)` before doing its
+**A report never carries a local path.** `OBR._reportPageUrl` (`settings.js`), which every report and the
+uninstall survey's page address go through, allowlists `http(s)` before doing its
 `origin + pathname` strip. On any other scheme that expression is not a strip but the opposite —
 Chrome returns `file://` plus the user's whole path, and `data:` carries the entire page payload —
 so everything else reports `(local file)` / `(data URL)` instead. Keyed on `protocol`, never on
 `origin`: Chrome says `file://` where Node says `"null"`, so an origin-string test passes in a unit
 harness and still leaks in the browser. The test for it runs in a real service worker.
-| `reload` | a normal page — the probe just ran there | `showReloadNotice()` injects `src/content/notice.js` and draws an in-page banner with a **Reload page** button: unmissable, and one click fixes it |
 
 `setPopup` is per-tab on purpose: a manifest `default_popup` is mutually exclusive with
 `action.onClicked` and would end one-click-to-read everywhere (the WONTFIX below). Chrome clears a
@@ -158,20 +171,24 @@ worker resolves the strings and passes them as `args`.
 
 ## Reporting a page that doesn't work
 
-`OBR.reportBroken()` opens the bundled `src/report.html` with diagnostics in the URL fragment. Every
-in-overlay entry point (the reader's ⚠ Report, the gallery's, the colophon's) needs a reader that
+`OBR.reportBroken()` opens the bundled `src/report.html`. The diagnostics wait for it in
+`chrome.storage.session` (memory only) and its address carries nothing but their key (`OBR.REPORT_PREFIX`
+plus a random id), because Chrome keeps every address in the browsing history, an incognito page's report
+included. Every in-overlay entry point (the reader's ⚠ Report, the gallery's, the colophon's) needs a reader that
 opened AND is visible — precisely what a broken site denies. So the context menu carries
 **`obr-report-page`**, which runs entirely in the worker: no content script, no injection, so it
 still works when the overlay is covered, deleted, or never drawn. It calls the shared
 `openReportPage()`, which builds the meta via `OBR._buildReportMeta({ pageUrl })` — the `pageUrl`
 override exists because inside the worker `location` is the worker's own `chrome-extension://` URL.
-The reader's paint verdict (`OBR._paintCheck`, see `docs/reader.md`) rides along in `meta.failure`,
-so a report names the element that covered the reader instead of needing a reproduction.
+A report sent from the page also carries the reader's paint verdict in `meta.failure`
+(`OBR._paintCheck`, see `docs/reader.md`), so it names the element that covered the reader instead of
+needing a reproduction. One sent from `obr-report-page` does not: the verdict lives in the page, and that
+meta is built in the worker.
 
-## ACCEPTED LIMITATION — a cold start shows nothing (WONTFIX, closed 2026-07-24)
+## ACCEPTED LIMITATION — a cold start shows nothing (WONTFIX)
 
 The badge covers the INJECTION only, never the worker's own boot before it. `showWorking()` is
-called from `invokeReader`, which runs from a listener, and Chrome dispatches no listener until
+called from `runInvoke`, which only a listener reaches, and Chrome dispatches no listener until
 top-level evaluation has finished — so the phase that dominates a slow open is exactly the phase
 nothing can paint. **Don't re-litigate without new platform capability.** What was checked:
 
@@ -186,9 +203,7 @@ nothing can paint. **Don't re-litigate without new platform capability.** What w
   forever: a battery cost on every user to spare an occasional wait, plus a Web Store review flag.
 
 **Diagnostic rule: a multi-second `boot=` means a starved machine, not an extension bug — check
-memory/swap first.** One reproduction read `boot=11959ms import=1280ms` against `probe=1 inject=29
-dispatch=3`; note `boot` INCLUDES our `importScripts` and top-level evaluation, so the part that
-ran before any of our code was `boot - import` — about 10.7s of the ~12s, with the host at ~79%
-swap consumed. This is MV3-wide, not ours: uBlock Origin Lite users report ~1s on a cold toolbar
-click, and the far tail is Chrome's own `ServiceWorker startup timed out`.
+memory/swap first.** `boot` INCLUDES our `importScripts` and top-level evaluation, so the part that ran
+before any of our code is about `boot - import`; where that is nearly all of it, nothing in the extension
+can shorten it. This is MV3-wide, not ours: the far tail is Chrome's own `ServiceWorker startup timed out`.
 

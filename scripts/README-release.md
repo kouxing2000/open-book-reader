@@ -7,7 +7,7 @@ zero-dependency vanilla JS — this tooling is dev-time only (see `package.json`
 
 | Command | Script | What it does |
 | --- | --- | --- |
-| `npm run package` | `package-extension.js` | Zips the allowlist (`manifest.json`, `icons/`, `src/`) → `dist.zip` + `package/<name>-v<ver>.zip` + `SUBMISSION_CHECKLIST.md`. No build step. |
+| `npm run package` | `package-extension.js` | Zips the allowlist (`manifest.json`, `icons/`, `src/`, `_locales/`) → `dist.zip` + `package/<name>-v<ver>.zip` + `SUBMISSION_CHECKLIST.md`. No build step. |
 | `npm run get-token` | `get-refresh-token.js` | One-time OAuth: spins up `localhost:8123`, opens browser for consent, writes `CHROME_REFRESH_TOKEN` into `.env.chrome-webstore`. |
 | `npm run deploy` | `deploy-to-store.js` | Uploads `dist.zip` via the Chrome Web Store V2 API, waits for processing, and submits for review unless `AUTO_PUBLISH=false`. Auto-runs `get-token` if the refresh token is missing. |
 | `npm run release` | — | `package` then `deploy`. |

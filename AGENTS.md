@@ -28,14 +28,14 @@
 Chrome MV3 extension, two reading modes: a two-page open-book **text** reader (keyboard
 page-flipping) and an **image-gallery** mode (a **Wall** masonry grid or an **Ordered** row-major
 layout for sequential images, + lightbox). Reading is fully local —
-no data collected, no tracking. Network requests happen only on a user action: saving pictures
-(a gallery image download, which needs the OPTIONAL `downloads` permission, or a gallery ZIP or an
-article's EPUB, which need host access to the sites those images live on so the service worker can
-fetch their bytes cross-origin; each is requested when first needed, not held at install), or a
-problem report the user sends through the Report page's web form.
+no data collected, no tracking. Beyond showing the page's own pictures and videos, network requests
+happen only on a user action: saving pictures or videos (a gallery download, which needs the
+OPTIONAL `downloads` permission, or a gallery ZIP or an article's EPUB, which need host access to the
+sites those images live on so the service worker can fetch their bytes cross-origin; each is
+requested when first needed, not held at install), or a problem report the user sends through the Report page's web form.
 
-Zero-dependency, zero-build: Chrome loads `manifest.json` + `src/` + `icons/` directly. Edit files,
-reload the unpacked extension. (`package.json`/`scripts/` are release tooling only — never bundled.)
+Zero-dependency, zero-build: Chrome loads `manifest.json` + `src/` + `icons/` + `_locales/`
+directly. Edit files, reload the unpacked extension. (`package.json`/`scripts/` are release tooling only — never bundled.)
 
 ## Architecture
 
@@ -77,7 +77,9 @@ src/blocked.html     "not available on this page" (paired blocked.js) — armed 
                      ACTION POPUP on a blocked trigger, so the dead icon click gets an answer;
                      also opened once per profile as a tab (?first=1). Offers Report on a SOFT block
 src/permission.html  optional-permission request page (paired permission.js) — SW opens it on first
-                     download so the user's click can call chrome.permissions.request
+                     download so the user's click can call chrome.permissions.request. The address
+                     of an extension page opened in a tab or window goes into the browsing history:
+                     never put a site or a page in one (blocked.html, an action popup, is not recorded)
 icons/               16/32/48/128
 site/                landing + privacy + uninstall survey + read.html, where every "Share this article"
                      link lands (GitHub Pages; NOT shipped in the extension)
@@ -132,7 +134,7 @@ while editing a feature belongs beside that feature.
 | Auto-open — the sentinel's decision ladder, permission model, registration | `docs/auto-open-spec.md` |
 | Service worker — context-menu + sentinel-registration serialization, debug timing and trigger tracing | `docs/background-worker.md` |
 | Welcome, colophon + rating ask, report page, feedback pipeline | `docs/engagement.md` |
-| Repository audit — plan, test baseline + claims inventory, findings log | `docs/audit/` |
+| Extraction measured on real sites (`npm run sweep`), and the known gaps still open | `docs/audit/sweep-2026-09-04.md` |
 
 ## Conventions
 
@@ -230,8 +232,11 @@ quickly can make macOS log the user out.
   image mode under Smart pick only with pictures that load, what Smart pick takes for an article or a picture page, pages routed by the hash,
   suppression + SPA re-arm, enable-time chip, the reader status pill's auto-open state and Stop, no chip left after a close, the console line that says why a page did not open, the note and icon mark of a page left closed, suppress integration) plus the pure rule
   helpers; the SW-side registration sync is covered in `extension-load.spec.js` with a stubbed
-  grant check, and the remaining SW slices (permission prompt, `obr-auto-open` handler) are
+  grant check, and so is the `obr-auto-open` handler; the native permission prompt is
   manual-verified per `docs/auto-open-spec.md` §10.
+- `cross-tab.spec.js` — writes from two tabs and the worker at the same moment: settings, finished
+  articles, usage counts and the rating prompt lose nothing, private activity stays out, and a rule
+  turned on while another is being released re-checks its grant.
 - `options.spec.js` — options page (real extension context): the how-to-use guide, trigger + shortcut
   docs, native `<details>` collapse, first-run open.
 - `language.spec.js` — the Options Language menu: the card and its choices, a pick redrawing the
@@ -249,8 +254,8 @@ quickly can make macOS log the user out.
   digit runs, curly quotes drawn as corner brackets, the V and H keys, a picture inside a list item, a click beside a strip, the page scroll on close,
   an English article staying horizontal, place kept across a toggle, the no-`column-wrap`
   fallback, and the welcome page's one-time card (UI language stubbed).
-- `reader-touch.spec.js` — the reader on a phone, and the **only** spec that runs below
-  `singlePageBelow` (412x915, `hasTouch`): single-column layout, edge taps both directions, the
+- `reader-touch.spec.js` — the reader on a phone, and the **only** spec that drives the reader by
+  touch (412x915, `hasTouch`): single-column layout, edge taps both directions, the
   centre band toggling the chrome, the footer hint swap, the picture viewer's tap bands, and that
   the toolbar still auto-hides after a toolbar button is tapped. It is the one place the mouse-compatibility-event gating is
   pinned — see `docs/reader.md` → Input model.
@@ -304,7 +309,7 @@ no-SSR / paywalled page returns an empty snapshot — not a bug.)
 ## Publishing
 
 ```
-npm run package          # zip the allowlist (manifest.json + icons/ + src/) → dist.zip
+npm run package          # zip the allowlist (manifest.json + icons/ + src/ + _locales/) → dist.zip
 npm run deploy           # upload via Web Store API (publishes unless AUTO_PUBLISH=false)
 npm run bump -- minor    # bump manifest+package version in lock-step, commit + tag vX.Y.Z
 npm run screenshots      # store images + the 1280x720 video thumbnails → store-assets/ (gitignored)
@@ -379,7 +384,7 @@ npm run ranking          # store-search rank per keyword/locale → metrics/ (gi
   `CNAME` file — a workflow-published site ignores that file entirely. It serves the repo at the DOMAIN
   ROOT, so root-absolute paths in `site/` are `/…`, never `/open-book-reader/…`; the old `github.io`
   URL 301s here. Host the privacy policy publicly; note that rendered
-  article media still fetch from the origin even though the extension makes no requests.
+  article media still load from the sites they live on, though reading sends nothing to the developer.
 
 ## Gotchas
 
@@ -414,8 +419,8 @@ belong to. Feature-local gotchas live with their feature in `docs/` (see the tab
   `obr-stop-auto` because a content script cannot call `permissions.remove`). A new rule writer
   goes through one of the two, never straight to `updateSettings`. Two writers stay direct, and
   why: `OBR.storeAutoRule` only ever turns auto-open ON (nothing to give back), and
-  `_stopAutoHere`'s local fallback runs in a content script with no messaging, where no
-  permissions API exists. `permissions.remove` needs
+  `_stopAutoHere`'s local fallback runs only in the test harness, which has a store and no
+  worker. `permissions.remove` needs
   no user gesture, so the worker releases directly. A ZIP or an EPUB asks for `*://host/*` per
   image host, the same string as half a rule's pair, so any release also takes back such a
   grant for images on that host.

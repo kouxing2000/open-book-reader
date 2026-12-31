@@ -302,7 +302,6 @@
   "reportThanksHeading": { "message": "Teşekkürler" },
   "reportThanksBody": { "message": "Bildiriminiz yola çıktı. Bu sekmeyi kapatabilirsiniz." },
   "permPageTitle": { "message": "Open Book Reader — izin" },
-  "permWhyDefault": { "message": "Bu özellik ek bir izin gerektiriyor." },
   "permWhyZip": { "message": "Bu resimleri kaydettiğiniz dosyaya koymak için Open Book Reader'ın, onları bulundukları sitelerden alma iznine ihtiyacı var. Dosya yalnızca cihazınıza kaydedilir — başka hiçbir yere gönderilmez." },
   "permWhySharedLinks": { "message": "Arkadaşlarınızın paylaştığı makaleleri doğrudan okuma modunda açmak için Open Book Reader’ın sizin için açtığı sayfayı okuma iznine ihtiyacı var. Bu izni yalnızca paylaşılan bir bağlantıyı açtığınızda, resim veya EPUB kaydettiğinizde veya otomatik açmayı etkinleştirdiğiniz bir siteyi ziyaret ettiğinizde kullanır. Her şey cihazınızda kalır — hiçbir şey toplanmaz veya gönderilmez — ve bunu Open Book ayarlarındaki site erişiminden istediğiniz zaman kapatabilirsiniz." },
   "permWhyDownloads": { "message": "Open Book Reader'ın, dosyaları İndirilenler klasörünüze kaydetme iznine ihtiyacı var." },

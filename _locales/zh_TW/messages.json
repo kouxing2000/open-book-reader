@@ -302,7 +302,6 @@
   "reportThanksHeading": { "message": "謝謝你" },
   "reportThanksBody": { "message": "你的回報正在寄出，可以關閉這個分頁了。" },
   "permPageTitle": { "message": "Open Book Reader — 權限" },
-  "permWhyDefault": { "message": "這項功能需要一項額外的權限。" },
   "permWhyZip": { "message": "要把這些圖片放進你儲存的檔案，Open Book Reader 需要權限，才能從圖片所在的網站取得它們。檔案只會存到你的裝置上 — 不會傳送到其他任何地方。" },
   "permWhySharedLinks": { "message": "要讓朋友分享給你的文章直接以閱讀模式開啟，Open Book Reader 需要取得讀取它為你開啟之頁面的權限。它只會在你開啟分享連結、儲存圖片或 EPUB，或造訪已開啟自動開啟的網站時使用這項權限。一切都在你的裝置上完成，不收集、不傳送任何資料；你隨時可以在 Open Book 設定的「網站存取權」中關閉。" },
   "permWhyDownloads": { "message": "Open Book Reader 需要權限，才能把檔案存到你的「下載」資料夾。" },

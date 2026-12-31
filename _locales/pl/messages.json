@@ -302,7 +302,6 @@
   "reportThanksHeading": { "message": "Dziękujemy" },
   "reportThanksBody": { "message": "Twoje zgłoszenie jest w drodze. Możesz zamknąć tę kartę." },
   "permPageTitle": { "message": "Open Book Reader — uprawnienie" },
-  "permWhyDefault": { "message": "Ta funkcja wymaga dodatkowego uprawnienia." },
   "permWhyZip": { "message": "Aby umieścić te obrazy w zapisywanym pliku, Open Book Reader potrzebuje uprawnienia do pobrania ich z witryn, w których się znajdują. Plik jest zapisywany wyłącznie na Twoim urządzeniu — nic nie jest wysyłane nigdzie indziej." },
   "permWhySharedLinks": { "message": "Aby artykuły udostępniane przez znajomych otwierały się od razu w trybie czytania, Open Book Reader potrzebuje uprawnienia do odczytu strony, którą dla Ciebie otwiera. Korzysta z niego tylko wtedy, gdy otwierasz udostępniony link, zapisujesz obrazy lub EPUB lub odwiedzasz witrynę, dla której włączono automatyczne otwieranie. Wszystko zostaje na Twoim urządzeniu – nic nie jest zbierane ani wysyłane – i w każdej chwili możesz to wyłączyć w ustawieniach dostępu do witryn Open Book." },
   "permWhyDownloads": { "message": "Open Book Reader potrzebuje uprawnienia do zapisywania plików w folderze Pobrane." },

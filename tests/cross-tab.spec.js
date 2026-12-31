@@ -1,4 +1,4 @@
-import { test, expect } from './fixtures.js';
+import { test, expect, promptAsk } from './fixtures.js';
 import { CONTENT_FILES, gotoArticle } from './helpers.js';
 
 async function openOptions(context, extensionId) {
@@ -124,7 +124,7 @@ test('a menu enable during a rule release checks the grant after the release', a
     let held = true;
     globalThis.prompts = [];
     chrome.windows.create = (options, done) => {
-      globalThis.prompts.push(new URL(options.url).searchParams.get('host'));
+      globalThis.prompts.push(options.url);
       done({ id: 1234 });
     };
     chrome.permissions.contains = (_, done) => done(held);
@@ -141,7 +141,9 @@ test('a menu enable during a rule release checks the grant after the release', a
     return OBR.releaseRuleChange([{ match: 'again.test', mode: 'auto', auto: true }], []);
   });
   expect(released).toBe(true);
-  await expect.poll(() => serviceWorker.evaluate(() => globalThis.prompts)).toEqual(['again.test']);
+  await expect.poll(() => serviceWorker.evaluate(() => globalThis.prompts.length)).toBe(1);
+  const [prompt] = await serviceWorker.evaluate(() => globalThis.prompts);
+  expect((await promptAsk(serviceWorker, prompt)).host).toBe('again.test');
   expect(await serviceWorker.evaluate(async () => {
     await OBR._settingsWriteChain;
     return { checking: permChecks.size, waiting: permWaiters.size, rules: (await OBR.loadSettings()).siteRules };

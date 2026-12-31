@@ -56,11 +56,11 @@ function isHardBlock(url) {
 
 /* Trigger tracing (only when OBR.debugTiming(true) — see settings.js). Answers "did my click
  * even reach the worker?", which is the question a silent first trigger raises. `swAge` is
- * performance.now() in the WORKER, i.e. ms since this service worker started: a small value
- * (< ~200ms) means the trigger COLD-STARTED the worker — MV3 evicts it after ~30s idle, and that
- * boot (plus importScripts of settings.js) is the usual reason a first press feels dead while the
- * next one is instant. A large value means the worker was already warm, so a failure there is NOT
- * cold start and the reason will be in the lines that follow. */
+ * performance.now() in the WORKER, i.e. ms since this service worker started. Close to `boot` (the
+ * line says COLD-START), it means the trigger started the worker — MV3 evicts it after ~30s idle, and
+ * that boot (plus importScripts of settings.js) is the usual reason a first press feels dead while the
+ * next one is instant. Far past `boot`, the worker was already warm, so a failure there is NOT cold
+ * start and the reason will be in the lines that follow. */
 // Trace emitted BEFORE the debug flag finished hydrating from storage. Without this the very
 // trigger that cold-started the worker — the case this instrumentation exists for — would be
 // dropped, because the queued event and the async storage read are in flight simultaneously,
@@ -113,7 +113,7 @@ function swLogArgs(args) {
  * which is the dominant cost of a slow open. showWorking() is called from invokeReader, which runs
  * from a listener, and Chrome dispatches no listener until top-level evaluation has finished — so
  * the silent phase is precisely the phase nothing can paint. Closed WONTFIX 2026-07-24; the
- * measured evidence and every rejected alternative (default_popup, an alarms keepalive) are in
+ * reasons and every rejected alternative (default_popup, an alarms keepalive) are in
  * docs/background-worker.md — read that before re-opening it. */
 const BADGE_DELAY_MS = 350;
 const badgeTimers = new Map();
@@ -214,9 +214,11 @@ async function showSkipped(tabId) {
   } catch (e) { /* tab gone */ }
 }
 async function clearSkipped(tabId) {
-  await uiReady();
   try {
-    if (await chrome.action.getBadgeText({ tabId }) !== SKIPPED_BADGE) return; // another state's, or none
+    // Asked for before any wait: an open by hand starts the working badge at once, which blanks this one.
+    const badge = chrome.action.getBadgeText({ tabId });
+    await uiReady();
+    if (await badge !== SKIPPED_BADGE) return; // another state's, or none
     await chrome.action.setBadgeText({ tabId, text: '' });
     await chrome.action.setTitle({ tabId, title: OBR.t('actionTitle') });
   } catch (e) { /* tab gone */ }
@@ -316,8 +318,8 @@ async function showReloadNotice(tabId) {
 // pick the mode by how many images the page has; see the func below).
 // opts.auto: the auto-open sentinel triggered this (no gesture): dispatch calls
 // OBR.open/openGallery DIRECTLY with { trigger: 'auto' } — never the toggles, which
-// could CLOSE a just-opened overlay on a rare double fire — and the engines show the
-// "Auto-opened" chip.
+// could CLOSE a just-opened overlay on a rare double fire — and the engine says it was
+// opened by auto-open (the reader in its status pill, the gallery in a chip).
 async function invokeReader(tabId, url, mode, opts) {
   if (!tabId) { swLog('invokeReader: NO TAB ID — nothing to inject into'); return; }
   stampUninstallSurvey(url, opts ? opts.incognito : undefined);
@@ -521,8 +523,7 @@ chrome.commands.onCommand.addListener(async (command) => {
 // options tab is FOCUSED, not duplicated (we can't dedupe via tabs.query without the `tabs`
 // permission — a deliberate non-goal). The scope rides a one-shot chrome.storage.local key
 // instead of a ?site= URL: options.js reads + clears it on load, and its storage.onChanged
-// listener re-scopes a tab that's already open. (local, not session — session doesn't
-// reliably survive the SW→page handoff; the key is consumed immediately so it never lingers.)
+// listener re-scopes a tab that's already open. The key is consumed at once.
 // `focus` rides the same way: 'font' (the Aa menu's More fonts) lands on the reading-font
 // setting. Only known values are passed on.
 function openOptionsForSite(site, focus) {
@@ -556,8 +557,10 @@ function openOptionsPrefill(pattern) {
   } catch (e) { openPage(); }
 }
 
-/* Open the bundled report page with diagnostics in the URL #fragment (an extension page of our
- * own, so the fragment never leaves the device; nothing is sent until the user submits from it).
+/* Open the bundled report page. The diagnostics wait for it in storage.session (memory only), and
+ * its address carries nothing but their key: Chrome keeps every address in the browsing history, an
+ * incognito page's report included, and replacing the address on load leaves the first one there.
+ * The page removes them as it reads them. Nothing is sent until the user submits from it.
  * Takes EITHER a meta object a content script already built (the ⚠ Report relay) or a ctx to
  * build one from here — the context-menu entry has no content script to ask, and importScripts
  * has already given this worker the same shared builder. `pageUrl` must be passed in that case:
@@ -567,8 +570,12 @@ function openReportPage(metaOrCtx) {
   // A ctx carries `source`; a built meta carries `reportSource`. Only the former needs building.
   const meta = m.reportSource ? m : OBR._buildReportMeta(m);
   try {
-    const frag = encodeURIComponent(JSON.stringify(meta));
-    chrome.tabs.create({ url: chrome.runtime.getURL('src/report.html') + '#' + frag });
+    const key = OBR.REPORT_PREFIX + crypto.randomUUID();
+    chrome.storage.session.set({ [key]: meta }, () => {
+      // Without its diagnostics the page still opens: the user can describe the problem.
+      if (chrome.runtime.lastError) console.warn('[OpenBookReader] report diagnostics not kept:', chrome.runtime.lastError.message);
+      chrome.tabs.create({ url: chrome.runtime.getURL('src/report.html') + '#' + key });
+    });
   } catch (e) { console.warn('[OpenBookReader] could not open the report page:', (e && e.message) || e); }
 }
 
@@ -1322,25 +1329,24 @@ function permsOnly(need) {
   return clean;
 }
 
+// What the window asks for waits in storage.session, and its address carries only a random number:
+// Chrome keeps every address in the browsing history, and these name sites. The number also tells
+// apart two prompts in a row for the same access, before windows.create returns and across a worker
+// restart. The page does not remove its entry as it reads it, so a reload still knows what to ask.
 function openPermPopup() {
   if (permPopup || resolvingPerms || !permWaiters.size) return;
   const { need, owner } = permWaiters.values().next().value;
-  const params = new URLSearchParams();
-  // Two consecutive prompts can ask for the exact same origins. Identify the
-  // page before windows.create returns, even across a worker restart.
-  params.set('request', crypto.randomUUID());
-  if (need.permissions) params.set('perms', need.permissions.join(','));
-  if (need.origins) params.set('origins', need.origins.join(','));
-  if (need.reason) params.set('reason', need.reason);
-  if (need.host) params.set('host', need.host);
+  const request = crypto.randomUUID();
   // A ZIP prompt carries an origins list + the "Allow all sites" escape link, so it needs more
   // room than a plain permission ask. Start close to the right size (permission.js fine-tunes to
   // the exact content height after load) so there's no visible jump — and so the escape link is
   // visible even if that resize ever no-ops.
   const isZip = need.origins && need.reason !== 'auto-open' && need.reason !== 'shared-links';
-  const popup = { url: chrome.runtime.getURL('src/permission.html') + '?' + params, id: null, owner };
+  const popup = { url: chrome.runtime.getURL('src/permission.html') + '?request=' + request,
+    key: OBR.PERM_PREFIX + request, id: null, owner };
   permPopup = popup;
-  try {
+  chrome.storage.session.set({ [popup.key]: need }).then(() => {
+    if (permPopup !== popup) return; // its tab left meanwhile
     chrome.windows.create({ url: popup.url, type: 'popup', width: 460, height: isZip ? 460 : 340 }, (win) => {
       void chrome.runtime.lastError;
       if (popup.replaced && win) chrome.windows.remove(win.id, () => void chrome.runtime.lastError);
@@ -1348,7 +1354,11 @@ function openPermPopup() {
       if (win) popup.id = win.id;
       else resolveWaiters(false); // failure to open is not a refusal
     });
-  } catch (e) { resolveWaiters(false); }
+  }).catch(() => { if (permPopup === popup) resolveWaiters(false); });
+}
+
+function forgetPrompt(popup) {
+  chrome.storage.session.remove(popup.key, () => void chrome.runtime.lastError);
 }
 
 function requestPerm(need, cb, owner) {
@@ -1399,6 +1409,7 @@ function cancelPerms(tabId, shareOnly = false) {
     const stale = permPopup;
     permPopup = null;
     stale.replaced = true;
+    forgetPrompt(stale);
     if (stale.id != null) chrome.windows.remove(stale.id, () => void chrome.runtime.lastError);
     openPermPopup();
   }
@@ -1417,6 +1428,7 @@ function samePrompt(a, b) {
 // so a new request cannot start a second popup or jump ahead of an earlier one.
 async function resolveWaiters(shown = true) {
   if (!permPopup) return;
+  forgetPrompt(permPopup);
   permPopup = null;
   resolvingPerms = true;
   const batch = [...permWaiters];
@@ -1669,8 +1681,7 @@ function handleMessage(msg, _sender, sendResponse) {
   }
 
   // The ⚠ Report button relays here — content scripts can't call chrome.tabs.create. Open the
-  // bundled report page (first-party, offline) with the diagnostics in the URL #fragment (which
-  // never leaves the device — it's the extension's own page). The page offers email or a web form.
+  // bundled report page (first-party, offline), which offers email or a web form.
   if (msg.type === 'obr-open-report') {
     openReportPage(msg.meta || {});
     sendResponse({ ok: true });

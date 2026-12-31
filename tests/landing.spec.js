@@ -9,7 +9,7 @@
 import path from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { test, expect } from './fixtures.js';
+import { test, expect, promptAsk, seedPrompt } from './fixtures.js';
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'site');
 const LANDING = pathToFileURL(path.join(SITE, 'index.html')).href;
@@ -378,7 +378,7 @@ test('without a grant covering the article, the worker declines and the page goe
   expect(await serviceWorker.evaluate(() => globalThis.__invoked)).toBeNull();
 });
 
-test('Turn on & read opens the permission page for all sites, and waits', async ({ context, page, extensionId }) => {
+test('Turn on & read opens the permission page for all sites, and waits', async ({ context, page, extensionId, serviceWorker }) => {
   await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
   await page.goto(readLink(LIVE_READ, ARTICLE, 'Story'));
   await expect.poll(() => readState(page)).toBe('installed');
@@ -386,9 +386,8 @@ test('Turn on & read opens the permission page for all sites, and waits', async 
   await page.locator('#turn-on').click();
   const perm = await popup;
   await perm.waitForLoadState();
-  const q = new URL(perm.url()).searchParams;
-  expect({ origins: q.get('origins'), reason: q.get('reason') }).toEqual({ origins: '<all_urls>', reason: 'shared-links' });
-  expect(await perm.locator('#why').textContent()).toContain('shared');
+  expect(await promptAsk(serviceWorker, perm.url())).toEqual({ origins: ['<all_urls>'], reason: 'shared-links' });
+  await expect(perm.locator('#why')).toContainText('shared');
   expect(await perm.locator('#origins').isVisible()).toBe(false); // no ZIP-style site list
   expect(await page.locator('#ask-status').textContent()).toContain('Waiting for your answer');
   await page.waitForTimeout(3500); // nothing leaves on its own while the answer is pending
@@ -448,7 +447,7 @@ test('the ping asks about the shared article\'s own site', async ({ context, pag
 
 // The second opt-in: auto-open on the shared article's site, the context menu's flow. The site
 // it names comes from the address, so a title made to look like another site changes nothing.
-test('Always open this site asks for that site only, named from the address, not the title', async ({ context, page, extensionId }) => {
+test('Always open this site asks for that site only, named from the address, not the title', async ({ context, page, extensionId, serviceWorker }) => {
   await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
   await page.goto(readLink(LIVE_READ, ARTICLE, 'mybank.com'));
   await expect.poll(() => readState(page)).toBe('installed');
@@ -457,9 +456,8 @@ test('Always open this site asks for that site only, named from the address, not
   await page.locator('#site-on').click();
   const perm = await popup;
   await perm.waitForLoadState();
-  const q = new URL(perm.url()).searchParams;
-  expect({ origins: q.get('origins'), reason: q.get('reason'), host: q.get('host') })
-    .toEqual({ origins: '*://example.com/*,*://www.example.com/*', reason: 'auto-open', host: 'example.com' });
+  expect(await promptAsk(serviceWorker, perm.url()))
+    .toEqual({ origins: ['*://example.com/*', '*://www.example.com/*'], reason: 'auto-open', host: 'example.com' });
   expect(await page.locator('#ask-status').textContent()).toContain('Waiting for your answer');
 });
 
@@ -496,7 +494,7 @@ test('once this site is allowed, auto-open is on there and the article opens in 
 });
 
 // "Don't ask again" moves the page to the countdown; both opt-ins stay reachable under it.
-test('counting down after Don\'t ask again, Always open this site is still offered', async ({ context, page, extensionId }) => {
+test('counting down after Don\'t ask again, Always open this site is still offered', async ({ context, page, extensionId, serviceWorker }) => {
   await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
   await context.addInitScript(() => { try { localStorage.setItem('obr-shared-optin-declined', '1'); } catch (e) { /* */ } });
   await page.clock.install();
@@ -505,8 +503,7 @@ test('counting down after Don\'t ask again, Always open this site is still offer
   expect(await page.locator('#optin-site').textContent()).toBe('Always open example.com in reading mode');
   const popup = context.waitForEvent('page', (p) => p.url().includes('/src/permission.html'));
   await page.locator('#optin-site').click();
-  const q = new URL((await popup).url()).searchParams;
-  expect(q.get('reason')).toBe('auto-open');
+  expect((await promptAsk(serviceWorker, (await popup).url())).reason).toBe('auto-open');
   expect(await countdown(page)).toContain('Waiting for your answer');
 });
 
@@ -532,19 +529,19 @@ test('Always open this site is refused when a grant already covers the article',
 
 // A friend who clicks one choice and then the other has changed their mind: the window still up
 // must give way to one that asks what the page now says it asks, not queue behind it.
-test('switching to Always open this site replaces the all-sites window', async ({ context, page, extensionId }) => {
+test('switching to Always open this site replaces the all-sites window', async ({ context, page, extensionId, serviceWorker }) => {
   await serveReadAt(context, 'https://openbook.peach-studio.com', extensionId);
   await page.goto(readLink(LIVE_READ, ARTICLE, 'Story'));
   await expect.poll(() => readState(page)).toBe('installed');
   const first = context.waitForEvent('page', (p) => p.url().includes('/src/permission.html'));
   await page.locator('#turn-on').click();
   const allSites = await first;
-  expect(new URL(allSites.url()).searchParams.get('reason')).toBe('shared-links');
+  expect((await promptAsk(serviceWorker, allSites.url())).reason).toBe('shared-links');
   const second = context.waitForEvent('page', (p) => p.url().includes('/src/permission.html') && p !== allSites);
   const closed = allSites.waitForEvent('close');
   await page.locator('#site-on').click();
   await closed;
-  expect(new URL((await second).url()).searchParams.get('reason')).toBe('auto-open');
+  expect((await promptAsk(serviceWorker, (await second).url())).reason).toBe('auto-open');
 });
 
 // Only a window holding share-page asks alone gives way: another tab's ZIP prompt stays up, and
@@ -598,14 +595,12 @@ test('a queued share scope change keeps the latest choice and the other tab’s 
   const first = nextPopup();
   await zip.locator('#cancel').click();
   const site = await first;
-  const params = new URL(site.url()).searchParams;
-  expect(params.get('reason')).toBe('auto-open');
-  expect(params.get('host')).toBe('example.com');
+  expect(await promptAsk(serviceWorker, site.url())).toMatchObject({ reason: 'auto-open', host: 'example.com' });
 
   const second = nextPopup();
   await site.locator('#cancel').click();
   const otherSite = await second;
-  expect(new URL(otherSite.url()).searchParams.get('host')).toBe('other.test');
+  expect((await promptAsk(serviceWorker, otherSite.url())).host).toBe('other.test');
   await otherSite.locator('#cancel').click();
 });
 
@@ -649,7 +644,7 @@ test('a closed share tab leaves the next live request first when the ZIP is canc
   const next = context.waitForEvent('page', (p) => p.url().includes('/src/permission.html'));
   await zip.locator('#cancel').click();
   const site = await next;
-  expect(new URL(site.url()).searchParams.get('host')).toBe('other.test');
+  expect((await promptAsk(serviceWorker, site.url())).host).toBe('other.test');
   await site.locator('#cancel').click();
 });
 
@@ -748,16 +743,19 @@ test('the permission page writes the auto-open rule on its own Allow, for the si
       .map((r) => ({ match: r.match, auto: !!r.auto }))))));
   const allow = async (host, origins) => {
     const perm = await context.newPage();
-    await perm.goto(`chrome-extension://${extensionId}/src/permission.html?reason=auto-open&host=${host}&origins=${encodeURIComponent(origins)}`);
+    await perm.goto(await seedPrompt(serviceWorker, extensionId, { reason: 'auto-open', host, origins }));
     await perm.evaluate(() => { chrome.permissions.request = (_req, cb) => cb(true); });
     const closed = perm.waitForEvent('close');
     await perm.locator('#allow').click();
     await closed;
   };
-  await allow('other.test', '*://example.com/*,*://www.example.com/*'); // a host its origins do not name
+  await allow('other.test', ['*://example.com/*', '*://www.example.com/*']); // a host its origins do not name
   expect(await rulesNow()).toEqual([]);
-  await allow('example.com', '*://example.com/*,*://www.example.com/*');
+  await allow('example.com', ['*://example.com/*', '*://www.example.com/*']);
   expect(await rulesNow()).toEqual([{ match: 'example.com', auto: true }]);
+  // Nor is that worker there to clear away what was asked.
+  expect(await serviceWorker.evaluate(async () => Object.keys(await chrome.storage.session.get(null))
+    .filter((k) => k.startsWith(OBR.PERM_PREFIX)))).toEqual([]);
 });
 
 test('the same page on any other origin cannot reach Open Book', async ({ context, page, extensionId }) => {

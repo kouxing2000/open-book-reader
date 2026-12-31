@@ -302,7 +302,6 @@
   "reportThanksHeading": { "message": "Obrigado" },
   "reportThanksBody": { "message": "Seu relato está a caminho. Você pode fechar esta aba." },
   "permPageTitle": { "message": "Open Book Reader — permissão" },
-  "permWhyDefault": { "message": "Este recurso precisa de uma permissão adicional." },
   "permWhyZip": { "message": "Para incluir estas imagens no arquivo que você está salvando, o Open Book Reader precisa de permissão para buscá-las nos sites onde estão hospedadas. O arquivo é salvo somente no seu dispositivo — nada é enviado para outro lugar." },
   "permWhySharedLinks": { "message": "Para abrir direto no modo leitura os artigos que seus amigos compartilham com você, o Open Book Reader precisa de permissão para ler a página que ele abre para você. Ele só usa essa permissão quando você abre um link compartilhado, salva imagens ou um EPUB ou visita um site em que ativou a abertura automática. Tudo fica no seu dispositivo — nada é coletado nem enviado — e você pode desativar a qualquer momento no acesso a sites das configurações do Open Book." },
   "permWhyDownloads": { "message": "O Open Book Reader precisa de permissão para salvar arquivos na sua pasta de Downloads." },

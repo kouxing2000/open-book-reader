@@ -182,4 +182,21 @@ export const test = base.extend({
   },
 });
 
+/** What a permission window asks for. Its address carries only a number; the worker leaves the rest in
+ *  memory under it. */
+export const promptAsk = (serviceWorker, url) => serviceWorker.evaluate(async (url) => {
+  const key = OBR.PERM_PREFIX + new URL(url).searchParams.get('request');
+  return (await chrome.storage.session.get(key))[key];
+}, String(url));
+
+/** The address of a permission window asking for `ask`, with no worker request behind it. */
+export async function seedPrompt(serviceWorker, extensionId, ask) {
+  const request = await serviceWorker.evaluate(async (ask) => {
+    const request = crypto.randomUUID();
+    await chrome.storage.session.set({ [OBR.PERM_PREFIX + request]: ask });
+    return request;
+  }, ask);
+  return `chrome-extension://${extensionId}/src/permission.html?request=${request}`;
+}
+
 export { expect };

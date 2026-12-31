@@ -111,7 +111,7 @@ test.describe('image gallery', () => {
 
   test('a <picture> whose <img> fallback is below the size filter still collects the larger <source>', async ({ page }) => {
     // The opposite edge of the dedup: a small placeholder <img> (40x40, under the 80px
-    // filter) with a larger <source>. eachGalleryImg drops the tiny <img>, so the <source>
+    // filter) with a larger <source>. eachGalleryMedia drops the tiny <img>, so the <source>
     // is the only usable URL and must NOT be skipped — otherwise the image vanishes.
     await page.evaluate(() => {
       const c = document.createElement('canvas');
@@ -2118,7 +2118,7 @@ test.describe('toolbar auto-mode', () => {
    *
    * It used to pass `autoGalleryMin: 10` explicitly — which is that setting's own default — and
    * that one line was the reason the shipped default could be changed to anything with the whole
-   * suite still green (audit A3-2). Do not re-add it: the explicit-value paths are already
+   * suite still green. Do not re-add it: the explicit-value paths are already
    * covered by the `3` test above and the `0` test below, and this is the only test where the
    * image threshold gets a vote at all. `images.html` carries no prose, so `_autoToggle`'s
    * ladder can only reach a verdict through the count — lower the default to 3 and this
@@ -2213,7 +2213,7 @@ test.describe('toolbar auto-mode', () => {
   /* Image count alone is unreliable: a long article can carry many figures. This pins the
    * autoTextMinWords half of the ladder — the fixture's ~300 prose words are what decide, and
    * the image count never gets a vote. So this test is INSENSITIVE to autoGalleryMin by
-   * construction (audit A3-2); the sibling above is the one that covers that default. Keep the
+   * construction; the sibling above is the one that covers that default. Keep the
    * pair, and don't merge them: between them they exercise both arms of the branch. */
   test('a long illustrated article stays in the reader despite many images', async ({ page }) => {
     await gotoIllustratedArticle(page); // 12 figures + ~300 words, on the shipped defaults
@@ -4950,7 +4950,7 @@ test.describe('a ZIP larger than one extension message', () => {
   });
 });
 
-/* The hand-rolled ZIP writer, read back by a real archive reader (audit A3-3).
+/* The hand-rolled ZIP writer, read back by a real archive reader.
  *
  * `zip.js` writes the archive byte by byte — local headers, the central directory, the EOCD —
  * and until this test nothing ever read those bytes back as an archive. `packaging.spec.js`
@@ -4960,16 +4960,15 @@ test.describe('a ZIP larger than one extension message', () => {
  *
  * EXTRACT AND LIST ARE DIFFERENT ORACLES, and the extract half alone is not enough. A STORE
  * entry extracts from its LOCAL header, so `unzip -t`/`-p`/`-x` are all clean on an archive
- * whose CENTRAL-directory sizes are wrong — which is the A3-3 mutation, and the first version of
- * this test passed under it for exactly that reason. `unzip -Z` lists FROM the central directory,
- * so the same archive shows the wrong sizes there. Both halves are load-bearing and neither is
+ * whose CENTRAL-directory sizes are wrong, and a test that only extracts passes on it.
+ * `unzip -Z` lists FROM the central directory, so the same archive shows the wrong sizes there. Both halves are load-bearing and neither is
  * redundant: drop the listing and a wrong central directory ships; drop the extraction and a
  * wrong CRC or local header does. That split is also why one binary suffices — the difference is
  * which subcommand you ask, not which tool.
  *
  * Builds in the page, which is the environment the code ships into (its own TextEncoder and
  * DataView), then hands the bytes to a reader that had no part in writing them. */
-test.describe('ZIP writer output is a real archive (A3-3)', () => {
+test.describe('ZIP writer output is a real archive', () => {
   /* Entries chosen for what they can break, not for realism:
    *  - a binary payload carrying 0x00 and 0xFF, so a byte-count slip corrupts the CRC
    *  - a long name, so the per-entry name length feeds the local-header offsets several times
@@ -4980,7 +4979,7 @@ test.describe('ZIP writer output is a real archive (A3-3)', () => {
    * ASCII, so a CJK filename arrives here as underscores. Do not "improve" this test with a
    * multi-byte name — zip.js declares `version made by` = MS-DOS/FAT, which makes Info-ZIP put
    * non-ASCII names through an OEM code-page translation and then refuse to match them, UTF-8
-   * flag or not. Unreachable today; the audit records it (findings.md, A3-3). */
+   * flag or not. */
   const ENTRIES = [
     { name: 'photo-001.png', bytes: [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x10, 0x2a, 0x00, 0x01] },
     { name: 'a_long-image.name.with.dots-0123456789.jpg', bytes: [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46] },

@@ -5,14 +5,14 @@ contributing is deliberately low-ceremony.
 
 ## Project philosophy
 
-- **No build, no bundler, no runtime deps.** Chrome loads `manifest.json` + `src/` + `icons/`
-  directly. The `package.json` devDependencies are release/test tooling only — they are never
+- **No build, no bundler, no runtime deps.** Chrome loads `manifest.json` + `src/` + `icons/` +
+  `_locales/` directly. The `package.json` devDependencies are release/test tooling only — they are never
   bundled into the shipped extension. Keep it that way: new shipped code is plain ES (IIFE
   modules), and all shared state hangs off `globalThis.OBR`.
 - **Privacy is a feature.** No telemetry, no analytics, nothing collected in the background;
-  reading is fully local. Network requests happen only on a user action: an image download, an
-  article saved as an EPUB (its pictures), or a problem report the user sends through the Report
-  page's web form. Any change that would weaken this
+  reading is fully local. Beyond showing the page's own pictures and videos, network requests happen
+  only on a user action: a picture or video download, an article saved as an EPUB (its pictures), or
+  a problem report the user sends through the Report page's web form. Any change that would weaken this
   (new tracking, a new always-on permission) is very unlikely to be accepted.
 - **Minimal permissions.** Don't add a manifest permission unless it's genuinely required, and
   prefer optional permissions requested at first use. (For example, do **not** add the `tabs`
@@ -60,8 +60,8 @@ update a test when you change engine behavior.
 - Add a bullet under **`## [Unreleased]`** in [`CHANGELOG.md`](CHANGELOG.md) for any
   user-facing change. (Maintainers: `npm run bump` rolls the Unreleased section into the new
   version automatically.)
-- Don't edit `src/content/readability.js` — it's vendored Mozilla Readability (Apache-2.0);
-  fixes go upstream.
+- Don't edit `readability.js`, `qrcode.js` or `turndown.js` in `src/content/` — they are vendored
+  libraries; fixes go upstream.
 - Don't bump the version or commit `dist.zip`/generated assets in a feature PR — releases are
   tag-driven and handled by maintainers.
 

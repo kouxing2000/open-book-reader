@@ -667,6 +667,15 @@ test('the Aa columns segments set 3 and 4 columns per spread', async ({ page }) 
   await expect.poll(() => readState(page).then((s) => s.indicator)).toMatch(/^1\D4\b/);
 });
 
+test('Space turns the page forward and Shift+Space back', async ({ page }) => {
+  await openReader(page);
+  const start = (await readState(page)).translateX;
+  await page.keyboard.press('Space');
+  await expect.poll(async () => (await readState(page)).translateX).toBeLessThan(start);
+  await page.keyboard.press('Shift+Space');
+  await expect.poll(async () => (await readState(page)).translateX).toBe(start);
+});
+
 test('flips forward and back with the arrow keys', async ({ page }) => {
   await openReader(page);
   const start = await readState(page);
@@ -5090,6 +5099,22 @@ test.describe('plate pages', () => {
     await openReader(page);
     return settle(page);
   }
+
+  test('drawings set straight into the article as svg elements are a run too; a lone one or one beside an icon is not', async ({ page }) => {
+    await gotoArticle(page);
+    await page.evaluate(() => {
+      const draw = (id, w, h) => `<svg id="${id}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="#7aa"/></svg>`;
+      const ps = document.querySelectorAll('article p');
+      ps[0].insertAdjacentHTML('afterend', draw('run-a', 700, 640) + draw('run-b', 700, 640));
+      ps[2].insertAdjacentHTML('afterend', draw('lone', 700, 640));
+      ps[4].insertAdjacentHTML('afterend', draw('icon', 24, 24) + draw('by-icon', 700, 640));
+    });
+    await injectReader(page);
+    await openReader(page);
+    const plates = () => page.evaluate(() => Object.fromEntries([...document.getElementById('obr-host').shadowRoot
+      .querySelectorAll('.obr-content svg')].map((s) => [s.id, s.classList.contains('obr-plate')])));
+    await expect.poll(plates).toEqual({ 'run-a': true, 'run-b': true, lone: false, icon: false, 'by-icon': false });
+  });
 
   /* Measures the OPEN reader without touching the document. Split out from pages() because a
    * convergence check has to measure the same live page it just resized - re-navigating would

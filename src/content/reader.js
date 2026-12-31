@@ -1212,9 +1212,9 @@
   // Forums and image boards often defer the real image URL into a non-standard
   // attribute and leave src empty or pointing at a placeholder / anti-adblock
   // decoy. Readability does copy an image-looking attribute into src, but it
-  // takes the FIRST match — and some pages deliberately order a decoy URL ahead
-  // of the real one (e.g. an "adblock" trap), so the genuine image is lost and
-  // the now-empty post gets cleaned away as low-content.
+  // takes the LAST match — and some pages carry a decoy URL beside the real one
+  // (e.g. an "adblock" trap), so the genuine image can be lost and the now-empty
+  // post cleaned away as low-content.
   //
   // We don't know the attribute name up front, so don't hardcode one: scan every
   // attribute for a value that looks like an image URL (OBR.attrImageUrl, shared with the
@@ -3412,8 +3412,8 @@
   /* The reader prints the title itself (.obr-doc-h1), so a heading opening the body that repeats
    * it shows the title twice. Readability drops such a heading only when its word tokens match
    * the title's, and it tokenizes on \W: an all-CJK title yields no tokens and never matches, so
-   * the echo survives on Chinese, Japanese and Korean pages. A pick or a selection never passes
-   * through Readability at all. So it is dropped here, for every content path at once: only a
+   * the echo survives on Chinese, Japanese and Korean pages. A selection, or a pick read as a raw
+   * block, never passes through Readability at all. So it is dropped here, for every path at once: only a
    * heading with no text before it, and only when its text equals the whole title or one
    * separator-delimited part of it. A CJK title keeps the site name ("标题 - 站名", "标题_频道"),
    * which is why a whole-title match alone would miss it; matching a whole PART, never a
@@ -4081,7 +4081,7 @@
 
   function isPictureContainer(node) {
     if (!node || node.nodeType !== 1) return false;
-    if (node.tagName === 'IMG' || node.tagName === 'SVG') return isContent(node);
+    if (node.matches('img, svg')) return isContent(node); // an inline svg's tagName is lowercase
     // A picture cut into strips is still a picture: its <img> is out of the tree, and without
     // this its neighbours would drop out of their run and lose their plates.
     if (node.classList.contains('obr-strips')) return true;
@@ -5338,8 +5338,8 @@
    *   given image's bytes happen to still be available when the turn is built.
    *
    * The pin is an INLINE px box, and it has to be: width/height ATTRIBUTES do nothing here.
-   * reader.style.js sets `width: auto` (:183, deliberately, to release legacy <img width>)
-   * and `height: auto` (:173) as AUTHOR rules, which outrank the attributes' presentational
+   * reader.style.js sets `width: auto` (deliberately, to release legacy <img width>)
+   * and `height: auto` as AUTHOR rules, which outrank the attributes' presentational
    * hint — leaving only `aspect-ratio`, and a ratio cannot size a replaced element when
    * neither side is definite. Measured in real Chromium: an un-loaded <img> under those exact
    * rules is 0x0 whether or not it carries width/height attributes. Inline styles DO outrank
@@ -6566,8 +6566,10 @@
       // Vertical text turns right to left, so the arrows swap; the rest keep next and previous.
       case 'ArrowRight': e.preventDefault(); e.stopPropagation(); flip(vertical ? -1 : 1); break;
       case 'ArrowLeft': e.preventDefault(); e.stopPropagation(); flip(vertical ? 1 : -1); break;
-      case 'ArrowDown': case 'PageDown': case ' ':
+      case 'ArrowDown': case 'PageDown':
         e.preventDefault(); e.stopPropagation(); flip(1); break;
+      case ' ': // with Shift it goes back, as it does when a browser scrolls a page
+        e.preventDefault(); e.stopPropagation(); flip(e.shiftKey ? -1 : 1); break;
       case 'ArrowUp': case 'PageUp':
         e.preventDefault(); e.stopPropagation(); flip(-1); break;
       case 'Home': e.preventDefault(); jumpTo(0); break;

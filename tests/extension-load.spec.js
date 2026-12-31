@@ -1,7 +1,7 @@
 /* Confirms the extension actually loads in a real Chromium: the background
  * service worker registers and Chrome parses the manifest we ship. */
 
-import { test, expect } from './fixtures.js';
+import { test, expect, promptAsk, seedPrompt } from './fixtures.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gotoArticle, injectReader, openReader } from './helpers.js';
@@ -545,6 +545,12 @@ test('a page auto-open left closed gets a grey mark, a note once per site, and o
     await tell(A);
     await invokeReader(id, 'chrome://settings/', 'auto', { auto: true }); // any open clears it; this one paints nothing of its own
     out.opened = await icon();
+    // An open by hand on a page that takes the reader: its working badge must not hide the mark from the clearing.
+    await tell(A);
+    const exec = chrome.scripting.executeScript;
+    chrome.scripting.executeScript = async () => [{ result: { engine: true, ctxAlive: true, did: 'dispatched' } }];
+    try { await invokeReader(id, A, 'auto', {}); } finally { chrome.scripting.executeScript = exec; }
+    out.byHand = await icon();
     // Another state's badge is not this one's to clear.
     await invokeReader(id, 'chrome://settings/', 'auto', {});
     await tell(A, { off: true });
@@ -570,6 +576,7 @@ test('a page auto-open left closed gets a grey mark, a note once per site, and o
   expect(out.off).toEqual(out.start);
   expect(out.offOtherLanguage).toEqual(out.start);
   expect(out.opened).toEqual(out.start);
+  expect(out.byHand).toEqual(out.start);
   expect(out.failure).toBe('!');
   expect(out.calls).toEqual([['https://one.test/a', 'auto', false]]);
 });
@@ -809,7 +816,7 @@ test('an extension update keeps the survey page stamp on the current base; insta
   expect(seen).toEqual([BASE, PAGE, PAGE, BASE]);
 });
 
-test('the report path survives a page the reader cannot draw on: menu item + worker-built meta', async ({ serviceWorker }) => {
+test('the report path survives a page the reader cannot draw on: menu item + worker-built meta', async ({ context, serviceWorker }) => {
   // Every ⚠ Report button lives inside an overlay, so the failures worth reporting are exactly
   // the ones that hide it. This entry point runs entirely in the worker — no content script.
   const created = await serviceWorker.evaluate(async () => {
@@ -829,16 +836,16 @@ test('the report path survives a page the reader cannot draw on: menu item + wor
   // …and it opens the bundled report page carrying the PAGE's url. Inside the worker `location`
   // is the worker's own chrome-extension:// URL, so the url has to be passed in explicitly —
   // this asserts the built meta, which is the whole value of the entry point.
-  const opened = await serviceWorker.evaluate(async () => {
-    const real = chrome.tabs.create;
-    let url = '';
-    chrome.tabs.create = (o) => { url = o.url; };
-    try { openReportPage({ source: 'context-menu', mode: 'none', pageUrl: 'https://news.test/story/7?utm=x#frag' }); }
-    finally { chrome.tabs.create = real; }
-    return url;
-  });
-  expect(opened).toContain('src/report.html#');
-  const meta = JSON.parse(decodeURIComponent(opened.split('#')[1]));
+  const opening = context.waitForEvent('page', (p) => p.url().includes('/src/report.html'));
+  await serviceWorker.evaluate(() => openReportPage({ source: 'context-menu', mode: 'none', pageUrl: 'https://news.test/story/7?utm=x#frag' }));
+  const report = await opening;
+  await expect(report.locator('#diag')).toContainText('"pageUrl"');
+  const meta = JSON.parse(await report.locator('#diag').textContent());
+  // Chrome keeps the tab's address in the browsing history, so it must not name the page, and the
+  // copy in memory goes once it is read.
+  expect(decodeURIComponent(report.url())).not.toContain('news.test');
+  await expect.poll(() => serviceWorker.evaluate(async () => Object.keys(await chrome.storage.session.get(null))
+    .filter((k) => k.startsWith(OBR.REPORT_PREFIX)))).toEqual([]);
   expect(meta.reportSource).toBe('context-menu');
   expect(meta.app).toBe('open-book-reader');
   expect(meta.version).toMatch(/^\d+\.\d+\.\d+$/);
@@ -1066,9 +1073,9 @@ test('core settings: Smart pick reads the auto-open flag after an overlapping en
   expect(rules).toEqual([{ match: 'shared.test', mode: 'auto', auto: true }]);
 });
 
-test('core settings: the permission page keeps a failed auto-open save available to retry', async ({ page, extensionId }) => {
-  const origins = '*://retry.test/*,*://www.retry.test/*';
-  await page.goto(`chrome-extension://${extensionId}/src/permission.html?reason=auto-open&host=retry.test&origins=${encodeURIComponent(origins)}`);
+test('core settings: the permission page keeps a failed auto-open save available to retry', async ({ page, extensionId, serviceWorker }) => {
+  const origins = ['*://retry.test/*', '*://www.retry.test/*'];
+  await page.goto(await seedPrompt(serviceWorker, extensionId, { reason: 'auto-open', host: 'retry.test', origins }));
   const saveError = await page.evaluate(() => {
     window.__permissionReports = [];
     window.__closeCount = 0;
@@ -1190,7 +1197,7 @@ test('core settings: a ZIP popup’s broad grant completes a queued auto-open re
 });
 
 test('a permission answer settles only its prompt, even before the window id arrives', async ({ page, serviceWorker }) => {
-  const first = await serviceWorker.evaluate(() => {
+  await serviceWorker.evaluate(() => {
     self.prompts = [];
     self.replies = [];
     self.granted = false;
@@ -1201,19 +1208,23 @@ test('a permission answer settles only its prompt, even before the window id arr
     ask('one', { permissions: ['downloads'] });
     ask('epub', { origins: ['*://b.test/*', '*://a.test/*'] });
     ask('two', { permissions: ['downloads'] });
-    return self.prompts[0].url;
   });
+  const prompted = async (n) => {
+    await expect.poll(() => serviceWorker.evaluate(() => self.prompts.length)).toBe(n);
+    return serviceWorker.evaluate((n) => self.prompts[n - 1].url, n);
+  };
+  const first = await prompted(1);
   const answer = () => page.evaluate(() => chrome.runtime.sendMessage({ type: 'obr-perms-result' }));
   await page.goto(first);
   await answer();
   const declined = [['zip', false], ['epub', false]];
   await expect.poll(() => serviceWorker.evaluate(() => self.replies)).toEqual(declined);
-  const second = await serviceWorker.evaluate(() => {
+  const second = await prompted(2);
+  await serviceWorker.evaluate(() => {
     self.prompts[1].created({ id: 222 });
     self.prompts[0].created({ id: 111 }); // obsolete create callback
-    return self.prompts[1].url;
   });
-  expect(new URL(second).searchParams.get('perms')).toBe('downloads');
+  expect(await promptAsk(serviceWorker, second)).toEqual({ permissions: ['downloads'] });
   await answer(); // duplicate from the first page must not decline the second ask
   expect(await serviceWorker.evaluate(() => self.replies)).toEqual(declined);
   await page.goto(second);
@@ -1255,12 +1266,51 @@ test('a permission window that fails to open returns download failure without de
     chrome.windows.create = (_, callback) => callback();
   });
   await page.goto(`chrome-extension://${extensionId}/src/options/options.html`);
-  const result = await page.evaluate(() => chrome.runtime.sendMessage({
+  const ask = () => page.evaluate(() => chrome.runtime.sendMessage({
     type: 'obr-fetch-bytes',
     urls: ['https://cdn.test/photo.jpg'],
     askOnly: true,
   }));
-  expect(result).toEqual({ ok: false });
+  expect(await ask()).toEqual({ ok: false });
+  // Nor may the download hang when what to ask for cannot be left for the window.
+  await serviceWorker.evaluate(() => { chrome.storage.session.set = () => Promise.reject(new Error('full')); });
+  expect(await ask()).toEqual({ ok: false });
+});
+
+test('a permission window names no site in its address, still asks after a reload, and leaves nothing behind', async ({ context, serviceWorker }) => {
+  const kept = () => serviceWorker.evaluate(async () => Object.keys(await chrome.storage.session.get(null))
+    .filter((k) => k.startsWith(OBR.PERM_PREFIX)));
+  const ask = async () => {
+    const opened = context.waitForEvent('page', (p) => p.url().includes('/src/permission.html?'));
+    await serviceWorker.evaluate(() => {
+      chrome.permissions.contains = (_, cb) => cb(false);
+      requestPerm({ origins: ['*://pictures.test/*'] }, () => {}, { tabId: 987654 });
+    });
+    return opened;
+  };
+  for (const end of ['answer', 'close', 'its tab leaves']) {
+    const popup = await ask();
+    // Chrome keeps the address in the browsing history.
+    expect(decodeURIComponent(popup.url())).toMatch(/\/src\/permission\.html\?request=[0-9a-f-]+$/);
+    await expect(popup.locator('#origins')).toContainText('pictures.test');
+    await popup.reload();
+    await expect(popup.locator('#origins')).toContainText('pictures.test');
+    expect(await kept()).toHaveLength(1);
+    if (end === 'answer') await popup.locator('#cancel').click();
+    else if (end === 'close') await popup.close();
+    else await serviceWorker.evaluate(() => cancelPerms(987654));
+    await expect.poll(() => popup.isClosed()).toBe(true);
+    await expect.poll(kept).toEqual([]);
+  }
+  // Its tab leaves before the window is even asked for: no window, nothing kept.
+  await serviceWorker.evaluate(() => {
+    self.windowsAsked = 0;
+    chrome.windows.create = () => { self.windowsAsked++; };
+    requestPerm({ origins: ['*://pictures.test/*'] }, () => {}, { tabId: 987654 });
+    cancelPerms(987654);
+  });
+  await expect.poll(kept).toEqual([]);
+  expect(await serviceWorker.evaluate(() => self.windowsAsked)).toBe(0);
 });
 
 test('a closed permission page cannot answer a later request for identical access', async ({ context, serviceWorker }) => {
@@ -1277,9 +1327,11 @@ test('a closed permission page cannot answer a later request for identical acces
   await first.close();
   await expect.poll(() => serviceWorker.evaluate(() => permWaiters.size)).toBe(0);
   const next = await ask();
+  // Reopened from the history: it has nothing left to ask, so it answers for itself alone and closes.
   const old = await context.newPage();
-  await old.goto(stale);
-  await old.evaluate(() => chrome.runtime.sendMessage({ type: 'obr-perms-result' }));
+  const closed = old.waitForEvent('close');
+  await old.goto(stale).catch(() => { /* it can close before the load ends */ });
+  await closed;
   expect(await serviceWorker.evaluate(() => permWaiters.size)).toBe(1);
   await next.locator('#cancel').click();
   await expect.poll(() => serviceWorker.evaluate(() => permWaiters.size)).toBe(0);
