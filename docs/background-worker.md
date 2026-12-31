@@ -93,8 +93,15 @@ seconds. Independent of debug mode, `runInvoke`
 shows a **"working" badge** on the toolbar icon (`showWorking`/`clearWorking`, `chrome.action`, no
 permission needed) — the only feedback surface once the worker is up but no content script exists
 yet to draw an in-page toast. It is DELAYED by `BADGE_DELAY_MS` so a normal fast open never flashes
-it, and cleared in a `finally` on every exit path. (Not an absolute guarantee: if the worker is
-evicted mid-timer the `finally` never runs, which is why auto-open skips the badge entirely.)
+it, and cleared in a `finally` on every exit path. For a user's click or key the page call it waits for
+ends when the overlay is on screen, not when the open has started: the dispatch awaits the open's own
+promise (which a second trigger shares), then two frames, each with a time limit, because a hidden tab
+draws no frames. It ends at `pagehide` too, since a page kept for the Back button is frozen and would not answer. An open that nobody clicked for has no badge and is not awaited. Each badge is ended only by
+the click that put it up (`clearWorking(tabId, timer)`): an auto-open or a second click can come during the
+wait, and the first call to end would switch off a mark that is still true. While a badge is pending, the
+grey "left closed" mark is not drawn. The page can go away under that wait, so a rejected dispatch is not `'blocked'`: the probe had just run there, and the mark would land
+on the page the tab moved to. (Not an absolute guarantee: if the worker is evicted mid-timer the `finally`
+never runs, which is why auto-open skips the badge entirely.)
 
 ## The two FAILURE states (badge `!` + tooltip)
 
@@ -187,7 +194,7 @@ meta is built in the worker.
 
 ## ACCEPTED LIMITATION — a cold start shows nothing (WONTFIX)
 
-The badge covers the INJECTION only, never the worker's own boot before it. `showWorking()` is
+The badge covers the injection and the open, never the worker's own boot before it. `showWorking()` is
 called from `runInvoke`, which only a listener reaches, and Chrome dispatches no listener until
 top-level evaluation has finished — so the phase that dominates a slow open is exactly the phase
 nothing can paint. **Don't re-litigate without new platform capability.** What was checked:

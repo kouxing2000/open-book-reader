@@ -1761,8 +1761,10 @@ test.describe('mode switching', () => {
       await page.waitForFunction(() => typeof window.__releaseGalleryRead === 'function');
 
       // A repeated request within one mode does not start a rival initialization.
-      await page.evaluate(() => OBR.openGallery());
+      // It gets the open already under way, so whoever awaits it (the click handler) waits for that one.
+      await page.evaluate(() => { window.__secondEnded = false; OBR.openGallery().then(() => { window.__secondEnded = true; }); });
       expect(await page.locator('#obr-gallery-host').count()).toBe(0);
+      expect(await page.evaluate(() => window.__secondEnded)).toBe(false);
       await page.evaluate(() => OBR.open());
       const opened = await readState(page);
       expect(opened.present).toBe(true);
@@ -2464,6 +2466,27 @@ test.describe('the auto-pick never lands on an empty image mode', () => {
       expect(await page.evaluate(() => window.__seen)).toBe(false);
     });
   }
+
+  test('a click that ends in the reader is done once the reader is up, and image mode can be asked for until then', async ({ page }) => {
+    await pageOf(page, twelve((i) => `<img src="${BLANK}" data-src="/files/blocked/${i}.png">`));
+    await page.evaluate(() => { // the reader's own slow part: image mode never reads a saved place
+      const load = globalThis.OBR.loadPositionEntry;
+      globalThis.OBR.loadPositionEntry = (...a) => new Promise((r) => { window.__goOn = () => r(load(...a)); });
+      window.__pickOnce = () => { window.__goOn = null; window.__pick = globalThis.OBR._autoToggle().then((mode) => (window.__ended = mode)); };
+      window.__pickOnce();
+    });
+    await page.waitForFunction(() => window.__goOn);
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => window.__ended)).toBeUndefined(); // the reader is still opening
+    expect(await page.evaluate(async () => { window.__goOn(); return [await window.__pick, globalThis.OBR._diagReader().active]; })).toEqual(['text', true]);
+    await page.evaluate(() => { globalThis.OBR.close(); window.__pickOnce(); });
+    await page.waitForFunction(() => window.__goOn);
+    await page.evaluate(() => globalThis.OBR.toggleGallery());
+    await expect.poll(() => page.evaluate(() => globalThis.OBR._diagGallery().active)).toBe(true);
+    await page.evaluate(() => window.__goOn());
+    expect(await page.evaluate(() => window.__pick)).toBe('images');
+    expect(await page.evaluate(() => [globalThis.OBR._diagReader().active, globalThis.OBR._diagGallery().active])).toEqual([false, true]);
+  });
 
   test('pictures gone between the count and the open lead to the reader; image mode by name stays', async ({ page }) => {
     await pageOf(page, twelve((i) => `<img src="/files/big/${i}.svg">`));

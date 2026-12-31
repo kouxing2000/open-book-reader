@@ -1313,7 +1313,7 @@ test('the A+ / A- buttons change font size within bounds', async ({ page }) => {
   expect((await readState(page)).fontSize).toBe(base - 1);
 });
 
-test('a held + key grows the text to 40px and stops there, keeping the place', async ({ page }) => {
+test('a held + key grows the text to 60px and stops there, keeping the place', async ({ page }) => {
   await gotoFixture(page, 'long-article.html');
   await injectReader(page);
   await openReader(page);
@@ -1321,13 +1321,13 @@ test('a held + key grows the text to 40px and stops there, keeping the place', a
   await page.keyboard.press('ArrowRight');
   const before = await readState(page);
   expect(progress(before)).toBeGreaterThan(0.15); // far enough in to lose
-  for (let i = 0; i < 30; i++) await page.keyboard.down('+'); // no key up between them: auto-repeat
+  for (let i = 0; i < 50; i++) await page.keyboard.down('+'); // no key up between them: auto-repeat
   await page.keyboard.up('+');
   const s = await readState(page);
-  expect(s.fontSize).toBe(40);
+  expect(s.fontSize).toBe(60);
   expect(s.totalColumns).toBeGreaterThan(before.totalColumns * 3);
   expect(Math.abs(progress(s) - progress(before))).toBeLessThan(0.03); // one spread of rounding, not twenty-one
-  expect(await page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-font-size').textContent)).toBe('40 px');
+  expect(await page.evaluate(() => document.getElementById('obr-host').shadowRoot.querySelector('.obr-font-size').textContent)).toBe('60 px');
 });
 
 // Reading position is held as a fraction (left page / total pages), so a re-paginate
@@ -1575,6 +1575,42 @@ test.describe('a shared link waits for the article to be there', () => {
     await expect.poll(() => page.evaluate(() => window.__picked)).toBe('images');
     expect(await page.evaluate(() => [OBR._diagReader().active, OBR._diagGallery().active])).toEqual([false, true]);
   });
+
+  test('an auto-open for an address the page has left does not end the wait', async ({ page }) => {
+    await injectAll(page);
+    await page.evaluate(() => {
+      document.body.innerHTML = '<p>' + 'late '.repeat(300) + '</p>';
+      const load = OBR.loadSettings;
+      OBR.loadSettings = () => new Promise((r) => setTimeout(() => r(load()), 300));
+      OBR.open({ trigger: 'auto' });
+      history.replaceState({}, '', '?rewritten=1'); // the site's own doing
+      return OBR.openWhenReady({ trigger: 'shared' });
+    });
+    expect(await page.evaluate(() => OBR._diagReader().active)).toBe(true);
+  });
+
+  // The click came first and its reader is still opening, or up, as the page finishes loading.
+  for (const [what, at] of [['is still opening', 'opening'], ['is up', 'active']]) {
+    test(`no message stays over the article when the reader the user clicked for ${what}`, async ({ page }) => {
+      await injectAll(page);
+      await page.evaluate((at) => {
+        // Up already: over a page whose own text is still to come, where the wait would say so.
+        document.body.innerHTML = at === 'active' ? '<p>Loading</p>' : '<p>' + 'late '.repeat(300) + '</p>';
+        const load = OBR.loadPositionEntry;
+        OBR.loadPositionEntry = (...a) => new Promise((r) => setTimeout(() => r(load(...a)), 700));
+        const click = OBR._autoToggle();
+        return at === 'active' ? click : new Promise((r) => { const look = () => (OBR._diagReader().opening ? r() : setTimeout(look, 5)); look(); });
+      }, at);
+      await page.evaluate(() => {
+        window.__messages = 0;
+        const show = OBR._showAutoChip;
+        OBR._showAutoChip = (...a) => { window.__messages++; return show(...a); };
+        return OBR.openWhenReady({ trigger: 'shared' });
+      });
+      await expect.poll(() => page.evaluate(() => OBR._diagReader().active)).toBe(true);
+      expect(await page.evaluate(() => window.__messages)).toBe(0);
+    });
+  }
 
   const PUSH = "setTimeout(() => history.pushState({}, '', '?p=2'), 100)";
   test('the user going to another page ends the wait', async ({ page }) => {
@@ -2621,6 +2657,22 @@ test('no spotlight when the page did not place the open: a fresh top, a resume',
   await openReader(page); // unmoved since: the saved spread, which is what the reader last showed
   expect(await partsOnScreen(page)).not.toContain(1); // a positive landmark: not page 1
   expect(await spotlight(page)).toBeNull();
+});
+
+test('at the largest text size an unscrolled page opens at its title, not at the first paragraph', async ({ page }) => {
+  await gotoFixture(page, 'long-article.html');
+  await page.evaluate(() => { // a title that fills more than one spread at this size
+    document.querySelector('h1').textContent = document.title = 'A title long enough to fill a spread of its own '.repeat(5).trim();
+  });
+  await seedSettings(page, { fontSize: 60 });
+  await injectReader(page);
+  await openReader(page);
+  const at = await page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const p = [...root.querySelectorAll('.obr-content p')].find((el) => el.textContent.startsWith('Part 1 of'));
+    return { spread: OBR._diagReader().spread, firstParagraphAhead: p.getClientRects()[0].left > window.innerWidth };
+  });
+  expect(at).toEqual({ spread: 0, firstParagraphAhead: true });
 });
 
 test('a paragraph broken across spreads opens on the spread holding the screen\'s top line', async ({ page }) => {
@@ -6029,9 +6081,9 @@ test.describe('back-cover colophon', () => {
 
   // Every article ends visibly. A free last page always gets the back cover: the full one for a
   // substantial article (300+ words, more than one spread), a light one — The End and Share, no
-  // stats, no lifetime line, no rating ask — for a short or one-spread piece. With no free page,
-  // a small mark follows the text: "The End" and Share for a substantial article, Share alone for
-  // a short one.
+  // lifetime line, no rating ask — for a short or one-spread piece. With no free page, a small mark
+  // follows the text: "The End" and Share for a substantial article, Share alone for a short one,
+  // the word count alone where only that fits. From 300 words on, every one of them says the count.
   const endState = (page) => page.evaluate(() => {
     const root = document.getElementById('obr-host').shadowRoot;
     const m = root.querySelector('.obr-endmark');
@@ -6042,6 +6094,9 @@ test.describe('back-cover colophon', () => {
     return {
       colophon: !!c,
       light: !!c && c.classList.contains('obr-colo-light'),
+      stats: ['.obr-colo-stats', '.obr-endmark-stats'].map((sel) => root.querySelector('.obr-content ' + sel))
+        .filter((el) => el && el.getClientRects().length).map((el) => el.textContent),
+      brief: !!m && m.isConnected && m.classList.contains('obr-endmark-brief'),
       coloStats: shown('.obr-colo-stats'), coloAsk: shown('.obr-colo-ask'), coloLife: shown('.obr-colo-life'),
       mark: !!m && m.isConnected,
       fin: m ? !!m.querySelector('.obr-endmark-fin') : false,
@@ -6059,7 +6114,7 @@ test.describe('back-cover colophon', () => {
   }
   // The column parity follows the window (and the platform's fonts), so walk the height down and
   // keep every state: a rule is checked against all of them, never against the first one found.
-  // `full`/`free` are the first full-spread state that kept its mark and the first free-page one.
+  // `full`/`free` are the first full-spread state that kept its whole mark and the first free-page one.
   async function findEndings(page) {
     const all = [];
     for (let h = 800; h >= 300; h -= 16) {
@@ -6069,7 +6124,7 @@ test.describe('back-cover colophon', () => {
     }
     return {
       all,
-      full: all.find((st) => st.fullLastSpread && st.mark) || null,
+      full: all.find((st) => st.fullLastSpread && st.mark && !st.brief) || null,
       free: all.find((st) => !st.fullLastSpread) || null,
     };
   }
@@ -6084,7 +6139,7 @@ test.describe('back-cover colophon', () => {
     await openReader(page);
     await page.keyboard.press('End');
     const st = await endState(page);
-    expect(st).toMatchObject({ colophon: true, light: true, coloStats: false, coloAsk: false, coloLife: false, mark: false });
+    expect(st).toMatchObject({ colophon: true, light: true, coloStats: false, coloAsk: false, coloLife: false, mark: false, stats: [] });
     expect(st.cols).toBe(st.perSpread); // on the free right page, not a spread of its own
     expect(await page.evaluate(() => {
       const c = document.getElementById('obr-host').shadowRoot.querySelector('.obr-colophon');
@@ -6098,10 +6153,16 @@ test.describe('back-cover colophon', () => {
   test('a substantial article: full back cover on a free page, The End and Share under the text otherwise', async ({ page }) => {
     await resetEngagement(page);
     const seen = await findEndings(page);
-    // Every full last spread: no back cover, and a mark — when it fit — that says The End.
+    // Every full last spread: no back cover, and a mark — when it fit — that says The End, or the
+    // word count alone where only that fit.
     for (const st of seen.all.filter((x) => x.fullLastSpread)) {
-      expect({ h: st.h, colophon: st.colophon, finIfMark: !st.mark || st.fin }).toEqual({ h: st.h, colophon: false, finIfMark: true });
+      expect({ h: st.h, colophon: st.colophon, finIfMark: !st.mark || st.fin !== st.brief }).toEqual({ h: st.h, colophon: false, finIfMark: true });
     }
+    // Every ending says the word count and the time once.
+    for (const st of seen.all.filter((x) => x.colophon || x.mark)) {
+      expect({ h: st.h, stats: st.stats }).toEqual({ h: st.h, stats: [expect.stringMatching(/^[\d,]+ words · 1 min$/)] });
+    }
+    expect(seen.all.filter((x) => x.brief).length, 'a full last spread with room for the count alone').toBeGreaterThan(0);
     // Every free last page: the full back cover, no mark.
     for (const st of seen.all.filter((x) => !x.fullLastSpread)) {
       expect({ h: st.h, colophon: st.colophon, light: st.light, mark: st.mark }).toEqual({ h: st.h, colophon: true, light: false, mark: false });
@@ -6117,7 +6178,7 @@ test.describe('back-cover colophon', () => {
     await injectReader(page);
     const seen = await findEndings(page);
     for (const st of seen.all.filter((x) => x.fullLastSpread)) {
-      expect({ h: st.h, colophon: st.colophon, fin: st.fin }).toEqual({ h: st.h, colophon: false, fin: false });
+      expect({ h: st.h, colophon: st.colophon, fin: st.fin, stats: st.stats }).toEqual({ h: st.h, colophon: false, fin: false, stats: [] });
     }
     expect(seen.full, 'a window height where the short text fills its spread and the mark fit').not.toBeNull();
     expect(seen.full).toMatchObject({ share: 'Share this article' });
@@ -6129,6 +6190,51 @@ test.describe('back-cover colophon', () => {
       const pop = document.getElementById('obr-host').shadowRoot.querySelector('.obr-pop[data-for="more"]');
       return { popOpen: !pop.hidden, menuOpen: !pop.querySelector('.obr-share-menu').hidden };
     })).toEqual({ popOpen: true, menuOpen: true }); // the overlay's outside-click did not shut it
+  });
+
+  // long-article.html down to its first paragraphs, a little over 300 words.
+  const cutTo320Words = (page) => page.evaluate(() => {
+    const ps = [...document.querySelectorAll('p')];
+    let n = 0;
+    for (const p of ps) { if (n > 320) p.remove(); else n += p.textContent.trim().split(/\s+/).length; }
+    document.querySelectorAll('h2, h3, blockquote, ul, ol, figure').forEach((e) => { if (!e.querySelector('p')) e.remove(); });
+  });
+
+  test('an article of 300 words that fits one spread says its word count too, with no ask', async ({ page }) => {
+    await resetEngagement(page);
+    await page.setViewportSize({ width: 2400, height: 1300 });
+    await gotoFixture(page, 'long-article.html');
+    await cutTo320Words(page);
+    await injectReader(page);
+    await openReader(page);
+    await page.keyboard.press('End');
+    const st = await endState(page);
+    expect(st).toMatchObject({ colophon: true, light: true, coloAsk: false, coloLife: false });
+    expect(st.cols).toBe(st.perSpread);
+    expect(st.stats).toEqual([expect.stringMatching(/^3\d\d words · 1 min$/)]);
+  });
+
+  test('an article of one page that cannot be shared, as one opened from a file, still ends with its word count', async ({ page }) => {
+    await resetEngagement(page);
+    await page.setViewportSize({ width: 700, height: 2400 }); // single page, tall enough for all of it
+    await gotoFixture(page, 'long-article.html');
+    await cutTo320Words(page);
+    await injectReader(page);
+    await page.evaluate(() => { OBR.canShareArticle = () => false; });
+    await openReader(page);
+    const st = await endState(page);
+    expect(st).toMatchObject({ perSpread: 1, cols: 1, colophon: false, mark: true, fin: false, share: null });
+    expect(st.stats).toEqual([expect.stringMatching(/^3\d\d words · 1 min$/)]);
+  });
+
+  test('the time on the end mark is the time read so far, not the time at the last layout', async ({ page }) => {
+    await resetEngagement(page);
+    const seen = await findEndings(page);
+    await atHeight(page, seen.full.h);
+    await page.keyboard.press('Home');
+    await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 100000; }); // under the idle cap
+    await page.keyboard.press('End');
+    await expect.poll(() => endState(page).then((st) => st.stats[0])).toMatch(/ words · 2 min$/);
   });
 
   // Single-page mode never has a free page: a short piece ends with the inline mark rather than

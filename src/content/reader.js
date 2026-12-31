@@ -20,7 +20,7 @@
     { act: 'markdown', label: 'readerBtnMarkdownLabel', title: 'readerBtnMarkdownTitle', setting: 'markdownExport' },
   ];
   const FONT_STACKS = OBR.FONT_STACKS;
-  const FONT_MIN = 14, FONT_MAX = 40; // px, the range of the Options slider (options.html #fontSize)
+  const FONT_MIN = 14, FONT_MAX = 60; // px, the range of the Options slider (options.html #fontSize)
   // Max book width's range and step, as on the Options slider (options.html #maxBookWidth).
   const WIDTH_MIN = 800, WIDTH_MAX = 2560, WIDTH_STEP = 20;
   const RANGE_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'];
@@ -128,7 +128,7 @@
   let heldMs = 0; // per-article time an untouched auto-open has flushed but not written yet
   let engageState = null, lifetimeStats = null;
   let colophonEl = null, endMarkEl = null, articleWords = 0, articleTitle = '', contentColumns = 1;
-  let colophonLight = false;  // the back cover of a short or one-spread piece: The End + Share only
+  let colophonLight = false;  // the back cover of a short or one-spread piece: The End + Share, and the count from 300 words
   let hasArticle = false;     // false while the reader shows its "no article here" empty state
   let finishedThisOpen = false, colSeenThisOpen = false;
   // This session was sentinel-opened and the user has not chosen its content: it tempers the
@@ -3531,6 +3531,13 @@
       box.appendChild(t);
     });
     if (showCut && article && article.full) markShownCuts();
+    // An element the site defined itself, with no words or pictures of its own inside, may draw itself
+    // from its shadow root (a WeChat account card): sizeIslands() decides once it is on the page. One
+    // that wraps part of the article flows like any other tag.
+    pagesEl.querySelectorAll('.obr-content *').forEach((el) => {
+      if (el instanceof HTMLElement && el.tagName.includes('-') && !el.textContent.trim()
+        && !el.querySelector('img, picture, video, svg, iframe')) el.classList.add('obr-embed');
+    });
     articleLang = (article && article.lang) || '';
     cjkArticle = !!article && cjkShare(proseOf(article)) >= CJK_MIN_SHARE;
     syncVertRow();
@@ -3761,20 +3768,32 @@
 
   // The end of an article whose last spread has no free page: a small mark right after the
   // text, in the flow. A substantial article gets "The End" and a Share link; a short one only
-  // the link. The link opens the ⋯ menu's share options, so nothing in the column grows and
-  // re-paginates. Its content depends on `full`, which a relayout can change, so it is rebuilt
-  // on every call.
-  function ensureEndMarkEl(full) {
+  // the link; either has the word count from COLOPHON_MIN_WORDS words on. The link opens the ⋯
+  // menu's share options, so nothing in the column grows and re-paginates. `brief` is the word
+  // count alone, for a page with no room for the rest. What it holds changes with the layout, so
+  // it is rebuilt on every call.
+  function ensureEndMarkEl(full, brief) {
     if (!endMarkEl) {
       endMarkEl = document.createElement('div');
       endMarkEl.className = 'obr-endmark';
     }
+    endMarkEl.classList.toggle('obr-endmark-brief', !!brief);
     const parts = [];
-    if (full) {
+    if (full && !brief) {
       const fin = document.createElement('div');
       fin.className = 'obr-endmark-fin';
       fin.textContent = OBR.t('colophonTheEnd');
       parts.push(fin);
+    }
+    if (articleWords >= COLOPHON_MIN_WORDS) {
+      const stats = document.createElement('div');
+      stats.className = 'obr-endmark-stats';
+      stats.textContent = statsLine();
+      parts.push(stats);
+    }
+    if (brief) {
+      endMarkEl.replaceChildren(...parts);
+      return endMarkEl;
     }
     const share = document.createElement('button');
     share.className = 'obr-endmark-share';
@@ -3877,16 +3896,20 @@
     });
   }
 
+  // The article's words and this reader's time on it.
+  function statsLine() {
+    return OBR.t('colophonStats',
+      [articleWords.toLocaleString(OBR.uiLang() || undefined), OBR._formatReadingDuration(totalArticleMs())]);
+  }
+
   function updateColophonContent() {
     if (!colophonEl) return;
-    const ms = totalArticleMs(); // ticks first, so readMs below is current too
-    // The light back cover (a short or one-spread piece) is The End and Share only: no stats, no
-    // lifetime line, and no rating ask — which is therefore never counted as seen either.
+    // The light back cover (a short or one-spread piece) has no lifetime line and no rating ask,
+    // which is therefore never counted as seen either. The stats go by the word count alone.
     const stats = colophonEl.querySelector('.obr-colo-stats');
     if (stats) {
-      stats.hidden = colophonLight;
-      stats.textContent = OBR.t('colophonStats',
-        [articleWords.toLocaleString(OBR.uiLang() || undefined), OBR._formatReadingDuration(ms)]);
+      stats.hidden = articleWords < COLOPHON_MIN_WORDS;
+      stats.textContent = statsLine(); // ticks first, so readMs below is current too
     }
     const life = colophonEl.querySelector('.obr-colo-life');
     if (life) {
@@ -3934,6 +3957,9 @@
   // colophon when its spread is on screen, and count ONE ask impression per open (only
   // when the ask line actually rendered — a stats-only page is not an ask).
   function syncColophonView() {
+    const markStats = endMarkEl && endMarkEl.isConnected && currentSpread === totalSpreads - 1
+      && endMarkEl.querySelector('.obr-endmark-stats');
+    if (markStats) markStats.textContent = statsLine(); // the time so far, on one line whatever it is
     if (!colophonEl || !colophonEl.isConnected) return;
     if (currentSpread !== totalSpreads - 1) { closeShareMenu(); return; } // the colophon column is always last
     updateColophonContent();
@@ -4188,15 +4214,31 @@
     return Math.min(colH, c.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0));
   }
 
-  /** Vertical text: give each horizontal page box (a plate, a table, a code block) the height
+  /** Whether the site drew this element itself, in a shadow root of its own, open or closed. */
+  function drawsItself(el) {
+    if (el.shadowRoot) return true;
+    try { return !!chrome.dom.openOrClosedShadowRoot(el); } catch (e) { return false; }
+  }
+
+  /** Vertical text: give each horizontal page box (a plate, a table, a card, a code block) the height
    *  its place leaves (--obr-room, read by reader.style.js). Every room is read before any is
    *  written, so the pass costs one layout. Strips get theirs when they are cut. */
   function sizeIslands(colH) {
     const contentRoot = pagesEl.querySelector('.obr-content');
     if (!contentRoot) return;
-    const rooms = Array.from(contentRoot.querySelectorAll('img.obr-plate, .obr-plate-box, .obr-vtable, pre'))
-      .map((el) => [el, roomAlong(el, colH)]);
-    for (const [el, room] of rooms) {
+    // A horizontal box takes a line even when it is empty, so an element that draws nothing must not
+    // be one. Inside another that is, a card is horizontal already.
+    contentRoot.querySelectorAll('.obr-embed').forEach((el) => {
+      el.classList.toggle('obr-vembed', drawsItself(el) && !el.parentElement.closest('.obr-vembed'));
+    });
+    const rooms = Array.from(contentRoot.querySelectorAll('img.obr-plate, .obr-plate-box, .obr-vtable, .obr-vembed, pre'))
+      .map((el) => [el, roomAlong(el, colH), el.offsetWidth]);
+    for (const [el, room, width] of rooms) {
+      if (el.classList.contains('obr-vembed')) {
+        if (!width) el.classList.remove('obr-vembed');
+        // A card stands off from the lines beside it; an icon in the line does not.
+        el.classList.toggle('obr-vcard', width > settings.fontSize * 2);
+      }
       if (room < colH) el.style.setProperty('--obr-room', room + 'px');
       else el.style.removeProperty('--obr-room');
     }
@@ -4749,7 +4791,7 @@
     // pushed onto a fresh spread with a blank facing page (the "546 words → blank right page"
     // report; see _colophonFitsLastSpread). The FULL back cover (stats, the rating ask) is for a
     // substantial article with at least two content spreads, where the moment is earned; a
-    // short or one-spread piece gets a LIGHT one (The End and Share). Single-page mode never has
+    // short or one-spread piece gets a LIGHT one (no rating ask). Single-page mode never has
     // a free page, so there only a substantial article gets a page of its own; a short piece
     // gets the inline end mark. The reader's "no article here" state gets neither.
     const contentRoot = hasArticle && settings.colophon !== false ? pagesEl.querySelector('.obr-content') : null;
@@ -4763,15 +4805,17 @@
       contentRoot.appendChild(colo);
       void pagesEl.offsetWidth;
       totalColumns = Math.max(1, Math.round((pagesEl.scrollWidth + colGap) / (colW + colGap)));
-    } else if (contentRoot && (substantial || OBR.canShareArticle(location.href))) {
-      // No back cover: end with the inline mark instead — unless it would spill into a column of
-      // its own, which would bring the blank page back. The footer's "End of article" still
-      // answers a turn past the end there.
-      const mark = ensureEndMarkEl(substantial);
-      contentRoot.appendChild(mark);
-      void pagesEl.offsetWidth;
-      const withMark = Math.max(1, Math.round((pagesEl.scrollWidth + colGap) / (colW + colGap)));
-      if (withMark > contentColumns) mark.remove();
+    } else if (contentRoot && (substantial || articleWords >= COLOPHON_MIN_WORDS || OBR.canShareArticle(location.href))) {
+      // No back cover: end with the inline mark instead, or with the word count alone where only
+      // that fits — unless even it would spill into a column of its own, which would bring the
+      // blank page back. The footer's "End of article" still answers a turn past the end there.
+      const spills = (mark) => {
+        contentRoot.appendChild(mark);
+        void pagesEl.offsetWidth;
+        return Math.max(1, Math.round((pagesEl.scrollWidth + colGap) / (colW + colGap))) > contentColumns;
+      };
+      if (spills(ensureEndMarkEl(substantial))
+        && (articleWords < COLOPHON_MIN_WORDS || spills(ensureEndMarkEl(substantial, true)))) endMarkEl.remove();
     }
     totalSpreads = Math.max(1, Math.ceil(totalColumns / pagesPerSpread));
 
@@ -6025,22 +6069,28 @@
   // reader only opens once you stop pressing. That is the "shortcut sometimes doesn't work /
   // takes several tries" report; a debug-timing trace showed 4x "start" with a single completed
   // run. First trigger wins, extra triggers are ignored until it finishes. close() can still
-  // cancel an in-flight open via openGen — that direction is deliberate and still works.
+  // cancel an in-flight open via openGen — that direction is deliberate and still works. Every
+  // trigger gets the one in-flight promise (`done`), so whoever awaits it knows when the open has ended.
   let opening = null;
+  // Only a pending auto-open for a different route can yield to a new trigger.
+  const opensHere = () => !!opening && (!opening.autoKey || opening.autoKey === OBR._autoPageKey());
   async function open(opts) {
     // Door 0: never BUILD into a dead world. background.js dispatches even after its probe
     // detects the orphan (it only records the failure), so a trigger after the banner would
     // otherwise re-open an overlay that nothing in this world can drive — the state the
     // teardown then has to rescue. Refusing here means there is nothing to rescue.
     if (OBR._ctxDead()) return void OBR._ctxLost(hardTeardown);
-    // Only a pending auto-open for a different route can yield to a new trigger.
-    if (active || (opening && (!opening.autoKey || opening.autoKey === OBR._autoPageKey()))) return;
+    if (active) return;
+    if (opensHere()) return opening.done;
     const attempt = { autoKey: opts && opts.trigger === 'auto' && OBR._autoPageKey() };
     opening = attempt;
-    try {
-      if (OBR.closeGallery) OBR.closeGallery({ suppress: false });
-      await openInner(opts, attempt.autoKey);
-    } finally { if (opening === attempt) opening = null; }
+    attempt.done = (async () => {
+      try {
+        if (OBR.closeGallery) OBR.closeGallery({ suppress: false });
+        await openInner(opts, attempt.autoKey);
+      } finally { if (opening === attempt) opening = null; }
+    })();
+    return attempt.done;
   }
 
   // A shared link's open (openShared in background.js) comes when the page has finished loading, and
@@ -6060,6 +6110,11 @@
     for (;; looks++) {
       const used = navigator.userActivation?.hasBeenActive;
       if (!used) page = entry();
+      if (active || opensHere()) { // the user's click, or auto-open, is there already
+        waiting = false;
+        OBR._hideAutoChip('waiting');
+        return say('the wait is over, reading mode is open or opening');
+      }
       const images = OBR._diagGallery ? OBR._diagGallery() : {};
       const closed = OBR._autoSuppressed?.has(OBR._autoPageKey());
       const why = closed ? 'you closed the message, or a mode, on this page'
@@ -6195,7 +6250,10 @@
     // the article, the page shows where the user chose to go, and its top means the top.
     const opening = moved && seen.atOpening && savedF != null;
     if (opening) anchorWhy += own ? ' opening: closed here' : ' opening: saved';
-    restoreAnchor = !moved || (opening && !own) ? savedF : { first: seen.first };
+    // An unscrolled page is the article from its beginning, which is not always the spread its first
+    // paragraph is on: at a large text size the title fills the one before.
+    const atTop = moved && seen.atOpening && window.scrollY === 0;
+    restoreAnchor = !moved || (opening && !own) ? savedF : atTop ? 0 : { first: seen.first };
     const screenFrom = moved ? seen.screen : null;
     priorMs = entry && typeof entry.ms === 'number' ? entry.ms : 0;
     priorFin = !!(entry && entry.fin);
@@ -6437,7 +6495,7 @@
     if (userClose && !(autoOpened && untouchedAutoOpen()) && !(openedByAuto && !finishedThisOpen) && OBR._maybeEngageAsk) OBR._maybeEngageAsk();
   }
 
-  function toggle() { active ? close() : open(); }
+  function toggle() { return active ? close() : open(); }
 
   OBR.open = open;
   OBR.close = close;

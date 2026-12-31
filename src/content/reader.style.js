@@ -496,13 +496,15 @@
       cursor: pointer; color: inherit; font-family: ${FONT_STACKS.sans}; font-size: 13px;
       opacity: .72; text-decoration: underline; text-underline-offset: 3px; padding: 2px 4px; }
     .obr-colo-share-article:hover { opacity: 1; }
-    /* The light back cover (a short or one-spread piece) is The End and Share only. */
-    .obr-colo-light .obr-colo-stats, .obr-colo-light .obr-colo-life,
-    .obr-colo-light .obr-colo-ask { display: none !important; }
+    /* The light back cover (a short or one-spread piece) has no lifetime line and no ask. */
+    .obr-colo-light .obr-colo-life, .obr-colo-light .obr-colo-ask { display: none !important; }
     /* The end mark: where an article with no back cover ends, right after its last paragraph. */
     .obr-endmark { break-inside: avoid; display: flex; flex-direction: column; align-items: center;
       gap: 6px; margin: 2.4em 0 0; text-align: center; }
     .obr-endmark-fin { font-size: .74em; letter-spacing: .3em; opacity: .5; }
+    /* Always one line, so the time read growing under the reader cannot push the mark off its page. */
+    .obr-endmark-stats { font-size: min(.9em, 22px); line-height: 1.5; opacity: .82; white-space: nowrap; }
+    .obr-endmark-brief { margin-top: .8em; }
     .obr-endmark-share { border: none; background: transparent; cursor: pointer; color: inherit;
       font-family: ${FONT_STACKS.sans}; font-size: 13px; opacity: .72; text-decoration: underline;
       text-underline-offset: 3px; padding: 2px 4px; }
@@ -564,6 +566,7 @@
       border: 0; border-inline-start: 2px solid rgba(127,127,127,.35); }
     .obr-vertical .obr-pages summary { margin: 0; margin-block-end: .5em; }
     .obr-vertical .obr-endmark { margin: 0; margin-block-start: 2.4em; }
+    .obr-vertical .obr-endmark-brief { margin-block-start: .8em; }
     /* One to three digits stand upright in one character cell (reader.js wraps each run). */
     .obr-vertical .obr-tcy { text-combine-upright: all; }
     /* A paired curly quote (reader.js wraps each) is drawn as a corner bracket. The quote stays in
@@ -639,6 +642,13 @@
     /* Code keeps its lines: a horizontal block in the flow, capped to a page, scrolling past it. */
     .obr-vertical .obr-pages pre { writing-mode: horizontal-tb; width: max-content; margin: 0 .6em;
       max-width: calc(var(--obr-colw, 40vw) - 2px); max-height: calc(var(--obr-room, var(--obr-colh, 82vh)) - 2px); overflow: auto; }
+    /* An element the site draws itself (reader.js marks it): horizontal, at most about a phone's
+       width of its text and never wider than the page. Its own cap is usually a percentage, which is
+       no cap here. An icon keeps its size and its place in the line; a card scrolls past a page's height. */
+    .obr-vertical .obr-pages .obr-vembed { writing-mode: horizontal-tb; text-indent: 0; break-inside: avoid;
+      max-width: min(24em, calc(var(--obr-colw, 40vw) - 1.2em - 2px)); }
+    .obr-vertical .obr-pages .obr-vcard { margin: 0 .6em; overflow: auto;
+      max-height: calc(var(--obr-room, var(--obr-colh, 82vh)) - 2px); }
     .obr-vertical .obr-colophon { writing-mode: horizontal-tb; width: calc(var(--obr-colw, 40vw) - 2px); }
     /* The next page is to the left, so progress grows from the right. */
     .obr-vertical .obr-progress-fill { margin-left: auto; }

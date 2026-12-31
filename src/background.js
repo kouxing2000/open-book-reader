@@ -109,26 +109,32 @@ function swLogArgs(args) {
  * chrome.action badges need no permission and work on any tab. DELAYED (see BADGE_DELAY_MS) so a
  * normal fast open never flashes it; only an open slow enough to look broken gets a visible signal.
  *
- * ACCEPTED LIMITATION — this badge covers the INJECTION only, never the worker's own cold start,
- * which is the dominant cost of a slow open. showWorking() is called from invokeReader, which runs
+ * ACCEPTED LIMITATION — this badge covers the injection and the open, never the worker's own cold
+ * start, which is the dominant cost of a slow open. showWorking() is called from invokeReader, which runs
  * from a listener, and Chrome dispatches no listener until top-level evaluation has finished — so
  * the silent phase is precisely the phase nothing can paint. Closed WONTFIX 2026-07-24; the
  * reasons and every rejected alternative (default_popup, an alarms keepalive) are in
  * docs/background-worker.md — read that before re-opening it. */
 const BADGE_DELAY_MS = 350;
 const badgeTimers = new Map();
+// Returns what clearWorking() needs to end this badge and no later one.
 function showWorking(tabId) {
-  clearWorking(tabId);
-  badgeTimers.set(tabId, setTimeout(() => {
+  clearTimeout(badgeTimers.get(tabId));
+  try { chrome.action.setBadgeText({ tabId, text: '' }, () => void chrome.runtime.lastError); } catch (e) { /* */ }
+  const timer = setTimeout(() => {
     try {
       chrome.action.setBadgeBackgroundColor({ tabId, color: '#7c6cff' }, () => void chrome.runtime.lastError);
       chrome.action.setBadgeText({ tabId, text: '...' }, () => void chrome.runtime.lastError);
     } catch (e) { /* tab gone */ }
-  }, BADGE_DELAY_MS));
+  }, BADGE_DELAY_MS);
+  badgeTimers.set(tabId, timer);
+  return timer;
 }
-function clearWorking(tabId) {
-  const t = badgeTimers.get(tabId);
-  if (t) { clearTimeout(t); badgeTimers.delete(tabId); }
+// A second click has its own badge by the time the first one's open ends: that one stays.
+function clearWorking(tabId, timer) {
+  if (badgeTimers.get(tabId) !== timer) return;
+  clearTimeout(timer);
+  badgeTimers.delete(tabId);
   try { chrome.action.setBadgeText({ tabId, text: '' }, () => void chrome.runtime.lastError); } catch (e) { /* */ }
 }
 
@@ -207,11 +213,13 @@ const skippedTitle = () => i18nOr('actionSkipped',
   "Not opened automatically: this doesn't look like an article or a picture page. Click to open it anyway.");
 async function showSkipped(tabId) {
   await uiReady();
+  if (badgeTimers.has(tabId)) return false; // the user has clicked, and the page is opening
   try {
     chrome.action.setBadgeBackgroundColor({ tabId, color: SKIPPED_COLOR }, () => void chrome.runtime.lastError);
     chrome.action.setBadgeText({ tabId, text: SKIPPED_BADGE }, () => void chrome.runtime.lastError);
     chrome.action.setTitle({ tabId, title: skippedTitle() }, () => void chrome.runtime.lastError);
   } catch (e) { /* tab gone */ }
+  return true;
 }
 async function clearSkipped(tabId) {
   try {
@@ -357,7 +365,7 @@ async function runInvoke(tabId, url, mode, opts) {
 
   // Only for a real user gesture: an auto-open has no one waiting on a click, so a badge
   // there would appear unprompted (and could stick if the worker is evicted mid-timer).
-  if (!(opts && opts.auto)) showWorking(tabId); // cleared in the finally below, whatever happens
+  const badge = opts && opts.auto ? null : showWorking(tabId); // cleared in the finally below, whatever happens
   try {
     // The sentinel's decision belongs to one document. A same-document navigation
     // also needs the route check at dispatch, even when the document id still matches.
@@ -410,9 +418,12 @@ async function runInvoke(tabId, url, mode, opts) {
 
     // Toggle the requested mode. Reports what it actually DID (and any throw) so a dispatch
     // that quietly does nothing is visible in the trace instead of looking like a dead trigger.
+    // After a click or a key it returns once the reader is on screen, not once the open has started:
+    // the working badge is cleared when this call ends, and the open itself can be the slow part.
+    // An open nobody clicked for (auto-open, a shared link) has no badge, so it is not waited for.
     const [{ result: acted } = {}] = await chrome.scripting.executeScript({
       target,
-      func: (m, auto, debug, incognito, trigger, autoKey) => {
+      func: async (m, auto, debug, incognito, trigger, autoKey) => {
         const OBR = globalThis.OBR;
         if (!OBR) return { did: 'NO OBR IN PAGE — injection did not take' };
         if (autoKey && !OBR._autoOpenCurrent(autoKey)) {
@@ -427,7 +438,10 @@ async function runInvoke(tabId, url, mode, opts) {
         const snap = () => (OBR._diagReader ? OBR._diagReader() : null);
         const before = snap();
         let did = 'dispatched';
+        // A hidden tab draws no frame and a broken page may never finish: never wait for good.
+        const within = (ms, p) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
         try {
+          let work = null; // the open a click or a key started
           if (trigger) {
             // A named non-gesture open (a shared link handed over by read.html): open once the page
             // shows its text, under its own name so it is not taken for the auto-open sentinel.
@@ -437,14 +451,20 @@ async function runInvoke(tabId, url, mode, opts) {
             if (m === 'images') { if (OBR.openGallery) OBR.openGallery({ trigger: 'auto' }); else did = 'NO openGallery'; }
             else if (OBR.open) OBR.open({ trigger: 'auto' }); else did = 'NO open';
           } else if (m === 'images') {
-            if (OBR.toggleGallery) OBR.toggleGallery(); else did = 'NO toggleGallery';
+            if (OBR.toggleGallery) work = OBR.toggleGallery(); else did = 'NO toggleGallery';
           } else if (m === 'text') {
-            if (OBR.toggle) OBR.toggle(); else did = 'NO toggle';
+            if (OBR.toggle) work = OBR.toggle(); else did = 'NO toggle';
           } else if (OBR._autoToggle) {
-            OBR._autoToggle(); // 'auto' (toolbar icon): the engine picks the mode by image count
+            work = OBR._autoToggle(); // 'auto' (toolbar icon): the engine picks the mode by image count
           } else if (OBR.toggle) {
-            OBR.toggle();
+            work = OBR.toggle();
           } else { did = 'NO entry point available'; }
+          if (work) {
+            // A page left meanwhile can be kept, frozen, for the Back button: it would not answer for as long.
+            const left = new Promise((r) => addEventListener('pagehide', r, { once: true }));
+            const drawn = () => within(1000, new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+            await Promise.race([left, within(30000, work).then(drawn)]);
+          }
         } catch (e) {
           // A dead (orphaned) engine throws here — "Extension context invalidated" — which is
           // exactly the silent no-op the user sees. Report it instead of swallowing it.
@@ -453,6 +473,11 @@ async function runInvoke(tabId, url, mode, opts) {
         return { did: did, before: before, after: snap() };
       },
       args: [mode, !!(opts && opts.auto), dbg, !!(opts && opts.incognito), (opts && opts.trigger) || null, autoKey]
+    }).catch((err) => {
+      // The probe has just run on this page, so it is not one we cannot run on: the tab closed or moved
+      // on while the reader was opening, and a 'blocked' mark would land on the page it moved to.
+      swLog('dispatch: the page went away:', (err && err.message) || err);
+      return [];
     });
     if (t) t.mark('dispatch');
     if (swWant()) swLog('dispatch:', JSON.stringify(acted));
@@ -480,7 +505,7 @@ async function runInvoke(tabId, url, mode, opts) {
     // page we simply cannot inject into). The guard is the fast path; this is the backstop.
     failure = 'blocked';
   } finally {
-    clearWorking(tabId); // never leave a stuck badge, on success or failure
+    if (badge !== null) clearWorking(tabId, badge); // never leave a stuck badge, on success or failure
   }
   return failure;
 }
@@ -1626,9 +1651,9 @@ function handleMessage(msg, _sender, sendResponse) {
     const mode = msg.mode === 'images' ? 'images' : msg.mode === 'text' ? 'text' : null;
     if (!(skip || mode) || msg.pageKey !== OBR._autoPageKey(new URL(url))) { sendResponse({ ok: false, why: 'the address changed meanwhile' }); return true; }
     if (msg.type === 'obr-auto-skipped') {
-      showSkipped(tab.id)
-        .then(() => (msg.note ? firstSkipOnSite(url, tab.incognito) : false))
-        .then((first) => sendResponse({ ok: true, first }));
+      showSkipped(tab.id).then(async (drawn) => sendResponse(drawn
+        ? { ok: true, first: msg.note ? await firstSkipOnSite(url, tab.incognito) : false }
+        : { ok: false, why: 'a click is opening the page' }));
       return true;
     }
     if (skip) {

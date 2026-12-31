@@ -84,7 +84,7 @@ function geometry(page) {
     const fig = root.querySelector('#fig-caption');
     const wide = root.querySelector('#wide-pic');
     return {
-      vertical, stride, colW, pagesTop: pr.top, pagesBottom: pr.bottom,
+      vertical, stride, colW, pagesTop: pr.top, pagesBottom: pr.bottom, pagesRight: pr.right,
       writingMode: getComputedStyle(pages).writingMode,
       figBox: box(fig && (fig.closest('.obr-plate-box') || fig)),
       figImg: box(fig && fig.querySelector('img')),
@@ -521,6 +521,97 @@ test('vertical: a picture inside a list item gets a page that fits below the lis
   expect(r.indent).toBeGreaterThan(10); // the list really is indented at the top
   expect(r.pic.top).toBeGreaterThanOrEqual(r.pages.top + r.indent - 1);
   expect(r.pic.bottom).toBeLessThanOrEqual(r.pages.bottom + 1); // nothing cut off at the page bottom
+});
+
+// A site can define its own elements, and a clone of one draws itself again inside the reader, from
+// its own shadow root: the account card of a WeChat article. It is horizontal and capped at 100%, which
+// is no cap at all in a vertical flow, so its one-line description makes it as wide as that line.
+async function openWithSiteElements(page, settings) {
+  await gotoFixture(page, 'vertical-zh.html');
+  if (settings) await seedSettings(page, settings);
+  await page.evaluate(() => {
+    const define = (tag, html) => customElements.define(tag, class extends HTMLElement {
+      constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = html; }
+    });
+    define('x-card', `<style>:host { display: inline-block; writing-mode: horizontal-tb; max-width: 100%; } .d { white-space: nowrap; overflow: hidden;
+      text-overflow: ellipsis; }</style><b>老城區散步記</b><div class="d">${'介紹老城區的街道和老店，'.repeat(9)}</div><i>專欄</i>`);
+    define('x-icon', '<style>:host { display: inline-block; width: 16px; height: 16px; background: red; }</style>');
+    define('x-ad', '<style>:host { display: inline-block; }</style>');
+    define('x-hollow', '');
+    define('x-prose', '<slot></slot>');
+    document.getElementById('p1').insertAdjacentHTML('afterend', '<section id="card-in"><x-card id="card"></x-card></section>');
+    document.getElementById('p2').insertAdjacentHTML('beforeend', '街角<x-icon id="icon"></x-icon>的茶行。');
+    document.getElementById('p2').insertAdjacentHTML('afterend', '<section id="ad-in"><x-ad id="ad"></x-ad></section>'
+      + '<section id="unknown-in"><x-unknown></x-unknown></section><section id="hollow-in"><x-hollow></x-hollow></section>');
+    document.getElementById('p3').insertAdjacentHTML('afterend', '<section><x-prose id="around"><x-card id="inner"></x-card></x-prose></section>');
+    const prose = document.createElement('x-prose');
+    prose.id = 'prose';
+    document.getElementById('p5').before(prose);
+    prose.append(document.getElementById('p5'), document.getElementById('p6'));
+  });
+  await page.waitForFunction(() => Array.from(document.images).every((i) => i.complete));
+  await injectReader(page);
+  await openReader(page);
+  return page.evaluate(() => {
+    const root = document.getElementById('obr-host').shadowRoot;
+    const box = (id) => {
+      const el = root.getElementById(id), r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, wm: getComputedStyle(el).writingMode };
+    };
+    const around = root.getElementById('around');
+    return { card: box('card'), icon: box('icon'), ad: box('ad'), adIn: box('ad-in'), prose: box('prose'),
+      unknownIn: box('unknown-in'), hollowIn: box('hollow-in'), inner: box('inner'), aroundScrolls: around.scrollWidth > around.clientWidth,
+      fontSize: parseFloat(getComputedStyle(root.querySelector('.obr-pages')).fontSize) };
+  });
+}
+
+for (const [name, view, settings] of [
+  ['', null, { verticalText: true }],
+  [' at the largest text size', null, { verticalText: true, fontSize: 60 }],
+  [' in a narrow window', { width: 420, height: 800 }, { verticalText: true }],
+]) {
+  test('vertical: a card the site draws itself stays inside one page and covers no text' + name, async ({ page }) => {
+    if (view) await page.setViewportSize(view);
+    const el = await openWithSiteElements(page, settings);
+    const g = await geometry(page);
+    expect(g.vertical).toBe(true);
+    expect(el.card.wm).toBe('horizontal-tb');
+    expect(el.card.height).toBeGreaterThan(30); // it did draw itself
+    const k = Math.floor((g.pagesRight - el.card.right + (g.stride - g.colW) / 2) / g.stride);
+    const right = g.pagesRight - k * g.stride;
+    expect(el.card.right).toBeLessThanOrEqual(right + 1);
+    expect(el.card.left).toBeGreaterThanOrEqual(right - g.colW - 1);
+    expect(el.card.top).toBeGreaterThanOrEqual(g.pagesTop - 1);
+    expect(el.card.bottom).toBeLessThanOrEqual(g.pagesBottom + 1);
+    const over = g.lines.filter((l) => Math.min(l.right, el.card.right) - Math.max(l.left, el.card.left) > 1);
+    expect(over).toEqual([]); // a vertical line spans the page's height, so any overlap across is a collision
+    expect(el.inner.height).toBeGreaterThan(30);
+    expect(el.aroundScrolls).toBe(false); // a card inside another site element is capped once, not twice
+  });
+}
+
+test('vertical: a site element that holds the text, an icon in the line and an empty one are left as they are', async ({ page }) => {
+  const el = await openWithSiteElements(page, { verticalText: true });
+  const g = await geometry(page);
+  expect(el.prose.wm).toBe('vertical-rl');
+  const wrapped = g.lines.filter((l) => l.text.startsWith('爬上後山') || l.text.startsWith('下山的路'));
+  expect(wrapped.length).toBeGreaterThan(4); // both paragraphs still flow in lines of their own
+  expect(wrapped.filter((l) => !l.inside)).toEqual([]);
+  expect([el.icon.width, el.icon.height]).toEqual([16, 16]);
+  const beside = g.lines.filter((l) => l.left < el.icon.right && l.right > el.icon.left);
+  expect(beside.length).toBeGreaterThan(0); // the icon stands in a line of text, not on its own
+  expect(el.ad.width).toBe(0);
+  expect(el.adIn.width).toBeLessThanOrEqual(el.fontSize * 2.2); // at most the empty line it always was
+  expect(el.unknownIn.width).toBe(0); // a tag nobody defined draws nothing, and takes no line
+  expect(el.hollowIn.width).toBe(0); // nor does one whose shadow root is empty
+});
+
+test('horizontal: a card the site draws itself keeps the width of its page', async ({ page }) => {
+  const el = await openWithSiteElements(page);
+  const g = await geometry(page);
+  expect(g.vertical).toBe(false);
+  expect(el.card.width).toBeGreaterThan(g.colW - 2);
+  expect(el.card.width).toBeLessThanOrEqual(g.colW + 1);
 });
 
 test('vertical: a click beside a strip of a long picture turns the page instead of opening the viewer', async ({ page }) => {

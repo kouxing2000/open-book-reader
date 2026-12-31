@@ -95,6 +95,15 @@ declares when the page's own tag names some other one (`bookLang`).
     sits centred in a page box of its own (`.obr-strip-page`) and keeps its own size, so a click
     beside it is on the box and turns the page (`onPicture`), and a strip's picture is found
     through `closest('.obr-strips')`, not its parent. `fitTallFigures` skips vertical mode.
+  - **An element the site draws itself is a horizontal block too** (`.obr-vembed`, set
+    by `sizeIslands` at each layout): a custom element with no words or pictures of its own inside, such as a WeChat
+    account card, upgrades again in the reader and draws itself from its shadow root. Its own cap
+    is usually `max-width: 100%`, which is no cap in a vertical flow, so it came out as wide as its
+    longest line, across the spine and over the text. It gets a px cap (24em, never more than the
+    page). By measured size it is then a card, which gets the gutter and `--obr-room`
+    (`.obr-vcard`), or an icon, which stays in its line. One with no shadow root, or an empty one,
+    must lose the mark: a box with another writing mode takes a line even when it draws nothing. A
+    custom element that holds words is left alone: some sites wrap the whole article in one.
 - **`colOfEl(el, true)` reads the last fragment's own left edge.** A horizontal block's last
   fragment fills its column, so its right edge minus a column width is that column; a vertical
   one ends wherever its last line does, partway across the page. The horizontal formula would
@@ -719,7 +728,8 @@ to `TRACKING_PARAM` re-keys any position saved with that parameter. No new permi
 3. Otherwise it opens on the spread holding the page's top line (`pageSpot` + `screenStart` +
    `anchorSpread`), so a paragraph broken across spreads opens where the screen was, not where the
    paragraph starts. If the page shows the article's opening on a fresh visit and a saved
-   position exists, it resumes the saved position instead.
+   position exists, it resumes the saved position instead. An unscrolled page showing the opening
+   starts at page 1: at a large text size the title can fill the spread before the first paragraph.
 4. Otherwise the saved position.
 5. Otherwise page 1.
 

@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Fixed: in vertical text, a card could cross onto the next page and cover the text.** Some sites draw a
+  card, such as an account card on WeChat, with an element of their own. It now stays inside its page.
+  (GitHub issue 22)
+- **Text size goes up to 60 px**, from 40, for large monitors. (GitHub issue 22)
+- **The word count and reading time are there at the end of nearly every article of 300 words or more.** They
+  needed an empty last page, so many articles ended without them. Now they need only room for a line under the
+  text. (GitHub issue 22)
+- **The toolbar icon says "..." until reading or image mode is on screen,** when that takes a moment. The mark
+  used to go away as soon as the page had been asked to open. (GitHub issue 26)
+- **At a large text size, an article opens at its title.** It could open one page further, at the first paragraph.
 - **Shift+Space goes back a page** in reading mode, as it does on a web page. It went forward, like Space.
 - **Fixed: names of sites left in your browsing history, from incognito windows too.** The report page's own
   address named the page you reported, and the address of the window that asks for access named the sites.

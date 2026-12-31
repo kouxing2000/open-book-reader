@@ -3077,7 +3077,7 @@
   // First trigger wins within one mode, except over a Smart pick (`unsure`), which may yet open nothing:
   // there a trigger of the user's wins. A close or a switch to the reader invalidates the
   // generation, so a delayed storage read cannot finish an open the user has left behind.
-  let opening = null;
+  let opening = null; // the open under way; its `done` is the promise a second trigger gets too
   let openGen = 0;
   async function open(opts) {
     // Door 0: never BUILD into a dead world. background.js dispatches even after its probe
@@ -3087,13 +3087,16 @@
     if (OBR._ctxDead()) return void OBR._ctxLost(hardTeardown);
     const auto = !!opts && opts.trigger === 'auto';
     if (active || (auto && picking)) return; // the user has just clicked the icon: that pick decides
-    if (opening && !(opening.unsure && !auto) && (!opening.autoKey || opening.autoKey === OBR._autoPageKey())) return;
+    if (opening && !(opening.unsure && !auto) && (!opening.autoKey || opening.autoKey === OBR._autoPageKey())) return opening.done;
     const attempt = { autoKey: auto && OBR._autoPageKey(), unsure: auto || !!(opts && opts.orText) };
     opening = attempt;
-    try {
-      if (OBR.close && !attempt.unsure) OBR.close({ suppress: false });
-      return await openInner(opts, attempt);
-    } finally { if (opening === attempt) opening = null; }
+    attempt.done = (async () => {
+      try {
+        if (OBR.close && !attempt.unsure) OBR.close({ suppress: false });
+        return await openInner(opts, attempt);
+      } finally { if (opening === attempt) opening = null; }
+    })();
+    return attempt.done;
   }
 
   // Do the page's pictures really load? A blocked or missing file promises as much as a good one, so
@@ -3175,8 +3178,10 @@
       if (t) t.mark('check');
       if (bad) {
         try { console.info(`[OpenBookReader] image mode not opened: ${bad}${orText ? ' → text' : ''}`); } catch (e) { /* */ }
-        if (orText) OBR.open();
-        else if (OBR._sentinelAgain) OBR._sentinelAgain(); // the page may still be filling in
+        if (orText) {
+          opening = null; // the reader's open now, so image mode can still be asked for over it
+          await OBR.open();
+        } else if (OBR._sentinelAgain) OBR._sentinelAgain(); // the page may still be filling in
         return;
       }
       if (OBR.close) OBR.close({ suppress: false });
@@ -3329,7 +3334,7 @@
     if (!openedByAuto
       && !(opts && opts.suppress === false) && OBR._maybeEngageAsk) OBR._maybeEngageAsk();
   }
-  function toggle() { active ? close() : open(); }
+  function toggle() { return active ? close() : open(); }
 
   OBR.openGallery = open;
 
@@ -3352,7 +3357,8 @@
   // A page still loading can be all icons whose sizes nobody knows yet. Where those would decide, the
   // pick waits for them, PICK_WAIT_MS at most. A second click meanwhile joins the first, unless a
   // shortcut has opened a mode by then: that click closes it, like any other.
-  // Returns a Promise<'closed-text'|'closed-images'|'images'|'text'|'overtaken'> for tests.
+  // Resolves once the mode is on screen (or closed), to
+  // 'closed-text' | 'closed-images' | 'images' | 'text' | 'overtaken'.
   const PICK_WAIT_MS = 1500;
   let picking = null;
   const shown = (id) => {
@@ -3403,9 +3409,8 @@
       const override = ruled(); // read after the wait: an app-style page may have moved to another address
       if (override) {
         try { console.info(`[OpenBookReader] auto-mode → ${override}: per-site rule matched ${location.host}${location.pathname}`); } catch (e) { /* */ }
-        if (override === 'images') { open(); return 'images'; }
-        if (OBR.open) OBR.open();
-        return 'text';
+        await (override === 'images' ? open() : OBR.open && OBR.open());
+        return override;
       }
       // Only scan the page's prose when image count alone would send us to the gallery.
       let words = -1; // -1 = not computed; else = words in substantial prose paragraphs
@@ -3432,7 +3437,7 @@
         const how = await open({ orText: Math.max(300, PICK_WAIT_MS - waited), from: again ? '' : from });
         return how === 'moved' ? autoToggle(true) : active ? 'images' : 'text';
       }
-      if (OBR.open) OBR.open();
+      if (OBR.open) await OBR.open();
       return 'text';
     });
   }

@@ -4,7 +4,7 @@
 import { test, expect, promptAsk, seedPrompt } from './fixtures.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gotoArticle, injectReader, openReader } from './helpers.js';
+import { gotoArticle, injectReader, openReader, readState, ALL_FILES } from './helpers.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -717,6 +717,172 @@ test('sentinel dispatch stays on the original document and route; shared and man
   expect(await run(sentinel, pathname, true)).toEqual([]);
   expect(await run(shared, pathname)).toEqual(['when ready: shared']);
   expect(await run(manual, pathname)).toEqual(['toggle']);
+});
+
+// The working badge is up until the page call ends, and an open can be slow after injection is done
+// (storage, a very long article). So the call must end when the reader is on screen, not when the
+// open has merely started: otherwise the badge goes and nothing shows that the click was heard.
+// The functions are captured from the real invokeReader and run against the real engines.
+test('the page call of a click ends once the reader or the gallery is on screen, however slow the open', async ({ serviceWorker, page }) => {
+  const calls = await serviceWorker.evaluate(async () => {
+    const real = chrome.scripting.executeScript;
+    const seen = [];
+    let badgeAtDispatch = null;
+    chrome.scripting.executeScript = async (inj) => {
+      if (!inj.args) return [{ result: { engine: true, ctxAlive: true } }]; // the probe: a live engine
+      seen.push({ args: inj.args, src: inj.func.toString() });
+      await new Promise((r) => setTimeout(r, BADGE_DELAY_MS + 250)); // a page call slower than the badge's delay
+      badgeAtDispatch = await chrome.action.getBadgeText({ tabId: inj.target.tabId });
+      return [{ result: { did: 'dispatched' } }];
+    };
+    const [tab] = await chrome.tabs.query({ active: true });
+    const badges = [];
+    try {
+      for (const mode of ['text', 'images', 'auto']) {
+        await invokeReader(tab.id, 'https://news.test/story/7', mode, {});
+        badges.push([badgeAtDispatch, await chrome.action.getBadgeText({ tabId: tab.id })]);
+      }
+    } finally { chrome.scripting.executeScript = real; }
+    return { seen, badges };
+  });
+  expect(calls.badges).toEqual([['...', ''], ['...', ''], ['...', '']]); // up while the call runs, then gone
+
+  for (const [i, host] of [[0, 'obr-host'], [1, 'obr-gallery-host'], [2, 'obr-host']]) {
+    await gotoArticle(page);
+    for (const file of ALL_FILES) await page.addScriptTag({ path: file });
+    const r = await page.evaluate(async ({ src, args, host }) => {
+      const load = OBR.loadSettings;
+      OBR.loadSettings = () => new Promise((res) => setTimeout(() => res(load()), 700));
+      const t0 = performance.now();
+      // eslint-disable-next-line no-new-func
+      const out = await new Function('return (' + src + ')')()(...args);
+      const el = document.getElementById(host);
+      return { did: out.did, waited: performance.now() - t0 >= 700, shown: !!el && getComputedStyle(el).display !== 'none' };
+    }, { ...calls.seen[i], host });
+    expect(r).toEqual({ did: 'dispatched', waited: true, shown: true });
+    if (host === 'obr-host') expect((await readState(page)).indicator).toContain('pages'); // laid out, not only shown
+  }
+});
+
+// Nobody clicked for these, so there is no badge to keep up and nothing to wait for.
+test('the page call of an auto-open or a shared link does not wait for the open', async ({ serviceWorker, page }) => {
+  await gotoArticle(page);
+  const seen = await serviceWorker.evaluate(async (url) => {
+    const real = chrome.scripting.executeScript;
+    const seen = [];
+    chrome.scripting.executeScript = async (inj) => {
+      if (!inj.args) return [{ result: { engine: true, ctxAlive: true } }];
+      seen.push({ args: inj.args, src: inj.func.toString() });
+      return [{ result: { did: 'dispatched' } }];
+    };
+    const [tab] = await chrome.tabs.query({ active: true });
+    try {
+      await invokeReader(tab.id, url, 'text', { auto: true });
+      await invokeReader(tab.id, url, 'images', { auto: true });
+      await invokeReader(tab.id, url, 'text', { auto: true, trigger: 'shared' });
+    } finally { chrome.scripting.executeScript = real; }
+    return seen;
+  }, page.url());
+  for (const call of seen) {
+    await gotoArticle(page);
+    for (const file of ALL_FILES) await page.addScriptTag({ path: file });
+    expect(await page.evaluate(async ({ src, args }) => {
+      let release;
+      const load = OBR.loadSettings, held = new Promise((r) => { release = r; });
+      OBR.loadSettings = () => held.then(load);
+      // eslint-disable-next-line no-new-func
+      const out = await new Function('return (' + src + ')')()(...args);
+      release();
+      return out.did;
+    }, call)).toBe('dispatched');
+  }
+});
+
+// A page kept for the Back button is frozen, not gone: a call still waiting there would hold the badge of
+// the page that came after it.
+test('the page call of a click ends when the page is left, open or not', async ({ serviceWorker, page }) => {
+  await gotoArticle(page);
+  const call = await serviceWorker.evaluate(async () => {
+    const real = chrome.scripting.executeScript;
+    let seen;
+    chrome.scripting.executeScript = async (inj) => {
+      if (inj.args) seen = { args: inj.args, src: inj.func.toString() };
+      return [{ result: { engine: true, ctxAlive: true, did: 'dispatched' } }];
+    };
+    const [tab] = await chrome.tabs.query({ active: true });
+    try { await invokeReader(tab.id, 'https://news.test/story/7', 'text', {}); } finally { chrome.scripting.executeScript = real; }
+    return seen;
+  });
+  for (const file of ALL_FILES) await page.addScriptTag({ path: file });
+  expect(await page.evaluate(async ({ src, args }) => {
+    OBR.loadSettings = () => new Promise(() => {}); // an open that never ends
+    // eslint-disable-next-line no-new-func
+    const ended = new Function('return (' + src + ')')()(...args).then(() => 'ended');
+    const soon = () => Promise.race([ended, new Promise((r) => setTimeout(() => r('waiting'), 400))]);
+    const before = await soon();
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    return [before, await soon()];
+  }, call)).toEqual(['waiting', 'ended']);
+});
+
+// Other calls come and go while a click's open is under way. Its badge ends with it, not with them, and the
+// grey mark of a page left closed is not drawn over an open that is on its way.
+test('the working badge stays up until its own click is answered', async ({ serviceWorker, page }) => {
+  await page.goto('/');
+  const out = await serviceWorker.evaluate(async () => {
+    const url = 'https://news.test/story/7', real = chrome.scripting.executeScript;
+    const [{ id }] = await chrome.tabs.query({ active: true });
+    const ends = []; // one per click still opening
+    chrome.scripting.executeScript = (inj) => {
+      if (!inj.args) return Promise.resolve([{ result: { engine: true, ctxAlive: true } }]);
+      const done = [{ result: { did: 'dispatched' } }];
+      return inj.args[1] ? Promise.resolve(done) : new Promise((r) => ends.push(() => r(done))); // args[1]: auto
+    };
+    const icon = async () => [await chrome.action.getBadgeText({ tabId: id }), await chrome.action.getTitle({ tabId: id }) === OBR.t('actionTitle')];
+    const later = (ms) => new Promise((r) => setTimeout(r, ms));
+    const out = {};
+    try {
+      const first = invokeReader(id, url, 'auto', {});
+      await later(BADGE_DELAY_MS + 150);
+      out.click = await icon();
+      await invokeReader(id, url, 'text', { auto: true });
+      out.afterAuto = await icon();
+      out.refused = await showSkipped(id);
+      out.afterSkipped = await icon();
+      const second = invokeReader(id, url, 'images', {});
+      await later(BADGE_DELAY_MS + 150);
+      ends[0]();
+      await first;
+      out.firstDone = await icon();
+      ends[1]();
+      await second;
+      out.bothDone = await icon();
+      await showSkipped(id);
+      out.markDrawn = (await icon())[0];
+    } finally { chrome.scripting.executeScript = real; }
+    return out;
+  });
+  expect(out).toEqual({ click: ['...', true], afterAuto: ['...', true], refused: false, afterSkipped: ['...', true],
+    firstDone: ['...', true], bothDone: ['', true], markDrawn: '\u2013' });
+});
+
+// The page call lasts as long as the open does, so the page can go away under it: the tab moved on or
+// closed. That is not a page we cannot run on, and saying so would mark the page they went to.
+test('leaving the page while the reader is still opening is not reported as a page we cannot open', async ({ serviceWorker, page }) => {
+  await page.goto('/');
+  const after = await serviceWorker.evaluate(async () => {
+    const real = chrome.scripting.executeScript;
+    const [tab] = await chrome.tabs.query({ active: true });
+    chrome.scripting.executeScript = async (inj) => {
+      if (inj.args) throw new Error('Frame with ID 0 was removed.');
+      return [{ result: { engine: true, ctxAlive: true } }];
+    };
+    try {
+      await invokeReader(tab.id, 'https://news.test/story/7', 'auto', {});
+      return { popup: await chrome.action.getPopup({ tabId: tab.id }), badge: await chrome.action.getBadgeText({ tabId: tab.id }) };
+    } finally { chrome.scripting.executeScript = real; }
+  });
+  expect(after).toEqual({ popup: '', badge: '' });
 });
 
 test('isHardBlock covers what blocked.html actually claims, not just the URL scheme', async ({ serviceWorker }) => {

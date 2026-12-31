@@ -1632,7 +1632,7 @@ test('Font size has the same limits on the Options slider and in the open reader
   await expect(options.locator('#fontSize')).toHaveValue('19'); // the default
   const size = async () => (await readState(reader)).fontSize;
   // At each end the slider takes the reader there, one more press goes no further, and one back works.
-  for (const [end, px, past, back, step] of [['top', 40, '+', '-', 39], [0, 14, '-', '+', 15]]) {
+  for (const [end, px, past, back, step] of [['top', 60, '+', '-', 59], [0, 14, '-', '+', 15]]) {
     await setSlider(options, 'fontSize', end); // below the range, a slider stops at its lowest
     await expect.poll(size).toBe(px);
     await reader.keyboard.press(past);

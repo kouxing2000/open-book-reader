@@ -60,15 +60,18 @@ mode has no facing page, so it always fits). When it's
 skipped, the engagement chip on close still carries the ask (one channel at a time). Every
 article still ends visibly. A free last page ALWAYS gets the back cover: the full one for a
 substantial article, a **light** one (`colophonLight`, `.obr-colo-light`: The End and Share — no
-stats, no lifetime line, no rating ask, so no ask impression is counted) for a short or one-spread
+lifetime line, no rating ask, so no ask impression is counted) for a short or one-spread
 piece (under 300 words, or one spread), whose ask would come too soon. A piece that fits one spread
 measures as a full spread by scrollWidth (the strip is never narrower than the view), so its free
 right page is found by `reachedColumns` — the columns its text actually reaches. With no free page,
 an inline **end mark** (`ensureEndMarkEl`, `.obr-endmark`) follows the text: "The End" plus Share this
-article on a substantial article, the Share link alone on a short one. The link opens the ⋯ menu's
+article on a substantial article, the Share link alone on a short one. From 300 words on
+(`COLOPHON_MIN_WORDS`), the back cover and the end mark both say the word count and the time read. `syncColophonView`
+rewrites it as the time grows, with no layout after it, so the end mark's line never wraps. The link opens the ⋯ menu's
 share options (`openShareInPop`), so nothing in the column grows; its click stops at the link, or
-the overlay's outside-a-popover click would close the menu it just opened. The mark is removed again
-whenever it would spill into a column of its own (that would be the blank page again), and the
+the overlay's outside-a-popover click would close the menu it just opened. A mark that
+would spill into a column of its own (that would be the blank page again) shrinks to the word count
+alone, and is removed when even that does not fit. The
 `colophon` setting turns both off with the back cover. Single-page mode never has a free page, so
 there only a substantial article gets the back cover as a page of its own and a short piece gets
 the mark; the reader's "no article here" empty state gets neither. The back cover never
