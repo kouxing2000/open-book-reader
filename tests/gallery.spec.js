@@ -468,7 +468,9 @@ test.describe('image gallery', () => {
         return { before, below: at() - r.querySelector('.bar').offsetHeight };
       });
       expect(top.before).toBeLessThan(0); // the case under test
-      expect(top.below).toBeGreaterThanOrEqual(-1); // the bar's height is rounded
+      // The browser rounds the tile and the scroll to whole pixels, each its own way. Under the bar would be
+      // its whole height.
+      expect(top.below).toBeGreaterThan(-2);
     });
 
     test('in full screen a scroll down hides it and a scroll up brings it back; no picture moves', async ({ page }) => {
