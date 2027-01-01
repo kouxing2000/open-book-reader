@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.24.0] - 2027-01-01
+
 - **Fixed: in vertical text, a card could cross onto the next page and cover the text.** Some sites draw a
   card, such as an account card on WeChat, with an element of their own. It now stays inside its page.
   (GitHub issue 22)
@@ -903,7 +905,8 @@ First public release on the Chrome Web Store.
 
 _Earlier 0.1.x builds were internal and never released._
 
-[Unreleased]: https://github.com/kouxing2000/open-book-reader/compare/v1.23.0...HEAD
+[Unreleased]: https://github.com/kouxing2000/open-book-reader/compare/v1.24.0...HEAD
+[1.24.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.24.0
 [1.23.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.23.0
 [1.22.1]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.22.1
 [1.22.0]: https://github.com/kouxing2000/open-book-reader/releases/tag/v1.22.0
